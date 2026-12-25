@@ -1,0 +1,15 @@
+[[epic]]
+id = 1
+slug = "epic-host-compat"
+title = "宿主兼容与质量保障"
+description = "以真实宿主回归和统一适配契约证明现有宿主稳定，并为后续宿主接入提供可验证骨架。"
+covers = ["CAP-1"]
+okrs = ["OKR-1"]
+
+[[epic]]
+id = 2
+slug = "epic-sync-release"
+title = "同步可靠性与发布运营"
+description = "以可恢复的 Story Sync 回归和 0.2.0 发布前检查门禁降低状态漂移与发布遗漏。"
+covers = ["CAP-2"]
+okrs = ["OKR-2"]

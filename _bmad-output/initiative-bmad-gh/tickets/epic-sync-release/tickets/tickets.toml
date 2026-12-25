@@ -1,0 +1,29 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Story Sync 边界场景回归测试"
+description = "为 Story Sync 补齐失败恢复、幂等重跑、dry-run 等价性和报告契约的真实 CLI 边界测试。测试证明写入失败不会留下部分状态，重复同步不会产生新变更。"
+verify = "在 fake uv/gh 隔离环境中注入写回失败和重复状态，核对非零退出、文件回滚、第二次零变更、dry-run 无写回与 JSON 报告字段。"
+covers = ["E02-REQ-01", "E02-REQ-02", "E02-REQ-03", "E02-REQ-07"]
+okrs = ["OKR-2"]
+invariants = ["INV-2"]
+context = [".github/scripts/bmad-story-sync.mjs", "skills/bmad-gh-story-sync/scripts/sync-github-status.mjs", "tests/bmad-gh/sync-github-status.test.mjs", ".github/workflows/bmad-story-sync.yml", "TESTING.md"]
+after = []
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "0.2.0 发布检查清单与自动化"
+description = "为 0.2.0 建立统一发布前检查清单与自动化入口，核对版本一致性、工作树、tag、测试与 BMAD 校验。自动化只生成审阅报告，最终发布操作由维护者显式执行。"
+verify = "在临时仓库运行发布前检查，验证一致场景通过、版本不一致/脏工作树/已存在 tag 返回非零并列出阻断项，且不创建 tag 或修改 Git 历史。"
+covers = ["E02-REQ-04", "E02-REQ-05", "E02-REQ-06", "E02-REQ-08", "E02-REQ-09"]
+okrs = ["OKR-2"]
+invariants = ["INV-4"]
+context = ["CONTRIBUTING.md", "TESTING.md", "package.json", "package-lock.json", ".codex-plugin/plugin.json", ".agents/plugins/marketplace.json", "skills/bmod-bmad-gh/bmod.toml", ".github/workflows/ci.yml"]
+after = [1]
+hitl = true
+risk = "high"
+refine = true

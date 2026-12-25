@@ -1,0 +1,29 @@
+[[entry]]
+id = 1
+type = "story"
+title = "OpenCode v2 技能注册回归测试"
+description = "为 OpenCode v2 建立真实可重复的技能注册回归测试，覆盖真实宿主加载、注册载荷和单点失败隔离。回归结果进入 CI 门禁，使宿主兼容性在发布前可验证。"
+verify = "在隔离环境通过打包产物启动 OpenCode v2，确认全部 skill 注册成功且单个坏 skill 不会阻断其余注册，并验证 CI 在失败时阻断合并。"
+covers = ["E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-06"]
+okrs = ["OKR-1"]
+invariants = ["INV-1", "INV-3"]
+context = [".opencode/plugins/bmad-gh.js", "tests/packaging.test.mjs", "TESTING.md", ".github/workflows/ci.yml", "package.json"]
+after = []
+hitl = false
+risk = "medium"
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "下一个宿主适配层方案与骨架"
+description = "定义宿主无关的发现、解析、注册与失败隔离契约，并交付不改变现有宿主的参考适配器骨架和契约测试。该骨架为后续选择具体生产宿主提供可验证基线。"
+verify = "在隔离临时包运行适配器契约测试，确认参考骨架注册全部 skill，且 Codex 与 OpenCode v2 现有清单与测试保持不变。"
+covers = ["E01-REQ-04", "E01-REQ-05", "E01-REQ-06"]
+okrs = ["OKR-1"]
+invariants = ["INV-1", "INV-3"]
+context = ["ARCHITECTURE.md", ".opencode/plugins/bmad-gh.js", "tests/packaging.test.mjs", "tests/bmad-gh/skills.test.mjs", "package.json"]
+after = [1]
+hitl = false
+risk = "medium"
+refine = true
