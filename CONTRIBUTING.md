@@ -18,7 +18,7 @@ npm run check
 npm test
 ```
 
-修改测试、BMAD validators 或宿主 smoke 时，按 [TESTING.md](TESTING.md) 执行完整验证。
+修改测试、BMAD validators 或宿主 smoke 时，按 [测试与验证指南](docs/development/testing.md) 执行完整验证。
 
 ## 分支与提交约定
 
@@ -38,6 +38,8 @@ npm test
 4. **PR 与评审**：Story Build 在 Phase 8 自动调用 `bmad-gh-story-open-pr` 推送分支、创建或更新 PR、写入 `Closes #N` 并同步标签；该 skill 也可手工执行。需要额外检查时运行 `bmad-gh-story-review`。`bmad-gh-story-context` 是内部解析 skill，不直接面向用户。
 5. **合并与同步**：人工审查并合并 PR 后，手工运行 `bmad-gh-story-sync`，或由 issue completed 关闭触发 Story Sync CI。手工 Story Sync 会把 GitHub 状态映射回工单并清理已合并 PR 的本地 worktree；CI 运行在 GitHub runner 中，只回写工单文件并推送提交，不清理开发机 worktree。没有已合并 PR 的人工关闭必须明确使用 `--accept-closed`。
 6. **可选自动消费**：需要自动处理 issue 队列时，使用 `bmad-gh-story-setup-autopilot` 安装 `.github/workflows/bmad-gh-autopilot.yml`、`.github/scripts/bmad-gh-autopilot.mjs` 与 `_bmad/custom/gh-autopilot.toml`。安装模板默认 `observe`、`auto_merge = false`，以标准 `story` 标签接纳新 issue 且不需要自定义 `bmad` 标签；本仓库 dogfood 策略当前为 `mode = "auto"`，真实消费前须配置 `DEEPSEEK_API_KEY`，并确认 dry-run 计划、执行超时与路径 guardrails。
+
+本地 `_bmad-output/initiative-*/` 是工单树的工作副本与事实源，GitHub Issues 是其协作镜像；完整关系、同步方向与完成后归档到 `_bmad-output/.archive/` 的步骤见 [本地工单树与 GitHub Issues](docs/guides/ticket-tree.md)。
 
 团队共享的 GitHub Issues store 位于 `_bmad/custom/ticketing-store-config.toml`：
 
@@ -98,6 +100,6 @@ npx vitest run tests/bmad-gh/autopilot-policy.test.mjs tests/bmad-gh/autopilot-e
 
 - 所有 BMAD 产物默认使用简体中文：GitHub issues/tickets、spec、plan、review 记录、result 文档、repo-native docs 与 README/docs 更新。
 - 代码、命令、标识符、路径、分支名、标签名与提交类型前缀保持英文。
-- 修改命令、配置键、工作流、目录边界、版本流程或测试入口时，同步更新 [AGENTS.md](AGENTS.md)、[TESTING.md](TESTING.md)、[REVIEW.md](REVIEW.md)、[GLOSSARY.md](GLOSSARY.md) 或 [ARCHITECTURE.md](ARCHITECTURE.md) 中受影响的文档。
-- Autopilot 的策略字段、时间窗、模型 profile、`/bmad` 命令、PR 生命周期、安全边界或安装步骤变化时，同步更新 README、ARCHITECTURE、TESTING、REVIEW 与 GLOSSARY。
+- 修改命令、配置键、工作流、目录边界、版本流程或测试入口时，同步更新 [AGENTS.md](AGENTS.md)、[测试与验证指南](docs/development/testing.md)、[评审指南](docs/development/review.md)、[术语表](docs/glossary.md)、[仓库架构](docs/architecture.md)、[开发指南](docs/development/development.md) 或 [本地工单树与 GitHub Issues](docs/guides/ticket-tree.md) 中受影响的文档。
+- Autopilot 的策略字段、时间窗、模型 profile、`/bmad` 命令、PR 生命周期、安全边界或安装步骤变化时，同步更新 [README.md](README.md)、[仓库架构](docs/architecture.md)、[测试与验证指南](docs/development/testing.md)、[评审指南](docs/development/review.md)、[术语表](docs/glossary.md) 与 [BMAD Autopilot 参考](docs/reference/autopilot.md)。
 - 文档中的路径和命令必须可在本仓库验证；不得引入已废弃的宿主标记、原始上游引用或通用占位符。

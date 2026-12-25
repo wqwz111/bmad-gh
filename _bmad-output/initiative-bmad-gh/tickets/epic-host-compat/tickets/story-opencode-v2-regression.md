@@ -7,7 +7,7 @@ parent: epic-host-compat
 covers: ["E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-06"]
 okrs: ["OKR-1"]
 invariants: ["INV-1", "INV-3"]
-context: [".opencode/plugins/bmad-gh.js", "tests/packaging.test.mjs", "TESTING.md", ".github/workflows/ci.yml", "package.json"]
+context: [".opencode/plugins/bmad-gh.js", "tests/packaging.test.mjs", "docs/development/testing.md", ".github/workflows/ci.yml", "package.json"]
 after: []
 assignee: ""
 refined: true
@@ -50,8 +50,8 @@ Verify: 在隔离环境执行 OpenCode v2 真实宿主 smoke，确认打包产�
 ## References
 
 - parent — _bmad-output/initiative-bmad-gh/tickets/epic-host-compat/epic-host-compat.md, Requirements
-- architecture — ARCHITECTURE.md, OpenCode v2
-- testing — TESTING.md, 真实 OpenCode v2 插件加载验证
+- architecture — docs/architecture.md, OpenCode v2
+- testing — docs/development/testing.md, 真实 OpenCode v2 插件加载验证
 - package — package.json
 - workflow — .github/workflows/ci.yml
 

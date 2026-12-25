@@ -59,11 +59,11 @@ risk: high
 
 ## References
 
-- architecture — ARCHITECTURE.md, 宿主适配层
-- architecture — ARCHITECTURE.md, 扩展新宿主
-- testing — TESTING.md, Story Sync 本地 dry-run
+- architecture — docs/architecture.md, 宿主适配层
+- architecture — docs/architecture.md, 扩展新宿主
+- testing — docs/development/testing.md, Story Sync 本地 dry-run
 - governance — CONTRIBUTING.md, 版本号一致性与 0.x 语义化
-- governance — REVIEW.md, BMAD review=high 适用场景
+- governance — docs/development/review.md, BMAD review=high 适用场景
 
 ## Notes
 

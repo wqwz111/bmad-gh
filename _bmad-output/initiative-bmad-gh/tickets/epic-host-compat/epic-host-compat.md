@@ -67,9 +67,9 @@ risk: medium
 ## References
 
 - parent — _bmad-output/initiative-bmad-gh/initiative-bmad-gh.md, Capabilities
-- architecture — ARCHITECTURE.md, 宿主适配层
-- architecture — ARCHITECTURE.md, 扩展新宿主
-- testing — TESTING.md, 真实 OpenCode v2 插件加载验证
+- architecture — docs/architecture.md, 宿主适配层
+- architecture — docs/architecture.md, 扩展新宿主
+- testing — docs/development/testing.md, 真实 OpenCode v2 插件加载验证
 - workflow — .github/workflows/ci.yml
 
 ## Notes

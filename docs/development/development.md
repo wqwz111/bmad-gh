@@ -121,9 +121,27 @@ bmad-gh/
 ├── .agents/plugins/marketplace.json             # Codex 本地 marketplace
 ├── .codex-plugin/plugin.json                    # Codex 插件清单
 ├── .github/workflows/ci.yml                     # npm 检查/测试 + BMAD v7 validators
+├── .github/workflows/bmad-story-sync.yml        # 仓库 dogfood 的 Story Sync workflow 副本
 ├── .github/workflows/bmad-gh-autopilot.yml       # 仓库 dogfood 的 Autopilot workflow 副本
+├── .github/scripts/bmad-story-sync.mjs          # 自包含 Story Sync 同步脚本副本
 ├── .github/scripts/bmad-gh-autopilot.mjs         # 自包含 Autopilot 引擎副本
 ├── .opencode/plugins/bmad-gh.js                 # OpenCode v2 插件：id + setup(ctx) skill transform
+├── _bmad/                                       # 团队共享的 BMAD 配置、脚本与自定义规则
+├── _bmad-output/
+│   └── initiative-bmad-gh/                      # 可跟踪的本地工单树（工作副本与事实源）
+├── docs/
+│   ├── README.md                                # 文档索引
+│   ├── architecture.md                          # 仓库架构
+│   ├── glossary.md                              # 术语表
+│   ├── development/
+│   │   ├── development.md                       # 开发指南
+│   │   ├── testing.md                           # 测试与验证指南
+│   │   └── review.md                            # 评审指南
+│   ├── guides/
+│   │   └── ticket-tree.md                       # 本地工单树与 GitHub Issues 关系及归档
+│   └── reference/
+│       ├── autopilot.md                         # BMAD Autopilot 参考
+│       └── configuration.md                     # 工作树、store 与同步参数配置
 ├── index.js                                     # OpenCode 2 插件目录入口
 ├── package.json                                 # npm 元数据与测试脚本
 ├── package-lock.json                            # 锁定的开发依赖与包元数据
@@ -144,8 +162,9 @@ bmad-gh/
 │       ├── assets/bmad-story-sync.yml            # Story Sync Actions 模板
 │       └── scripts/sync-github-status.mjs        # GitHub → BMAD 工单树同步
 ├── tests/
-├── README.md
-├── DEVELOPMENT.md
+├── README.md                                    # 安装、调用、流程与文档入口
+├── AGENTS.md                                    # 仓库代理指南
+├── CONTRIBUTING.md                              # 贡献与发布指南
 └── LICENSE
 ```
 
@@ -161,7 +180,7 @@ bmad-gh/
    `{ id, name, description, path, content }`，并从 `content` 去除 frontmatter；其他宿主使用自身发现接口，不复制 skill 文件。
 3. 正确解析 YAML frontmatter，包括单引号 `''` 转义、双引号转义、块标量与 BOM。
 4. 增加新清单、加载器、幂等注册与 npm/包文件包含测试。
-5. 更新本指南与 README 安装说明，保持 Codex 与 OpenCode 安装行为不变。
+5. 更新[本指南](development.md)与 [README](../../README.md) 安装说明，保持 Codex 与 OpenCode 安装行为不变。
 
 ## 在 BMAD v7 项目中试用
 

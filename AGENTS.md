@@ -35,7 +35,7 @@ node .github/scripts/bmad-gh-autopilot.mjs --check
 node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run
 ```
 
-BMAD v7 validators 使用固定 v7 检出运行；完整说明见 [TESTING.md](TESTING.md)：
+BMAD v7 validators 使用固定 v7 检出运行；完整说明见 [测试与验证指南](docs/development/testing.md)：
 
 ```bash
 BMAD_METHOD=/tmp/bmad-method
@@ -77,8 +77,11 @@ done
 
 ## 按需阅读
 
+- 文档总览：读 [文档索引](docs/README.md)。
 - 首次配置环境、提交代码或发布前：读 [CONTRIBUTING.md](CONTRIBUTING.md)。
-- 运行测试、BMAD validators 或宿主 smoke 前：读 [TESTING.md](TESTING.md)。
-- 提交评审或处理 review 发现前：读 [REVIEW.md](REVIEW.md)。
-- 遇到领域名词或状态标签时：读 [GLOSSARY.md](GLOSSARY.md)。
-- 改动宿主适配器、workflow、配置或目录边界前：读 [ARCHITECTURE.md](ARCHITECTURE.md)。
+- 了解项目结构、脚本、扩展宿主与发布前检查：读 [开发指南](docs/development/development.md)。
+- 运行测试、BMAD validators 或宿主 smoke 前：读 [测试与验证指南](docs/development/testing.md)。
+- 提交评审或处理 review 发现前：读 [评审指南](docs/development/review.md)。
+- 遇到领域名词或状态标签时：读 [术语表](docs/glossary.md)。
+- 改动宿主适配器、workflow、配置或目录边界前：读 [仓库架构](docs/architecture.md)。
+- 维护或归档本地工单树前：读 [本地工单树与 GitHub Issues](docs/guides/ticket-tree.md)。

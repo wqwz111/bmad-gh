@@ -7,7 +7,7 @@ parent: epic-sync-release
 covers: ["E02-REQ-04", "E02-REQ-05", "E02-REQ-06", "E02-REQ-08", "E02-REQ-09"]
 okrs: ["OKR-2"]
 invariants: ["INV-4"]
-context: ["CONTRIBUTING.md", "TESTING.md", "package.json", "package-lock.json", ".codex-plugin/plugin.json", ".agents/plugins/marketplace.json", "skills/bmod-bmad-gh/bmod.toml", ".github/workflows/ci.yml"]
+context: ["CONTRIBUTING.md", "docs/development/testing.md", "package.json", "package-lock.json", ".codex-plugin/plugin.json", ".agents/plugins/marketplace.json", "skills/bmod-bmad-gh/bmod.toml", ".github/workflows/ci.yml"]
 after: ["5"]
 assignee: ""
 refined: true
@@ -54,8 +54,8 @@ Verify: 在临时 Git 仓库中运行发布前检查命令，分别注入版本�
 - parent — _bmad-output/initiative-bmad-gh/tickets/epic-sync-release/epic-sync-release.md, Requirements
 - governance — CONTRIBUTING.md, 版本号一致性与 0.x 语义化
 - governance — CONTRIBUTING.md, 发布 tag 与 release 流程
-- testing — TESTING.md, 基础检查
-- architecture — ARCHITECTURE.md, GitHub Actions 分工
+- testing — docs/development/testing.md, 基础检查
+- architecture — docs/architecture.md, GitHub Actions 分工
 
 ## Notes
 
