@@ -403,7 +403,7 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     for (const token of [
       'strategy:',
       `matrix: ${ghExpr('fromJSON(needs.plan.outputs.matrix)')}`,
-      'max-parallel:',
+      'max-parallel: 256',
       'actions/upload-artifact@',
       'GITHUB_STEP_SUMMARY',
       'summary',
@@ -417,6 +417,37 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       'will_retry',
     ]) {
       expect(template, token).toContain(token);
+    }
+  });
+
+  it('keeps runner context at step scope and avoids dynamic max-parallel expressions', () => {
+    const jobs = template.split(/^jobs:\s*$/m)[1] ?? '';
+    const jobBlocks = jobs.split(/^ {2}(?=[A-Za-z0-9_-]+:\s*$)/m).filter((block) => block.trim());
+    const jobHeaders = jobBlocks.map((block) => ({
+      name: block.match(/^([A-Za-z0-9_-]+):/)?.[1] ?? 'unknown',
+      header: block.split(/^\s{4}steps:\s*$/m)[0] ?? '',
+    }));
+
+    expect(jobHeaders.length).toBeGreaterThanOrEqual(2);
+    for (const { name, header } of jobHeaders) {
+      expect(header, `${name} job header`).not.toContain('runner.');
+    }
+
+    const consume = jobs.split(/^\s{2}consume:\s*$/m)[1] ?? '';
+    const consumeHeader = jobHeaders.find(({ name }) => name === 'consume')?.header ?? '';
+    expect(consumeHeader).not.toMatch(/^\s{4}env:\s*$/m);
+    expect(consumeHeader).toContain('max-parallel: 256');
+    expect(consumeHeader).not.toMatch(/max-parallel:.*\$\{\{/);
+
+    const steps = consume.split(/^\s{4}steps:\s*$/m)[1]?.split(/^\s{6}-\s+/m) ?? [];
+    const installStep = steps.find((step) =>
+      step.startsWith('name: Install Codex CLI, BMAD v7, and bmad-gh\n'),
+    );
+    const consumeStep = steps.find((step) => step.startsWith('name: Consume selected issue\n'));
+    const codexHomeEnv = `        env:\n          CODEX_HOME: ${ghExpr('runner.temp')}/codex-home\n`;
+
+    for (const step of [installStep, consumeStep]) {
+      expect(step).toContain(codexHomeEnv);
     }
   });
 

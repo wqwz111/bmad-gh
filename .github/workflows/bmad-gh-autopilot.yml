@@ -122,10 +122,10 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      max-parallel: ${{ fromJSON(needs.plan.outputs.max_parallel) }}
+      # plan 已按 consume.max_parallel 限制 matrix 条目数；使用静态平台上限，
+      # 避免在 strategy.max-parallel 中依赖动态表达式求值。
+      max-parallel: 256
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    env:
-      CODEX_HOME: ${{ runner.temp }}/codex-home
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -140,6 +140,8 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
 
       - name: Install Codex CLI, BMAD v7, and bmad-gh
+        env:
+          CODEX_HOME: ${{ runner.temp }}/codex-home
         run: |
           npm install --global @openai/codex@0.180.0
           mkdir -p "$CODEX_HOME/skills" "$RUNNER_TEMP/bmad-project"
@@ -157,6 +159,7 @@ jobs:
 
       - name: Consume selected issue
         env:
+          CODEX_HOME: ${{ runner.temp }}/codex-home
           GH_TOKEN: ${{ github.token }}
           AUTOPILOT_GITHUB_TOKEN: ${{ secrets.AUTOPILOT_GITHUB_TOKEN }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
