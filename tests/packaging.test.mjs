@@ -556,7 +556,7 @@ describe('repository hygiene and host boundaries', () => {
 
   it('preserves generic OWNER/REPO examples for arbitrary target repositories', () => {
     const examples = [
-      ['README.md', '`Closes <owner>/<repo>#N`'],
+      ['docs/reference/configuration.md', '`Closes <owner>/<repo>#N`'],
       ['skills/bmad-gh-story-context/SKILL.md', '(`OWNER/REPO`)'],
       ['skills/bmad-gh-story-init/SKILL.md', '`OWNER/REPO`'],
       ['skills/bmad-gh-story-sync/scripts/sync-github-status.mjs', '[HOST/]OWNER/REPO'],
@@ -597,7 +597,9 @@ describe('repository hygiene and host boundaries', () => {
 
   it('documents installation, invocation, configuration, labels and development', () => {
     const readme = readText(join(REPO_ROOT, 'README.md'));
-    const development = readText(join(REPO_ROOT, 'DEVELOPMENT.md'));
+    const development = readText(join(REPO_ROOT, 'docs/development/development.md'));
+    const configuration = readText(join(REPO_ROOT, 'docs/reference/configuration.md'));
+    const autopilot = readText(join(REPO_ROOT, 'docs/reference/autopilot.md'));
 
     for (const token of [
       '## 项目定位',
@@ -614,17 +616,12 @@ describe('repository hygiene and host boundaries', () => {
       '## 调用方式',
       '## 9 个 skill 一览',
       '## 工作流程',
-      '## 配置',
-      'modules.bmad-gh.worktree_root',
-      'ticketing-store-config.toml',
+      '## 文档导航',
+      '(docs/README.md)',
+      '(docs/guides/ticket-tree.md)',
+      '(docs/reference/autopilot.md)',
+      '(docs/reference/configuration.md)',
       'story/<ticket_key>',
-      '--dry-run',
-      '--issue',
-      '--event-repo',
-      '--accept-closed',
-      '--adopt-v2',
-      '`--adopt-v2 <path> --dry-run`',
-      '与 `--issue` 同用时',
       '`package.json` 的 `main`/`exports`',
       'bmad-gh-story-init',
       'bmad-gh-story-build',
@@ -635,8 +632,6 @@ describe('repository hygiene and host boundaries', () => {
       'bmad-gh-story-context',
       'bmad-gh-autopilot',
       'bmad-gh-story-setup-autopilot',
-      'gh-autopilot.toml',
-      'bmad-gh-autopilot.yml',
       '## GitHub 布局',
       '## 标签',
       '## 状态生命周期',
@@ -650,6 +645,53 @@ describe('repository hygiene and host boundaries', () => {
     ]) {
       expect(readme, token).toContain(token);
     }
+    for (const movedHeading of [
+      '## BMAD Autopilot',
+      '## 配置',
+      '### DeepSeek 峰谷时段规则',
+      '### observe / assist / auto 差异',
+      '### 支持的全部场景',
+      '### 人工命令与权限',
+      '### Sofia GitHub Issues store',
+      '### 同步脚本参数',
+    ]) {
+      expect(readme, movedHeading).not.toContain(movedHeading);
+    }
+    for (const token of [
+      '## 一仓一策',
+      '## DeepSeek 峰谷时段规则',
+      '## observe / assist / auto 差异',
+      '## 支持的全部场景',
+      '## 人工命令与权限',
+      '## 安全边界',
+      '## Autopilot 测试与排障',
+      '/bmad status',
+      '/bmad accept',
+      'gh-autopilot.toml',
+      'bmad-gh-autopilot.yml',
+      'DEEPSEEK_API_KEY',
+      'execution_timeout_minutes',
+      'auto_merge',
+    ]) {
+      expect(autopilot, token).toContain(token);
+    }
+    for (const token of [
+      '## 工作树目录',
+      '## Sofia GitHub Issues store',
+      '## 同步脚本参数',
+      'modules.bmad-gh.worktree_root',
+      'ticketing-store-config.toml',
+      '--dry-run',
+      '--issue',
+      '--event-repo',
+      '--accept-closed',
+      '--adopt-v2',
+      '`--adopt-v2 <path> --dry-run`',
+      '与 `--issue` 同用时',
+      '`Closes <owner>/<repo>#N`',
+    ]) {
+      expect(configuration, token).toContain(token);
+    }
     const opencodeInstall =
       'opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"';
     expect(readme.match(/^opencode plugin .+$/gm)).toEqual([opencodeInstall]);
@@ -662,10 +704,14 @@ describe('repository hygiene and host boundaries', () => {
       'Extending',
       'Version',
       'skills/',
+      '├── docs/',
+      '├── _bmad/',
       '.codex-plugin/plugin.json',
       '.agents/plugins/marketplace.json',
       '.opencode/plugins/bmad-gh.js',
       'package-lock.json',
+      '.github/workflows/bmad-story-sync.yml',
+      '.github/scripts/bmad-story-sync.mjs',
     ]) {
       expect(development, token).toContain(token);
     }
@@ -676,10 +722,25 @@ describe('repository-native documentation', () => {
   const docs = [
     'AGENTS.md',
     'CONTRIBUTING.md',
-    'TESTING.md',
-    'REVIEW.md',
-    'GLOSSARY.md',
-    'ARCHITECTURE.md',
+    'docs/README.md',
+    'docs/architecture.md',
+    'docs/glossary.md',
+    'docs/development/development.md',
+    'docs/development/testing.md',
+    'docs/development/review.md',
+    'docs/reference/autopilot.md',
+    'docs/reference/configuration.md',
+    'docs/guides/ticket-tree.md',
+  ];
+  const detailedGuides = [
+    'CONTRIBUTING.md',
+    'docs/README.md',
+    'docs/architecture.md',
+    'docs/glossary.md',
+    'docs/development/development.md',
+    'docs/development/testing.md',
+    'docs/development/review.md',
+    'docs/guides/ticket-tree.md',
   ];
 
   it('ships every Chinese repository guide without generic owner placeholders', () => {
@@ -692,12 +753,140 @@ describe('repository-native documentation', () => {
     }
   });
 
+  it('moves long-form guides out of the repository root into the docs directory', () => {
+    expect(
+      readdirSync(REPO_ROOT)
+        .filter((name) => name.endsWith('.md'))
+        .sort(),
+    ).toEqual(['AGENTS.md', 'CONTRIBUTING.md', 'README.md']);
+    for (const obsolete of [
+      'ARCHITECTURE.md',
+      'DEVELOPMENT.md',
+      'GLOSSARY.md',
+      'REVIEW.md',
+      'TESTING.md',
+    ]) {
+      expect(existsSync(join(REPO_ROOT, obsolete)), obsolete).toBe(false);
+    }
+    for (const target of [
+      'docs/architecture.md',
+      'docs/glossary.md',
+      'docs/development/development.md',
+      'docs/development/testing.md',
+      'docs/development/review.md',
+    ]) {
+      expect(existsSync(join(REPO_ROOT, target)), target).toBe(true);
+    }
+  });
+
+  it('indexes every repository guide from docs/README.md', () => {
+    const index = readText(join(REPO_ROOT, 'docs/README.md'));
+    for (const target of [
+      '../README.md',
+      '../AGENTS.md',
+      '../CONTRIBUTING.md',
+      'architecture.md',
+      'glossary.md',
+      'development/development.md',
+      'development/testing.md',
+      'development/review.md',
+      'reference/autopilot.md',
+      'reference/configuration.md',
+      'guides/ticket-tree.md',
+    ]) {
+      expect(index, target).toContain(`](${target})`);
+    }
+  });
+
+  it('documents local ticket trees as the source of truth and GitHub Issues as the mirror', () => {
+    const guide = readText(join(REPO_ROOT, 'docs/guides/ticket-tree.md'));
+    for (const token of [
+      '_bmad-output/initiative-*',
+      '事实源',
+      '镜像',
+      'GitHub Issues',
+      '_bmad-output/.archive/',
+      'uv run _bmad/method/scripts/tickets.py --project-root . status',
+      'uv run _bmad/method/scripts/tickets.py --project-root . trace',
+      'node skills/bmad-gh-story-sync/scripts/sync-github-status.mjs --dry-run',
+      'core.active_initiative',
+      '全部子工单均已完成',
+      'intake.issue_edit',
+      '标签同步/清理发生在 GitHub 侧',
+    ]) {
+      expect(guide, token).toContain(token);
+    }
+    expect(guide).not.toContain('bmad-gh-story-sync --dry-run');
+    expect(guide).not.toContain('Story Init/Autopilot');
+  });
+
+  it('keeps the development guide project structure aligned with the docs layout', () => {
+    const development = readText(join(REPO_ROOT, 'docs/development/development.md'));
+    const structure = development.match(/## 项目结构\n\n```text\n([\s\S]*?)\n```/)?.[1] ?? '';
+    for (const token of [
+      '├── docs/',
+      '│   ├── README.md',
+      '│   ├── architecture.md',
+      '│   ├── glossary.md',
+      '│   ├── development/',
+      '│   │   ├── development.md',
+      '│   │   ├── testing.md',
+      '│   │   └── review.md',
+      '│   ├── guides/',
+      '│   │   └── ticket-tree.md',
+      '│   └── reference/',
+      '│       ├── autopilot.md',
+      '│       └── configuration.md',
+      '├── README.md',
+      '├── AGENTS.md',
+      '├── CONTRIBUTING.md',
+      '├── .github/workflows/bmad-story-sync.yml',
+      '├── .github/scripts/bmad-story-sync.mjs',
+    ]) {
+      expect(structure, token).toContain(token);
+    }
+    for (const obsolete of [
+      'ARCHITECTURE.md',
+      'DEVELOPMENT.md',
+      'GLOSSARY.md',
+      'REVIEW.md',
+      'TESTING.md',
+    ]) {
+      expect(structure).not.toMatch(new RegExp(`^[├└]── ${obsolete}$`, 'm'));
+    }
+  });
+
+  it('keeps relative Markdown links in repository documentation resolvable', () => {
+    const files = [
+      join(REPO_ROOT, 'README.md'),
+      join(REPO_ROOT, 'AGENTS.md'),
+      join(REPO_ROOT, 'CONTRIBUTING.md'),
+      ...filesUnder(join(REPO_ROOT, 'docs')).filter((file) => file.endsWith('.md')),
+      ...filesUnder(join(REPO_ROOT, '_bmad-output/initiative-bmad-gh')).filter((file) =>
+        file.endsWith('.md'),
+      ),
+    ];
+    for (const file of files) {
+      const content = readText(file);
+      for (const match of content.matchAll(/\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
+        const target = match[1].replace(/^<|>$/g, '');
+        if (/^(?:https?:|mailto:|#)/.test(target)) continue;
+        const targetPath = target.split(/[?#]/, 1)[0];
+        if (!targetPath) continue;
+        expect(
+          existsSync(join(dirname(file), targetPath)),
+          `${relative(REPO_ROOT, file)} -> ${target}`,
+        ).toBe(true);
+      }
+    }
+  });
+
   it('keeps AGENTS.md concise and links to the detailed repository guides', () => {
     const agents = readText(join(REPO_ROOT, 'AGENTS.md'));
     const lines = agents.trimEnd().split('\n').length;
     expect(lines).toBeGreaterThanOrEqual(50);
     expect(lines).toBeLessThanOrEqual(130);
-    for (const target of docs.filter((name) => name !== 'AGENTS.md')) {
+    for (const target of detailedGuides) {
       expect(agents, target).toContain(`](${target})`);
     }
   });
@@ -734,7 +923,7 @@ describe('repository-native documentation', () => {
         'SemVer',
         'gh release create',
       ],
-      'TESTING.md': [
+      'docs/development/testing.md': [
         'tests/packaging.test.mjs',
         'tests/bmad-gh/skills.test.mjs',
         'tests/bmad-gh/sync-github-status.test.mjs',
@@ -750,7 +939,7 @@ describe('repository-native documentation', () => {
         'DEEPSEEK_API_KEY',
         '真实发布',
       ],
-      'REVIEW.md': [
+      'docs/development/review.md': [
         '版本一致性',
         '宿主边界',
         '中文',
@@ -761,7 +950,7 @@ describe('repository-native documentation', () => {
         'CODEX_HOME',
         'review=high',
       ],
-      'GLOSSARY.md': [
+      'docs/glossary.md': [
         'BMAD',
         'Sofia',
         'Initiative',
@@ -790,7 +979,7 @@ describe('repository-native documentation', () => {
         'Codex plugin',
         'bmod',
       ],
-      'ARCHITECTURE.md': [
+      'docs/architecture.md': [
         'skills/',
         '.codex-plugin/plugin.json',
         '.agents/plugins/marketplace.json',

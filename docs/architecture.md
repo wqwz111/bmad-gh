@@ -44,8 +44,9 @@
 
 ### `_bmad-output/`
 
-- `_bmad-output/initiative-*/`：可提交的 BMAD v7 工单树，包含 initiative 文档、epic/story 子目录和 `tickets.toml`。
+- `_bmad-output/initiative-*/`：可提交的 BMAD v7 工单树，是本地工作副本与事实源，包含 initiative 文档、epic/story 子目录和 `tickets.toml`；GitHub Issues 是其协作镜像，关系与归档实践见 [本地工单树与 GitHub Issues](guides/ticket-tree.md)。
 - `_bmad-output/` 下的 spec、plan、result、评审记录和其他临时草稿默认本地忽略；除非仓库规则另行指定，不应提交。
+- `_bmad-output/.archive/`：已完成 initiative 工单树的本地归档位置，默认由忽略规则排除；Git 历史保留活动工单树的最终内容。
 - `core.active_initiative` 记录当前 initiative 名称；`worktree_root` 决定 Story Build 的 worktree 放置位置，本仓库默认在仓库同级的 `bmad-gh-worktrees`。
 
 ## 测试架构
@@ -88,4 +89,4 @@
 2. 适配器必须发现所有包含 `SKILL.md` 的 skill 目录，并复用一致的 frontmatter 解析规则。
 3. 新宿主 manifest 的名称与版本必须和 `package.json`、`.codex-plugin/plugin.json`、`.agents/plugins/marketplace.json`、`skills/bmod-bmad-gh/bmod.toml` 保持一致。
 4. 更新 `package.json` 的 `files`、入口导出和打包测试，确保新宿主所需文件随包发布，同时继续排除 `tests/`、`_bmad/`、`_bmad-output/` 与 `.github/` 中的开发文件。
-5. 增加真实宿主加载 smoke 与静态契约测试，并在 `ARCHITECTURE.md`、`README.md` 和 `CONTRIBUTING.md` 记录安装与验证方式。
+5. 增加真实宿主加载 smoke 与静态契约测试，并在 `docs/architecture.md`、`README.md` 和 `CONTRIBUTING.md` 记录安装与验证方式。

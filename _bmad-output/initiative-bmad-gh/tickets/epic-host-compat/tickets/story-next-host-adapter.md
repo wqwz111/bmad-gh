@@ -7,7 +7,7 @@ parent: epic-host-compat
 covers: ["E01-REQ-04", "E01-REQ-05", "E01-REQ-06"]
 okrs: ["OKR-1"]
 invariants: ["INV-1", "INV-3"]
-context: ["ARCHITECTURE.md", ".opencode/plugins/bmad-gh.js", "tests/packaging.test.mjs", "tests/bmad-gh/skills.test.mjs", "package.json"]
+context: ["docs/architecture.md", ".opencode/plugins/bmad-gh.js", "tests/packaging.test.mjs", "tests/bmad-gh/skills.test.mjs", "package.json"]
 after: ["3"]
 assignee: ""
 refined: true
@@ -48,9 +48,9 @@ Verify: 在隔离临时包运行适配器契约测试，确认参考骨架发现
 ## References
 
 - parent — _bmad-output/initiative-bmad-gh/tickets/epic-host-compat/epic-host-compat.md, Requirements
-- architecture — ARCHITECTURE.md, 宿主适配层
-- architecture — ARCHITECTURE.md, 扩展新宿主
-- testing — TESTING.md, 基础检查
+- architecture — docs/architecture.md, 宿主适配层
+- architecture — docs/architecture.md, 扩展新宿主
+- testing — docs/development/testing.md, 基础检查
 - package — package.json
 
 ## Notes

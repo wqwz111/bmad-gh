@@ -7,7 +7,7 @@ parent: epic-sync-release
 covers: ["E02-REQ-01", "E02-REQ-02", "E02-REQ-03", "E02-REQ-07"]
 okrs: ["OKR-2"]
 invariants: ["INV-2"]
-context: [".github/scripts/bmad-story-sync.mjs", "skills/bmad-gh-story-sync/scripts/sync-github-status.mjs", "tests/bmad-gh/sync-github-status.test.mjs", ".github/workflows/bmad-story-sync.yml", "TESTING.md"]
+context: [".github/scripts/bmad-story-sync.mjs", "skills/bmad-gh-story-sync/scripts/sync-github-status.mjs", "tests/bmad-gh/sync-github-status.test.mjs", ".github/workflows/bmad-story-sync.yml", "docs/development/testing.md"]
 after: []
 assignee: ""
 refined: true
@@ -50,8 +50,8 @@ Verify: 在隔离 PATH 使用 fake uv/gh 运行真实 .github/scripts/bmad-story
 ## References
 
 - parent — _bmad-output/initiative-bmad-gh/tickets/epic-sync-release/epic-sync-release.md, Requirements
-- architecture — ARCHITECTURE.md, GitHub Actions 分工
-- testing — TESTING.md, Story Sync 本地 dry-run
+- architecture — docs/architecture.md, GitHub Actions 分工
+- testing — docs/development/testing.md, Story Sync 本地 dry-run
 - workflow — .github/workflows/bmad-story-sync.yml
 
 ## Notes

@@ -71,8 +71,8 @@ risk: high
 ## References
 
 - parent — _bmad-output/initiative-bmad-gh/initiative-bmad-gh.md, Capabilities
-- architecture — ARCHITECTURE.md, GitHub Actions 分工
-- testing — TESTING.md, Story Sync 本地 dry-run
+- architecture — docs/architecture.md, GitHub Actions 分工
+- testing — docs/development/testing.md, Story Sync 本地 dry-run
 - governance — CONTRIBUTING.md, 版本号一致性与 0.x 语义化
 - governance — CONTRIBUTING.md, 发布 tag 与 release 流程
 

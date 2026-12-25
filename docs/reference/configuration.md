@@ -1,0 +1,51 @@
+# 配置参考
+
+> 文档入口：[文档索引](../README.md) · [BMAD Autopilot 参考](autopilot.md) · [本地工单树与 GitHub Issues](../guides/ticket-tree.md)
+
+## 工作树目录
+
+模块配置项为 `modules.bmad-gh.worktree_root`。`bmad setup bmad-gh` 会把问题答案写入 `_bmad/config.toml` 的 `[modules.bmad-gh]` 表；不要手工修改 setup 管理的 `_bmad/config.toml`，需要覆盖时使用 BMAD 的自定义配置层：
+
+```toml
+# _bmad/custom/config.toml（团队共享，纳入版本控制）
+# _bmad/custom/config.user.toml（个人覆盖，通常忽略提交）
+[modules.bmad-gh]
+worktree_root = "../my-project-worktrees"
+```
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `worktree_root` | `{project-root}/../{directory_name}-worktrees` | Story Build 存放工单 worktree 的目录。相对路径以主检出的绝对路径为基准。 |
+
+只安装 Codex 或 OpenCode 插件时没有模块问题，直接使用默认值。
+
+## Sofia GitHub Issues store
+
+bmad-gh 复用 Sofia 的 GitHub Issues store，不另外维护 issue 映射表。store 配置来自 `_bmad/custom/ticketing-store-config.toml`。如果存在共享 workspace，会先读取 workspace 配置，再用当前项目文件逐键覆盖。
+
+| 键 | 用途 |
+|---|---|
+| `[tickets] store` | 必须是 `github`；否则同步脚本会要求先运行 Story Init。 |
+| `[tickets] repo` | Issues 位于另一个仓库时，填写该仓库并在 `gh issue` 调用中传入 `-R`。分支和 PR 始终留在当前检出仓库。 |
+| `[tickets.status]` 的 `backlog`、`in-progress`、`review` | 可自定义状态标签名称；同步脚本和 CI 会读取同一配置。 |
+| `[tickets.types]` 的 `story` | 接管旧 issue map 时用于识别或补齐 story 类型标签。 |
+
+跨仓库 issue 时，PR 正文使用 `Closes <owner>/<repo>#N`。该仓的 CI 无法观察另一个仓库的关闭事件，因此合并后需要手工运行 `bmad-gh-story-sync`；Story Setup CI 会检测并提示这种情况。
+
+旧版本使用单个 `github-issue-map.json` 保存每条 story 的 issue。Story Init 可以接管这种数据：先用 `--adopt-v2 <path> --dry-run` 预览，人工确认后去掉 `--dry-run` 执行；真正执行时会写入工单的 `tracker_id` 和 `remote`，并把旧 `status:*` 标签迁移到 Sofia store 的标签。这个接管模式只处理旧数据格式，不代表支持 BMAD v6。
+
+## 同步脚本参数
+
+bmad-gh 通过 `uv run _bmad/scripts/resolve_config.py` 读取 `core.output_folder`，并通过 `uv run _bmad/method/scripts/tickets.py` 读写工单。同步只写工单的 `tracker_status` 和 `assignee`（接管旧数据时再写 `tracker_id`、`remote`），不会修改计划文件的 `status`。
+
+`skills/bmad-gh-story-sync/scripts/sync-github-status.mjs` 支持以下参数：
+
+| 参数 | 行为 |
+|---|---|
+| `--dry-run` | 输出将要写入的工单、将移除的标签和接管动作，不实际修改。 |
+| `--issue <n>` | 只同步指定 issue；GitHub Actions 工作流使用此模式。 |
+| `--event-repo <owner/repo>` | 与 `--issue` 同用时，若事件来源仓库与配置的 issue 仓库不一致则跳过处理。 |
+| `--accept-closed <n,n>` | 在用户明确批准后，把没有已合并 PR 但已完成为关闭的 issue 记为 `done`。 |
+| `--adopt-v2 <path>` | 指定旧 `github-issue-map.json` 执行接管；与 `--dry-run` 组合时只输出接管计划。 |
+
+CI 工作流会运行脚本副本，因此需要把 `_bmad/` 和 `_bmad/custom/ticketing-store-config.toml` 提交到仓库。升级 bmad-gh 后重新运行 `bmad-gh-story-setup-ci` 以刷新副本。Story Sync 提交时只暂存脚本报告的 `changed_files`，不会把输出目录里的其他文件一并提交。
