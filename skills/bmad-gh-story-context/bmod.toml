@@ -1,4 +1,4 @@
 # No [skill.help]: the other bmad-gh skills invoke this one, and `bmad` never recommends it.
 [skill]
 bmod = "bmod-bmad-gh"
-source = "github:OWNER/bmad-gh/skills"
+source = "github:wqwz111/bmad-gh/skills"

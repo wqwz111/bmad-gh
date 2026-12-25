@@ -1,6 +1,6 @@
 [skill]
 bmod = "bmod-bmad-gh"
-source = "github:OWNER/bmad-gh/skills"
+source = "github:wqwz111/bmad-gh/skills"
 
 [skill.help]
 phase = "implement"

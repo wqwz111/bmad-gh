@@ -30,14 +30,12 @@ issues, and pull requests, and mirrors GitHub state back into BMad's ticket tree
 Choose **one** installation path per host. Installing both the host plugin and the BMAD module registers the same
 skills twice.
 
-`OWNER` is the repository-owner placeholder in this repository; replace it with the owner that publishes the plugin.
-
 ### Codex CLI
 
 Add the repository marketplace and install the root plugin:
 
 ```bash
-codex plugin marketplace add OWNER/bmad-gh
+codex plugin marketplace add wqwz111/bmad-gh
 codex plugin add bmad-gh@bmad-gh
 ```
 
@@ -49,13 +47,13 @@ Codex reads the manifest at `.codex-plugin/plugin.json` and discovers every skil
 OpenCode 2 installs the npm/git package and runs the plugin's `setup(ctx)` transform:
 
 ```bash
-opencode plugin add "bmad-gh@git+https://github.com/OWNER/bmad-gh.git"
+opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"
 ```
 
 OpenCode 1 installs the plugin globally and uses the `server()` config hook:
 
 ```bash
-opencode plugin --global "bmad-gh@git+https://github.com/OWNER/bmad-gh.git"
+opencode plugin --global "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"
 ```
 
 Restart OpenCode after installation. On OpenCode 2, the root `index.js` entrypoint exposes the plugin, which registers
@@ -67,7 +65,7 @@ directory to `config.skills.paths`.
 Install the module record and all member skills into a BMad v7 project, then run BMad setup:
 
 ```bash
-npx skills add OWNER/bmad-gh/skills --skill '*'
+npx skills add wqwz111/bmad-gh/skills --skill '*'
 ```
 
 Then ask the `bmad` agent to run `bmad setup bmad-gh`. Setup checks that the Method module is installed and asks where

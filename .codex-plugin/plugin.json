@@ -5,8 +5,8 @@
   "author": {
     "name": "bmad-gh contributors"
   },
-  "homepage": "https://github.com/OWNER/bmad-gh",
-  "repository": "https://github.com/OWNER/bmad-gh",
+  "homepage": "https://github.com/wqwz111/bmad-gh",
+  "repository": "https://github.com/wqwz111/bmad-gh",
   "license": "MIT",
   "keywords": [
     "bmad",
@@ -32,7 +32,7 @@
       "Read",
       "Write"
     ],
-    "websiteURL": "https://github.com/OWNER/bmad-gh",
+    "websiteURL": "https://github.com/wqwz111/bmad-gh",
     "defaultPrompt": [
       "Use bmad-gh-story-build to build the next ready ticket.",
       "Use bmad-gh-story-sync to sync merged GitHub issues into my BMad ticket tree.",

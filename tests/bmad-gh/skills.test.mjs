@@ -261,12 +261,12 @@ describe('BMad v7 module record (bmod.toml)', () => {
     expect(existsSync(join(SKILLS_ROOT, RECORD, 'help/v2-to-v3.md'))).toBe(false);
   });
 
-  it('is the bmad-gh module, updated from the OWNER placeholder repository', () => {
+  it('is the bmad-gh module, updated from the canonical repository', () => {
     expect(tomlString(record, 'bmod', 'code')).toBe('bmad-gh');
     expect(tomlString(record, 'bmod', 'version')).toBe('1.0.0');
-    expect(source).toBe('github:OWNER/bmad-gh/skills');
+    expect(source).toBe('github:wqwz111/bmad-gh/skills');
     expect(tomlString(record, 'bmod', 'changelog_url')).toBe(
-      'https://github.com/OWNER/bmad-gh/blob/main/README.md',
+      'https://github.com/wqwz111/bmad-gh/blob/main/README.md',
     );
   });
 
@@ -309,7 +309,7 @@ describe('BMad v7 module record (bmod.toml)', () => {
 
   it('publishes help routing for the bmad-gh module', () => {
     const routing = readFileSync(join(SKILLS_ROOT, RECORD, 'help/routing.toml'), 'utf-8');
-    expect(routing).toContain('docs_url = "https://github.com/OWNER/bmad-gh"');
+    expect(routing).toContain('docs_url = "https://github.com/wqwz111/bmad-gh"');
     expect(routing).toContain('recommend = "bmad-gh-story-build"');
     expect(routing).not.toContain(['bmad', 'github'].join('-'));
   });

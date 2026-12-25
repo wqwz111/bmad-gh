@@ -38,10 +38,10 @@
     "stories",
     "project-management"
   ],
-  "homepage": "https://github.com/OWNER/bmad-gh#readme",
+  "homepage": "https://github.com/wqwz111/bmad-gh#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/OWNER/bmad-gh.git"
+    "url": "git+https://github.com/wqwz111/bmad-gh.git"
   },
   "license": "MIT",
   "author": {

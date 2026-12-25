@@ -36,6 +36,7 @@ const LEGACY_SLASH_RE =
   /(?:^|[\s`"'(])\/story-(?:init|build|open-pr|review|sync|setup-ci|context)\b/m;
 const UPSTREAM_PROJECT = ['bmad', 'github'].join('-');
 const UPSTREAM_OWNER = ['choucri', 'fahed'].join('');
+const PLUGIN_REPO_PLACEHOLDER = ['OWNER', 'bmad-gh'].join('/');
 
 function readText(path) {
   return readFileSync(path, 'utf-8');
@@ -97,8 +98,8 @@ describe('Codex plugin packaging', () => {
     expect(pluginJson.version).toBe('1.0.0');
     expect(pluginJson.skills).toBe('./skills/');
     expect(pluginJson.description).toMatch(/BMad v7/i);
-    expect(pluginJson.homepage).toBe('https://github.com/OWNER/bmad-gh');
-    expect(pluginJson.repository).toBe('https://github.com/OWNER/bmad-gh');
+    expect(pluginJson.homepage).toBe('https://github.com/wqwz111/bmad-gh');
+    expect(pluginJson.repository).toBe('https://github.com/wqwz111/bmad-gh');
     expect(pluginJson.license).toBe('MIT');
     for (const keyword of ['bmad', 'github', 'codex', 'opencode', 'worktrees']) {
       expect(pluginJson.keywords).toContain(keyword);
@@ -113,7 +114,7 @@ describe('Codex plugin packaging', () => {
     expect(ui.developerName.length).toBeGreaterThan(0);
     expect(ui.category).toBe('Developer Tools');
     expect(ui.capabilities.length).toBeGreaterThan(0);
-    expect(ui.websiteURL).toBe('https://github.com/OWNER/bmad-gh');
+    expect(ui.websiteURL).toBe('https://github.com/wqwz111/bmad-gh');
     const prompts = Array.isArray(ui.defaultPrompt) ? ui.defaultPrompt : [ui.defaultPrompt];
     expect(prompts.length).toBeGreaterThan(0);
     expect(prompts.length).toBeLessThanOrEqual(3);
@@ -162,10 +163,11 @@ describe('OpenCode package packaging', () => {
     expect(pkg.type).toBe('module');
     expect(pkg.main).toBe('./.opencode/plugins/bmad-gh.js');
     expect(pkg.exports).toEqual({ '.': './.opencode/plugins/bmad-gh.js' });
+    expect(pkg.homepage).toBe('https://github.com/wqwz111/bmad-gh#readme');
     expect(pkg.license).toBe('MIT');
     expect(pkg.repository).toEqual({
       type: 'git',
-      url: 'git+https://github.com/OWNER/bmad-gh.git',
+      url: 'git+https://github.com/wqwz111/bmad-gh.git',
     });
     expect(pkg.engines.node).toBe('>=22.0.0');
     expect(pkg.engines.opencode).toBe('>=1.18.7');
@@ -470,6 +472,27 @@ describe('repository hygiene and host boundaries', () => {
     }
   });
 
+  it('uses the canonical repository owner for every plugin self-reference', () => {
+    for (const file of productionFiles()) {
+      expect(readText(file), relative(REPO_ROOT, file)).not.toContain(PLUGIN_REPO_PLACEHOLDER);
+    }
+    expect(readText(join(REPO_ROOT, 'README.md'))).not.toContain(
+      '`OWNER` is the repository-owner placeholder',
+    );
+  });
+
+  it('preserves generic OWNER/REPO examples for arbitrary target repositories', () => {
+    const examples = [
+      ['README.md', '`Closes OWNER/REPO#N`'],
+      ['skills/bmad-gh-story-context/SKILL.md', '(`OWNER/REPO`)'],
+      ['skills/bmad-gh-story-init/SKILL.md', '`OWNER/REPO`'],
+      ['skills/bmad-gh-story-sync/scripts/sync-github-status.mjs', '[HOST/]OWNER/REPO'],
+    ];
+    for (const [path, token] of examples) {
+      expect(readText(join(REPO_ROOT, path)), path).toContain(token);
+    }
+  });
+
   it('states BMad v7-only support and makes no BMad v6 compatibility claim', () => {
     const readme = readText(join(REPO_ROOT, 'README.md'));
     expect(readme).toMatch(/only (?:BMad|BMAD) v7/i);
@@ -504,11 +527,11 @@ describe('repository hygiene and host boundaries', () => {
     const development = readText(join(REPO_ROOT, 'DEVELOPMENT.md'));
 
     for (const token of [
-      'codex plugin marketplace add OWNER/bmad-gh',
+      'codex plugin marketplace add wqwz111/bmad-gh',
       'codex plugin add bmad-gh@bmad-gh',
-      'opencode plugin add "bmad-gh@git+https://github.com/OWNER/bmad-gh.git"',
-      'opencode plugin --global "bmad-gh@git+https://github.com/OWNER/bmad-gh.git"',
-      "npx skills add OWNER/bmad-gh/skills --skill '*'",
+      'opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"',
+      'opencode plugin --global "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"',
+      "npx skills add wqwz111/bmad-gh/skills --skill '*'",
       'bmad setup bmad-gh',
       'gh` CLI](https://cli.github.com/) **2.94+**',
       'Node.js](https://nodejs.org/) v22+',

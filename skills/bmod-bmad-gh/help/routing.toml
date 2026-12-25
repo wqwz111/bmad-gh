@@ -1,7 +1,7 @@
 [module]
 role = "GitHub delivery loop around BMad's ticket tree: one git worktree and one PR per ticket, done after the PR merges or an explicit user-approved manual close."
 not_for = "Planning, slicing, or publishing tickets (Sofia, bmad-agent-po), or building without GitHub (bmad-build)."
-docs_url = "https://github.com/OWNER/bmad-gh"
+docs_url = "https://github.com/wqwz111/bmad-gh"
 rules = [
   "Needs Sofia's GitHub Issues store: Story Init sets it up.",
   "Story Build syncs first: tickets.py next needs --synced on a tracker store.",
