@@ -1,0 +1,547 @@
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it, vi } from 'vitest';
+import plugin, { loadSkills, parseSkill } from '../.opencode/plugins/bmad-gh.js';
+import rootPlugin from '../index.js';
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const SKILLS_ROOT = join(REPO_ROOT, 'skills');
+const RECORD = 'bmod-bmad-gh';
+const EXPECTED_SKILLS = [
+  'bmod-bmad-gh',
+  'bmad-gh-story-build',
+  'bmad-gh-story-context',
+  'bmad-gh-story-init',
+  'bmad-gh-story-open-pr',
+  'bmad-gh-story-review',
+  'bmad-gh-story-setup-ci',
+  'bmad-gh-story-sync',
+];
+const LEGACY_HOST = ['cl', 'aude'].join('');
+const LEGACY_MARKET = ['.', 'cl', 'aude-plugin'].join('');
+const LEGACY_PLUGIN_ROOT = ['CL', 'AUDE_', 'PLUGIN_ROOT'].join('');
+const LEGACY_SLASH_RE =
+  /(?:^|[\s`"'(])\/story-(?:init|build|open-pr|review|sync|setup-ci|context)\b/m;
+const UPSTREAM_PROJECT = ['bmad', 'github'].join('-');
+const UPSTREAM_OWNER = ['choucri', 'fahed'].join('');
+
+function readText(path) {
+  return readFileSync(path, 'utf-8');
+}
+
+function readJson(path) {
+  return JSON.parse(readText(path));
+}
+
+function filesUnder(dir) {
+  return readdirSync(dir, { recursive: true })
+    .map((rel) => join(dir, rel))
+    .filter((path) => statSync(path).isFile());
+}
+
+function productionFiles() {
+  const excludedRoots = new Set([
+    '.git',
+    'node_modules',
+    '_bmad',
+    '_bmad-output',
+    'tests',
+    'LICENSE',
+    'package-lock.json',
+  ]);
+  return readdirSync(REPO_ROOT, { recursive: true })
+    .map((rel) => join(REPO_ROOT, rel))
+    .filter((path) => statSync(path).isFile())
+    .filter((path) => !excludedRoots.has(relative(REPO_ROOT, path).split(/[\\/]/)[0]));
+}
+
+function tomlTable(content, table) {
+  const parts = content.split(/^\[/m);
+  return table === '' ? parts[0] : (parts.find((part) => part.startsWith(`${table}]`)) ?? '');
+}
+
+function tomlString(content, table, key) {
+  return tomlTable(content, table).match(new RegExp(`^${key}\\s*=\\s*"([^"]*)"`, 'm'))?.[1];
+}
+
+function fakeEditor(seed = []) {
+  const entries = new Map(seed.map((entry) => [entry.id, entry]));
+  return {
+    entries,
+    list: () => [...entries.values()],
+    get: (id) => entries.get(id),
+    add: (entry) => entries.set(entry.id, entry),
+  };
+}
+
+describe('Codex plugin packaging', () => {
+  const pluginJson = readJson(join(REPO_ROOT, '.codex-plugin/plugin.json'));
+  const marketplace = readJson(join(REPO_ROOT, '.agents/plugins/marketplace.json'));
+  const pkg = readJson(join(REPO_ROOT, 'package.json'));
+  const bmod = readText(join(SKILLS_ROOT, RECORD, 'bmod.toml'));
+
+  it('declares the Codex compatibility manifest and complete interface metadata', () => {
+    expect(pluginJson.name).toBe('bmad-gh');
+    expect(pluginJson.version).toBe('1.0.0');
+    expect(pluginJson.skills).toBe('./skills/');
+    expect(pluginJson.description).toMatch(/BMad v7/i);
+    expect(pluginJson.homepage).toBe('https://github.com/OWNER/bmad-gh');
+    expect(pluginJson.repository).toBe('https://github.com/OWNER/bmad-gh');
+    expect(pluginJson.license).toBe('MIT');
+    for (const keyword of ['bmad', 'github', 'codex', 'opencode', 'worktrees']) {
+      expect(pluginJson.keywords).toContain(keyword);
+    }
+
+    const { interface: ui } = pluginJson;
+    expect(ui.displayName).toBe('bmad-gh');
+    expect(ui.shortDescription.length).toBeGreaterThan(0);
+    expect(ui.shortDescription.length).toBeLessThanOrEqual(30);
+    expect(ui.longDescription.length).toBeGreaterThan(0);
+    expect(ui.longDescription.length).toBeLessThanOrEqual(4000);
+    expect(ui.developerName.length).toBeGreaterThan(0);
+    expect(ui.category).toBe('Developer Tools');
+    expect(ui.capabilities.length).toBeGreaterThan(0);
+    expect(ui.websiteURL).toBe('https://github.com/OWNER/bmad-gh');
+    const prompts = Array.isArray(ui.defaultPrompt) ? ui.defaultPrompt : [ui.defaultPrompt];
+    expect(prompts.length).toBeGreaterThan(0);
+    expect(prompts.length).toBeLessThanOrEqual(3);
+    for (const prompt of prompts) {
+      expect(prompt.length).toBeGreaterThan(0);
+      expect(prompt.length).toBeLessThanOrEqual(128);
+    }
+  });
+
+  it('registers the root plugin in the bmad-gh local marketplace', () => {
+    expect(marketplace.name).toBe('bmad-gh');
+    expect(marketplace.interface.displayName.length).toBeGreaterThan(0);
+    expect(marketplace.plugins).toHaveLength(1);
+    const [entry] = marketplace.plugins;
+    expect(entry.name).toBe('bmad-gh');
+    expect(entry.version).toBe('1.0.0');
+    expect(entry.source).toEqual({ source: 'local', path: './' });
+    expect(entry.policy).toEqual({
+      installation: 'AVAILABLE',
+      authentication: 'ON_INSTALL',
+    });
+    expect(entry.category).toBe('Developer Tools');
+  });
+
+  it('keeps names and versions aligned across Codex, npm and BMad manifests', () => {
+    const manifestEntry = marketplace.plugins[0];
+    expect(pluginJson.name).toBe('bmad-gh');
+    expect(marketplace.name).toBe('bmad-gh');
+    expect(manifestEntry.name).toBe('bmad-gh');
+    expect(pkg.name).toBe('bmad-gh');
+    expect(tomlString(bmod, 'bmod', 'code')).toBe('bmad-gh');
+    expect(pluginJson.version).toBe('1.0.0');
+    expect(manifestEntry.version).toBe('1.0.0');
+    expect(pkg.version).toBe('1.0.0');
+    expect(tomlString(bmod, 'bmod', 'version')).toBe('1.0.0');
+  });
+});
+
+describe('OpenCode package packaging', () => {
+  const pkg = readJson(join(REPO_ROOT, 'package.json'));
+  const skillsDir = join(REPO_ROOT, 'skills');
+
+  it('exposes the plugin through package main and exports with the expected metadata', () => {
+    expect(pkg.name).toBe('bmad-gh');
+    expect(pkg.version).toBe('1.0.0');
+    expect(pkg.type).toBe('module');
+    expect(pkg.main).toBe('./.opencode/plugins/bmad-gh.js');
+    expect(pkg.exports).toEqual({ '.': './.opencode/plugins/bmad-gh.js' });
+    expect(pkg.license).toBe('MIT');
+    expect(pkg.repository).toEqual({
+      type: 'git',
+      url: 'git+https://github.com/OWNER/bmad-gh.git',
+    });
+    expect(pkg.engines.node).toBe('>=22.0.0');
+    expect(pkg.engines.opencode).toBe('>=1.18.7');
+    expect(pkg.keywords).toEqual(
+      expect.arrayContaining(['bmad', 'codex', 'opencode', 'github', 'worktrees']),
+    );
+    expect(pkg.files).toEqual(
+      expect.arrayContaining(['.agents', '.codex-plugin', '.opencode', 'skills', 'index.js']),
+    );
+    expect(pkg.scripts.check).toBeTruthy();
+    expect(pkg.scripts.test).toBeTruthy();
+    expect(rootPlugin).toBe(plugin);
+  });
+
+  it('registers every bundled skill through the OpenCode 2 setup transform', async () => {
+    const editor = fakeEditor();
+    expect(plugin.id).toBe('bmad-gh');
+    expect(typeof plugin.setup).toBe('function');
+    await plugin.setup({
+      skill: { transform: async (callback) => callback(editor) },
+    });
+
+    expect(
+      editor
+        .list()
+        .map((entry) => entry.id)
+        .sort(),
+    ).toEqual([...EXPECTED_SKILLS].sort());
+    for (const id of EXPECTED_SKILLS) {
+      const entry = editor.get(id);
+      expect(entry, id).toBeTruthy();
+      expect(entry.id).toBe(id);
+      expect(entry.name).toBe(id);
+      expect(entry.path).toBe(join(skillsDir, id, 'SKILL.md'));
+      expect(entry.description.length).toBeGreaterThan(0);
+      expect(entry.content).not.toMatch(/^---/);
+      expect(entry.content.trim().length).toBeGreaterThan(0);
+      if (id !== RECORD) expect(entry.content).toMatch(/# /);
+    }
+    expect(editor.get('bmad-gh-story-init').description).toContain("BMad's");
+    expect(editor.get(RECORD).description).toBe('Required bmod metadata. Never invoke this skill.');
+  });
+
+  it('parses single-quoted and double-quoted escaped YAML descriptions', () => {
+    const root = mkdtempSync(join(tmpdir(), 'bmad-gh-yaml-'));
+    try {
+      const single = join(root, 'single');
+      const double = join(root, 'double');
+      mkdirSync(single);
+      mkdirSync(double);
+      writeFileSync(
+        join(single, 'SKILL.md'),
+        [
+          '---',
+          'name: single',
+          "description: 'Use when O''Brien asks: \"help\"'",
+          '---',
+          '',
+          '# Single',
+          '',
+        ].join('\n'),
+      );
+      writeFileSync(
+        join(double, 'SKILL.md'),
+        [
+          '---',
+          'name: double',
+          'description: "Use when \\"quoted\\" and a\\nsecond line\\twith \\u0062mad"',
+          '---',
+          '',
+          '# Double',
+          '',
+        ].join('\n'),
+      );
+
+      const loaded = loadSkills(root);
+      expect(loaded.map(({ id }) => id)).toEqual(['double', 'single']);
+      expect(loaded.find(({ id }) => id === 'single').description).toBe(
+        'Use when O\'Brien asks: "help"',
+      );
+      expect(loaded.find(({ id }) => id === 'double').description).toBe(
+        'Use when "quoted" and a\nsecond line\twith bmad',
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('parses block scalars, inline comments, BOMs and body delimiter lines', () => {
+    const root = mkdtempSync(join(tmpdir(), 'bmad-gh-yaml-more-'));
+    try {
+      const write = (id, lines) => {
+        mkdirSync(join(root, id));
+        writeFileSync(join(root, id, 'SKILL.md'), lines.join('\n'));
+      };
+      write('folded', [
+        '---',
+        'name: folded',
+        'description: >-',
+        '  Use when the user',
+        '  needs folded text.',
+        '---',
+        '',
+        '# Folded',
+        '',
+        '---',
+        '',
+        'Body after a delimiter.',
+      ]);
+      write('literal', [
+        '---',
+        'name: literal',
+        'description: |',
+        '  Use when lines',
+        '  stay separate.',
+        '---',
+        '',
+        '# Literal',
+      ]);
+      write('paragraph', [
+        '---',
+        'name: paragraph',
+        'description: >-',
+        '  First paragraph.',
+        '',
+        '  Second paragraph.',
+        '---',
+        '',
+        '# Paragraph',
+      ]);
+      write('indented', [
+        '---',
+        'name: indented',
+        'description: >-',
+        '  First line.',
+        '    indented line.',
+        '  Last line.',
+        '---',
+        '',
+        '# Indented',
+      ]);
+      write('comment', [
+        '---',
+        'name: comment',
+        "description: 'Use when #1 works' # trailing comment",
+        '---',
+        '',
+        '# Comment',
+      ]);
+      write('bom', [
+        '\uFEFF---',
+        'name: bom',
+        'description: "Use when \\"quoted\\" # kept" # trailing comment',
+        '---',
+        '',
+        '# BOM',
+      ]);
+
+      const loaded = loadSkills(root);
+      expect(loaded.map(({ id }) => id)).toEqual([
+        'bom',
+        'comment',
+        'folded',
+        'indented',
+        'literal',
+        'paragraph',
+      ]);
+      expect(loaded.find(({ id }) => id === 'folded').description).toBe(
+        'Use when the user needs folded text.',
+      );
+      expect(loaded.find(({ id }) => id === 'folded').content).toContain('\n---\n');
+      expect(loaded.find(({ id }) => id === 'literal').description).toBe(
+        'Use when lines\nstay separate.\n',
+      );
+      expect(loaded.find(({ id }) => id === 'paragraph').description).toBe(
+        'First paragraph.\nSecond paragraph.',
+      );
+      expect(loaded.find(({ id }) => id === 'indented').description).toBe(
+        'First line.\n  indented line.\nLast line.',
+      );
+      expect(loaded.find(({ id }) => id === 'comment').description).toBe('Use when #1 works');
+      expect(loaded.find(({ id }) => id === 'bom').description).toBe('Use when "quoted" # kept');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects malformed frontmatter and missing descriptions', () => {
+    const root = mkdtempSync(join(tmpdir(), 'bmad-gh-yaml-bad-'));
+    try {
+      mkdirSync(join(root, 'no-frontmatter'));
+      writeFileSync(join(root, 'no-frontmatter', 'SKILL.md'), '# No frontmatter\n');
+      mkdirSync(join(root, 'no-description'));
+      writeFileSync(
+        join(root, 'no-description', 'SKILL.md'),
+        '---\nname: no-description\n---\n\n# Body\n',
+      );
+      mkdirSync(join(root, 'unterminated'));
+      writeFileSync(
+        join(root, 'unterminated', 'SKILL.md'),
+        "---\nname: unterminated\ndescription: 'missing quote\n---\n\n# Body\n",
+      );
+
+      expect(() => parseSkill(join(root, 'no-frontmatter', 'SKILL.md'), 'no-frontmatter')).toThrow(
+        /frontmatter/i,
+      );
+      expect(() => parseSkill(join(root, 'no-description', 'SKILL.md'), 'no-description')).toThrow(
+        /description/i,
+      );
+      expect(() => parseSkill(join(root, 'unterminated', 'SKILL.md'), 'unterminated')).toThrow(
+        /unterminated/i,
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('supports the OpenCode 1 server config hook without duplicating paths', async () => {
+    const server = await plugin.server();
+    expect(typeof server.config).toBe('function');
+
+    const target = { skills: { paths: ['/existing/skills'] }, model: 'test-model' };
+    await server.config(target);
+    expect(target.model).toBe('test-model');
+    expect(target.skills.paths).toEqual(['/existing/skills', skillsDir]);
+    await server.config(target);
+    expect(target.skills.paths).toEqual(['/existing/skills', skillsDir]);
+
+    const empty = {};
+    await server.config(empty);
+    expect(empty.skills.paths).toEqual([skillsDir]);
+  });
+
+  it('keeps registering other skills when one skill is rejected by the host', async () => {
+    const editor = fakeEditor();
+    const add = editor.add;
+    editor.add = (entry) => {
+      if (entry.id === 'bmad-gh-story-review') throw new Error('rejected');
+      add(entry);
+    };
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await plugin.setup({ skill: { transform: async (callback) => callback(editor) } });
+      expect(editor.entries.size).toBe(EXPECTED_SKILLS.length - 1);
+      expect(editor.get('bmad-gh-story-review')).toBeUndefined();
+      expect(editor.get('bmad-gh-story-build')).toBeTruthy();
+      expect(error).toHaveBeenCalledOnce();
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('ships every skill and plugin manifest in the npm package', () => {
+    const result = spawnSync('npm', ['pack', '--dry-run', '--json'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf-8',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const parsed = JSON.parse(result.stdout);
+    const { files } = Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0];
+    const packaged = new Set(files.map((file) => file.path));
+
+    for (const id of EXPECTED_SKILLS) {
+      expect(packaged.has(`skills/${id}/SKILL.md`), id).toBe(true);
+      expect(packaged.has(`skills/${id}/bmod.toml`), id).toBe(true);
+    }
+    expect(packaged.has('.codex-plugin/plugin.json')).toBe(true);
+    expect(packaged.has('.agents/plugins/marketplace.json')).toBe(true);
+    expect(packaged.has('.opencode/plugins/bmad-gh.js')).toBe(true);
+    expect(packaged.has('index.js')).toBe(true);
+    expect(packaged.has('skills/bmad-gh-story-sync/scripts/sync-github-status.mjs')).toBe(true);
+    expect(packaged.has('skills/bmad-gh-story-sync/assets/bmad-story-sync.yml')).toBe(true);
+    expect(packaged.has('skills/bmod-bmad-gh/help/routing.toml')).toBe(true);
+    expect(packaged.has('package.json')).toBe(true);
+    expect(packaged.has('README.md')).toBe(true);
+    expect(packaged.has('LICENSE')).toBe(true);
+    for (const file of packaged) {
+      expect(file).not.toMatch(/^(tests|_bmad|_bmad-output|\.github)\//);
+    }
+  });
+});
+
+describe('repository hygiene and host boundaries', () => {
+  it('contains no legacy host plugin markers or invocation syntax', () => {
+    expect(existsSync(join(REPO_ROOT, LEGACY_MARKET))).toBe(false);
+    for (const file of productionFiles()) {
+      const content = readText(file);
+      const rel = relative(REPO_ROOT, file);
+      expect(content.toLowerCase(), rel).not.toContain(LEGACY_HOST);
+      expect(content, rel).not.toContain(LEGACY_MARKET);
+      expect(content, rel).not.toContain(LEGACY_PLUGIN_ROOT);
+      expect(content, rel).not.toMatch(LEGACY_SLASH_RE);
+    }
+  });
+
+  it('rebrands the module and repository away from the upstream project', () => {
+    for (const file of productionFiles()) {
+      const content = readText(file);
+      const rel = relative(REPO_ROOT, file);
+      expect(content, rel).not.toContain(UPSTREAM_PROJECT);
+      expect(content, rel).not.toContain(UPSTREAM_OWNER);
+    }
+  });
+
+  it('states BMad v7-only support and makes no BMad v6 compatibility claim', () => {
+    const readme = readText(join(REPO_ROOT, 'README.md'));
+    expect(readme).toMatch(/only (?:BMad|BMAD) v7/i);
+    expect(readme).toMatch(/not compatible with (?:BMad|BMAD) v6/i);
+
+    const positiveSupport = /\b(?:supports?|supporting|requires?)\s+(?:BMad|BMAD)\s+v6\b/i;
+    const positiveCompat = /(?<!not )\bcompatible with\s+(?:BMad|BMAD)\s+v6\b/i;
+    const oldRelease = /(?:BMad|BMAD) v6\.12|2\.x on (?:BMad|BMAD) v6/i;
+    for (const file of productionFiles()) {
+      const content = readText(file);
+      const rel = relative(REPO_ROOT, file);
+      expect(content, rel).not.toMatch(positiveSupport);
+      expect(content, rel).not.toMatch(positiveCompat);
+      expect(content, rel).not.toMatch(oldRelease);
+    }
+  });
+
+  it('keeps every skill file unique across skills', () => {
+    const owners = new Map();
+    for (const id of EXPECTED_SKILLS) {
+      for (const file of filesUnder(join(SKILLS_ROOT, id))) {
+        const content = readText(file);
+        const other = owners.get(content);
+        expect(other, relative(REPO_ROOT, file)).toBeUndefined();
+        owners.set(content, file);
+      }
+    }
+  });
+
+  it('documents installation, invocation, configuration, labels and development', () => {
+    const readme = readText(join(REPO_ROOT, 'README.md'));
+    const development = readText(join(REPO_ROOT, 'DEVELOPMENT.md'));
+
+    for (const token of [
+      'codex plugin marketplace add OWNER/bmad-gh',
+      'codex plugin add bmad-gh@bmad-gh',
+      'opencode plugin add "bmad-gh@git+https://github.com/OWNER/bmad-gh.git"',
+      'opencode plugin --global "bmad-gh@git+https://github.com/OWNER/bmad-gh.git"',
+      "npx skills add OWNER/bmad-gh/skills --skill '*'",
+      'bmad setup bmad-gh',
+      'gh` CLI](https://cli.github.com/) **2.94+**',
+      'Node.js](https://nodejs.org/) v22+',
+      'BMad v7.2.1+',
+      'modules.bmad-gh.worktree_root',
+      'bmad-gh-story-init',
+      'bmad-gh-story-build',
+      'bmad-gh-story-open-pr',
+      'bmad-gh-story-review',
+      'bmad-gh-story-sync',
+      'bmad-gh-story-setup-ci',
+      'bmad-gh-story-context',
+      'Status Lifecycle',
+      'GitHub Layout',
+      'Parallel Development',
+      'License',
+      'invoke',
+    ]) {
+      expect(readme, token).toContain(token);
+    }
+    for (const token of [
+      'validate_manifests.py',
+      'validate_skills.py',
+      'npm run check',
+      'npm test',
+      'Extending',
+      'Version',
+      'skills/',
+      '.codex-plugin/plugin.json',
+      '.agents/plugins/marketplace.json',
+      '.opencode/plugins/bmad-gh.js',
+    ]) {
+      expect(development, token).toContain(token);
+    }
+  });
+});

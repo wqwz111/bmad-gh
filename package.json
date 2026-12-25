@@ -1,0 +1,54 @@
+{
+  "name": "bmad-gh",
+  "version": "1.0.0",
+  "description": "BMad v7 GitHub story workflows for Codex CLI and OpenCode: worktrees, issues, labels, PRs, and status sync.",
+  "type": "module",
+  "main": "./.opencode/plugins/bmad-gh.js",
+  "exports": {
+    ".": "./.opencode/plugins/bmad-gh.js"
+  },
+  "files": [
+    ".agents",
+    ".codex-plugin",
+    ".opencode",
+    "skills",
+    "index.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.0.0",
+    "opencode": ">=1.18.7"
+  },
+  "scripts": {
+    "check": "biome check .",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "keywords": [
+    "bmad",
+    "bmad-v7",
+    "codex",
+    "codex-cli",
+    "opencode",
+    "github",
+    "issues",
+    "pull-requests",
+    "worktrees",
+    "stories",
+    "project-management"
+  ],
+  "homepage": "https://github.com/OWNER/bmad-gh#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OWNER/bmad-gh.git"
+  },
+  "license": "MIT",
+  "author": {
+    "name": "bmad-gh contributors"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.6",
+    "vitest": "^5.1.0"
+  }
+}

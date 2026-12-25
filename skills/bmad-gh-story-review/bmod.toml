@@ -1,0 +1,10 @@
+[skill]
+bmod = "bmod-bmad-gh"
+source = "github:OWNER/bmad-gh/skills"
+
+[skill.help]
+phase = "validate"
+when = "Optional second review of an open story PR, then push the fixes"
+not_when = "No PR yet (run bmad-gh-story-build)"
+writes = "Code Review block in the plan, fix commits"
+after = ["bmad-gh-story-sync"]

@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: ['*']
+  pull_request:
+    branches: ['*']
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 26
+          cache: npm
+
+      - run: npm ci
+
+      - name: Lint and format check
+        run: npm run check
+
+      - name: Test
+        run: npm test
+
+      # BMad's own validators, from the BMad release this module is tested with. BMad's
+      # validate action expects skills/ at the repository root, so run its scripts directly.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: bmad-code-org/BMAD-METHOD
+          # Pinned to a commit: the job runs this repository's scripts, and a tag can be moved.
+          ref: 5b9138e610fb5f9d16e302b4be3f5f031f440864 # v7.2.1
+          path: .bmad-method
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+
+      - name: Validate the BMad module and skills
+        run: |
+          uv run .bmad-method/skills/core-tools/bmad/scripts/validate_manifests.py \
+            --project-root .
+          for skill in skills/*/; do
+            uv run .bmad-method/tools/validate_skills.py --strict "$skill"
+          done

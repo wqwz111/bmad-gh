@@ -1,0 +1,353 @@
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
+const SKILLS_ROOT = join(REPO_ROOT, 'skills');
+
+const RECORD = 'bmod-bmad-gh';
+const RECORD_DESCRIPTION = 'Required bmod metadata. Never invoke this skill.';
+const EXPECTED_MEMBERS = [
+  'bmad-gh-story-init',
+  'bmad-gh-story-build',
+  'bmad-gh-story-open-pr',
+  'bmad-gh-story-review',
+  'bmad-gh-story-sync',
+  'bmad-gh-story-setup-ci',
+  'bmad-gh-story-context',
+];
+const LEGACY_HOST = ['cl', 'aude'].join('');
+const LEGACY_PLUGIN_ROOT = ['CL', 'AUDE_', 'PLUGIN_ROOT'].join('');
+const LEGACY_MARKET = ['.', 'cl', 'aude-plugin'].join('');
+const LEGACY_SLASH_RE =
+  /(?:^|[\s`"'(])\/story-(?:init|build|open-pr|review|sync|setup-ci|context)\b/m;
+
+const skillDirs = readdirSync(SKILLS_ROOT)
+  .filter((name) => statSync(join(SKILLS_ROOT, name)).isDirectory())
+  .filter((name) => existsSync(join(SKILLS_ROOT, name, 'SKILL.md')))
+  .sort();
+const memberDirs = skillDirs.filter((name) => name !== RECORD);
+
+function frontmatter(skill) {
+  const content = readFileSync(join(SKILLS_ROOT, skill, 'SKILL.md'), 'utf-8');
+  const match = content.match(/^---\n([\s\S]*?)\n---\n/);
+  return match ? match[1] : '';
+}
+
+function description(skill) {
+  const raw = frontmatter(skill).match(/^description:\s*(.*)$/m)?.[1] ?? '';
+  return raw.startsWith("'") ? raw.slice(1, -1).replaceAll("''", "'") : raw;
+}
+
+function filesUnder(dir) {
+  return readdirSync(dir, { recursive: true })
+    .map((rel) => join(dir, rel))
+    .filter((path) => statSync(path).isFile());
+}
+
+function readToml(...parts) {
+  return readFileSync(join(SKILLS_ROOT, ...parts), 'utf-8');
+}
+
+/** The text of one TOML table ('' for the root table), enough for these flat manifests. */
+function tomlTable(content, table) {
+  const parts = content.split(/^\[/m);
+  return table === '' ? parts[0] : (parts.find((part) => part.startsWith(`${table}]`)) ?? '');
+}
+
+/** A `key = "value"` string in one TOML table. */
+function tomlString(content, table, key) {
+  return tomlTable(content, table).match(new RegExp(`^${key}\\s*=\\s*"([^"]*)"`, 'm'))?.[1];
+}
+
+/** A `key = [ "a", "b" ]` list of strings in one TOML table. */
+function tomlStringList(content, table, key) {
+  const body = tomlTable(content, table);
+  const list = body.match(new RegExp(`^${key}\\s*=\\s*\\[([\\s\\S]*?)\\]`, 'm'))?.[1] ?? '';
+  return [...list.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+}
+
+describe('skills are self-contained (BMad v7 skill layout)', () => {
+  it('finds the module record and exactly the seven member skills', () => {
+    expect(skillDirs).toEqual([...EXPECTED_MEMBERS, RECORD].sort());
+    expect(memberDirs).toEqual([...EXPECTED_MEMBERS].sort());
+  });
+
+  it.each(skillDirs)('%s: contains SKILL.md and bmod.toml', (skill) => {
+    expect(existsSync(join(SKILLS_ROOT, skill, 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(SKILLS_ROOT, skill, 'bmod.toml'))).toBe(true);
+  });
+
+  it.each(skillDirs)('%s: frontmatter name matches its directory', (skill) => {
+    expect(frontmatter(skill)).toMatch(new RegExp(`^name: ${skill}$`, 'm'));
+  });
+
+  it.each(skillDirs)('%s: has no host-specific legacy markers', (skill) => {
+    for (const file of filesUnder(join(SKILLS_ROOT, skill))) {
+      const content = readFileSync(file, 'utf-8');
+      const rel = relative(REPO_ROOT, file);
+      expect(content, rel).not.toContain(LEGACY_PLUGIN_ROOT);
+      expect(content.toLowerCase(), rel).not.toContain(LEGACY_HOST);
+      expect(content, rel).not.toContain(LEGACY_MARKET);
+      expect(content, rel).not.toMatch(LEGACY_SLASH_RE);
+    }
+  });
+
+  it.each(skillDirs)('%s: every ./ reference resolves inside the skill', (skill) => {
+    const skillDir = join(SKILLS_ROOT, skill);
+    for (const file of filesUnder(skillDir).filter((path) => path.endsWith('.md'))) {
+      const content = readFileSync(file, 'utf-8');
+      for (const [, ref] of content.matchAll(/`(\.\/[^`\s]+)`/g)) {
+        const target = join(dirname(file), ref);
+        expect(existsSync(target), `${relative(REPO_ROOT, file)} -> ${ref}`).toBe(true);
+        expect(target.startsWith(skillDir), `${ref} leaves ${skill}`).toBe(true);
+      }
+    }
+  });
+});
+
+describe('no file is duplicated across skills', () => {
+  it('every file content is unique to one skill', () => {
+    const owners = new Map();
+    for (const skill of skillDirs) {
+      for (const file of filesUnder(join(SKILLS_ROOT, skill))) {
+        const content = readFileSync(file, 'utf-8');
+        const other = owners.get(content);
+        expect(
+          other === undefined || other.skill === skill,
+          `${relative(REPO_ROOT, file)} duplicates ${other && relative(REPO_ROOT, other.file)}; ` +
+            'keep shared steps in the context skill and invoke it',
+        ).toBe(true);
+        owners.set(content, { skill, file });
+      }
+    }
+  });
+});
+
+describe('shared steps live in one skill', () => {
+  const CONTEXT = 'bmad-gh-story-context';
+  const skillText = (skill) => readFileSync(join(SKILLS_ROOT, skill, 'SKILL.md'), 'utf-8');
+
+  it('only the context skill resolves BMad config and reads the store config', () => {
+    for (const skill of memberDirs.filter((name) => name !== CONTEXT)) {
+      expect(skillText(skill), skill).not.toMatch(/uv run .*resolve_config\.py/);
+      expect(skillText(skill), skill).not.toContain('needs BMad v7 with the Method module');
+      expect(skillText(skill), skill).not.toContain('[tickets] store');
+    }
+  });
+
+  it('only the context skill reads a ticket from a story branch name', () => {
+    for (const skill of memberDirs.filter((name) => name !== CONTEXT)) {
+      expect(skillText(skill), skill).not.toContain('<N>.<M>`, then');
+      expect(skillText(skill), skill).not.toMatch(/legacy[^\n]*`<N>-<M>-<slug>`/i);
+    }
+  });
+
+  it('the CI workflow only runs the script Story Sync installs beside it', () => {
+    const sync = join(SKILLS_ROOT, 'bmad-gh-story-sync');
+    const workflow = readFileSync(join(sync, 'assets/bmad-story-sync.yml'), 'utf-8');
+    const installed = '.github/scripts/bmad-story-sync.mjs';
+    expect(workflow).toContain(`node ${installed}`);
+    expect(skillText('bmad-gh-story-sync')).toContain(
+      `cp "{skill-root}/scripts/sync-github-status.mjs" ${installed}`,
+    );
+    expect(workflow).not.toMatch(/tickets\.py|resolve_config\.py|gh (api|issue|pr) /);
+  });
+});
+
+describe('workflows pin every action to a full commit SHA with a tag comment', () => {
+  const SHA = /^[0-9a-f]{40}$/;
+  const TAG_COMMENT = /^v\d/;
+  const workflows = {
+    ci: readFileSync(join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf-8'),
+    template: readFileSync(
+      join(SKILLS_ROOT, 'bmad-gh-story-sync/assets/bmad-story-sync.yml'),
+      'utf-8',
+    ),
+  };
+
+  const actions = (text) =>
+    [...text.matchAll(/^\s*-?\s*uses:\s*([^@\s]+)@(\S+)(?:\s+#\s*(\S.*))?$/gm)].map(
+      ([, action, ref, comment]) => ({ action, ref, comment }),
+    );
+
+  it.each(Object.keys(workflows))(
+    '%s: every action uses a full SHA and carries its tag as a comment',
+    (name) => {
+      const uses = actions(workflows[name]);
+      expect(uses.length).toBeGreaterThan(0);
+      for (const { action, ref, comment } of uses) {
+        expect(ref, action).toMatch(SHA);
+        expect(comment, action).toMatch(TAG_COMMENT);
+      }
+    },
+  );
+
+  it('ci: the BMad checkout is pinned to a full SHA', () => {
+    const ref = workflows.ci.match(
+      /repository: bmad-code-org\/BMAD-METHOD\n(?:\s*#.*\n)*\s*ref: (\S+)/,
+    );
+    expect(ref?.[1]).toMatch(SHA);
+  });
+
+  it('the template and this repository pin the same setup-uv commit', () => {
+    const pin = (text) => actions(text).find(({ action }) => action === 'astral-sh/setup-uv')?.ref;
+    expect(pin(workflows.template)).toBe(pin(workflows.ci));
+  });
+});
+
+describe('CI and Story Sync workflow behavior', () => {
+  const ci = readFileSync(join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf-8');
+  const template = readFileSync(
+    join(SKILLS_ROOT, 'bmad-gh-story-sync/assets/bmad-story-sync.yml'),
+    'utf-8',
+  );
+
+  it('ci runs npm checks and tests plus both BMad validators', () => {
+    for (const token of [
+      'npm ci',
+      'npm run check',
+      'npm test',
+      'validate_manifests.py',
+      'validate_skills.py --strict',
+    ]) {
+      expect(ci, token).toContain(token);
+    }
+  });
+
+  it('Story Sync CI keeps the completed-close guard, event repo, and file-scoped staging', () => {
+    for (const token of [
+      'types: [closed]',
+      "state_reason == 'completed'",
+      '--issue "$ISSUE_NUMBER" --event-repo "$GITHUB_REPOSITORY"',
+      'contents: write',
+      'issues: write',
+      'pull-requests: read',
+      'git --literal-pathspecs add --pathspec-from-file="$FILES"',
+    ]) {
+      expect(template, token).toContain(token);
+    }
+  });
+});
+
+describe('workflow skill safety contracts', () => {
+  const skillText = (skill) => readFileSync(join(SKILLS_ROOT, skill, 'SKILL.md'), 'utf-8');
+
+  it('Story Review requires an open PR, a clean worktree, and commits a plan-only review block', () => {
+    const review = skillText('bmad-gh-story-review');
+    expect(review).toContain('state is not `OPEN`');
+    expect(review).toContain('git status --porcelain');
+    expect(review).toContain('If only `{plan_file}` changed');
+  });
+
+  it('Story Open PR refreshes shared labels when updating an existing PR', () => {
+    const openPr = skillText('bmad-gh-story-open-pr');
+    expect(openPr).toContain('continue with Phase 4');
+    expect(openPr).toContain('gh pr edit <number> --add-label');
+    expect(openPr).toContain('Apply the shared labels to the issue');
+    expect(openPr).not.toContain('then continue with Phase 6');
+  });
+});
+
+describe('BMad v7 module record (bmod.toml)', () => {
+  const record = readToml(RECORD, 'bmod.toml');
+  const source = tomlString(record, 'bmod', 'update_source');
+
+  it('has no legacy or migration metadata', () => {
+    expect(existsSync(join(SKILLS_ROOT, 'module.yaml'))).toBe(false);
+    expect(existsSync(join(SKILLS_ROOT, 'module-help.csv'))).toBe(false);
+    expect(existsSync(join(SKILLS_ROOT, RECORD, 'migration-1.toml'))).toBe(false);
+    expect(existsSync(join(SKILLS_ROOT, RECORD, 'help/v2-to-v3.md'))).toBe(false);
+  });
+
+  it('is the bmad-gh module, updated from the OWNER placeholder repository', () => {
+    expect(tomlString(record, 'bmod', 'code')).toBe('bmad-gh');
+    expect(tomlString(record, 'bmod', 'version')).toBe('1.0.0');
+    expect(source).toBe('github:OWNER/bmad-gh/skills');
+    expect(tomlString(record, 'bmod', 'changelog_url')).toBe(
+      'https://github.com/OWNER/bmad-gh/blob/main/README.md',
+    );
+  });
+
+  it('lists every member skill, and nothing else', () => {
+    expect(tomlStringList(record, 'bmod', 'skills').sort()).toEqual([...memberDirs].sort());
+  });
+
+  it('requires the BMAD v7 Method skills and recommends review and retrospective', () => {
+    for (const name of [
+      'bmad',
+      'bmad-agent-po',
+      'bmad-build',
+      'bmad-code-review',
+      'bmad-retrospective',
+    ]) {
+      expect(record).toContain(`skill = "${name}"`);
+    }
+    for (const line of record.match(/\{ skill = "bmad[^\n]+\}/g) ?? []) {
+      expect(line).toContain('version = "7.2.1"');
+    }
+  });
+
+  it('has the fixed record description', () => {
+    expect(description(RECORD)).toBe(RECORD_DESCRIPTION);
+  });
+
+  it.each(memberDirs)('%s: names the record and its source', (skill) => {
+    const member = readToml(skill, 'bmod.toml');
+    expect(tomlString(member, 'skill', 'bmod')).toBe(RECORD);
+    expect(tomlString(member, 'skill', 'source')).toBe(source);
+  });
+
+  it('defines modules.bmad-gh.worktree_root and uses it in the context skill', () => {
+    expect(record).toContain('modules.bmad-gh.worktree_root');
+    expect(record).toMatch(/\[\[bmod\.config_questions\]\]\nkey = "worktree_root"/);
+    const context = readFileSync(join(SKILLS_ROOT, 'bmad-gh-story-context/SKILL.md'), 'utf-8');
+    expect(context).toContain('--key modules.bmad-gh.worktree_root');
+    expect(context).not.toContain(['modules', 'bmad', 'github'].join('.'));
+  });
+
+  it('publishes help routing for the bmad-gh module', () => {
+    const routing = readFileSync(join(SKILLS_ROOT, RECORD, 'help/routing.toml'), 'utf-8');
+    expect(routing).toContain('docs_url = "https://github.com/OWNER/bmad-gh"');
+    expect(routing).toContain('recommend = "bmad-gh-story-build"');
+    expect(routing).not.toContain(['bmad', 'github'].join('-'));
+  });
+});
+
+describe('skill descriptions (BMad v7 SKILL-06)', () => {
+  it.each(memberDirs)('%s: says when to use it, within 1024 characters', (skill) => {
+    expect(description(skill)).toMatch(/Use (when|if)/);
+    expect(description(skill).length).toBeLessThanOrEqual(1024);
+  });
+});
+
+describe('repository identity and versions', () => {
+  const files = {
+    plugin: join(REPO_ROOT, '.codex-plugin/plugin.json'),
+    marketplace: join(REPO_ROOT, '.agents/plugins/marketplace.json'),
+    pkg: join(REPO_ROOT, 'package.json'),
+  };
+
+  it('matches across the Codex manifest, marketplace, npm package and bmod.toml', () => {
+    const plugin = JSON.parse(readFileSync(files.plugin, 'utf-8'));
+    const marketplace = JSON.parse(readFileSync(files.marketplace, 'utf-8'));
+    const pkg = JSON.parse(readFileSync(files.pkg, 'utf-8'));
+    const bmod = readToml(RECORD, 'bmod.toml');
+    const manifestEntry = marketplace.plugins[0];
+
+    expect([
+      plugin.name,
+      marketplace.name,
+      manifestEntry.name,
+      pkg.name,
+      tomlString(bmod, 'bmod', 'code'),
+    ]).toEqual(['bmad-gh', 'bmad-gh', 'bmad-gh', 'bmad-gh', 'bmad-gh']);
+    expect([
+      plugin.version,
+      manifestEntry.version,
+      pkg.version,
+      tomlString(bmod, 'bmod', 'version'),
+    ]).toEqual(['1.0.0', '1.0.0', '1.0.0', '1.0.0']);
+  });
+});

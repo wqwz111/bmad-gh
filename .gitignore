@@ -1,0 +1,7 @@
+node_modules/
+_bmad/
+_bmad-output/
+.bmad-help-setup-modules.toml
+.DS_Store
+.idea/
+*.tgz

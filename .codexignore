@@ -1,0 +1,10 @@
+# Development-only files and local state that are not part of the installed plugin.
+node_modules/
+_bmad/
+_bmad-output/
+tests/
+.github/
+coverage/
+.DS_Store
+.idea/
+*.tgz
