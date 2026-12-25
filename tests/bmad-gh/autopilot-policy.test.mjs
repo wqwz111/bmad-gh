@@ -1,7 +1,17 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -14,6 +24,7 @@ const LOCAL_POLICY = join(REPO_ROOT, '_bmad/custom/gh-autopilot.toml');
 const {
   buildCodexInvocation,
   computePolicyHash,
+  createTempCodexHome,
   evaluateSchedule,
   loadPolicy,
   parseClock,
@@ -26,6 +37,54 @@ const cleanup = [];
 afterEach(() => {
   while (cleanup.length > 0) rmSync(cleanup.pop(), { recursive: true, force: true });
 });
+
+function realSystemTemp() {
+  try {
+    return realpathSync('/tmp');
+  } catch {
+    return resolve('/tmp');
+  }
+}
+
+function isUnderSystemTemp(target) {
+  const realTmp = realSystemTemp();
+  const realTarget = realpathSync(target);
+  return realTarget === realTmp || realTarget.startsWith(`${realTmp}${sep}`);
+}
+
+function makeSafeTestRoot(prefix) {
+  const realTmp = realSystemTemp();
+  for (const base of [join(homedir(), '.cache'), '/var/tmp']) {
+    const absolute = resolve(base);
+    try {
+      mkdirSync(absolute, { recursive: true });
+      const realBase = realpathSync(absolute);
+      if (realBase === realTmp || realBase.startsWith(`${realTmp}${sep}`)) continue;
+      const root = mkdtempSync(join(absolute, prefix));
+      cleanup.push(root);
+      return root;
+    } catch {
+      // Try the next non-/tmp root.
+    }
+  }
+  throw new Error('No safe non-/tmp test directory is available.');
+}
+
+function withEnv(overrides, callback) {
+  const previous = Object.fromEntries(Object.keys(overrides).map((key) => [key, process.env[key]]));
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    return callback();
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
 
 function basePolicy(overrides = {}) {
   return {
@@ -957,6 +1016,9 @@ describe('Codex model profile rendering', () => {
       'exec',
       '--json',
       '--ephemeral',
+      '--no-subagents',
+      '--disable',
+      'multi_agent_v2',
       '--model',
       'deepseek-flash',
       '--effort',
@@ -975,5 +1037,308 @@ describe('Codex model profile rendering', () => {
     });
     expect(override.model).toBe('gpt-fast');
     expect(override.args).toContain('gpt-fast');
+    expect(override.args).toContain('--no-subagents');
+    expect(override.args).toEqual(expect.arrayContaining(['--disable', 'multi_agent_v2']));
+  });
+
+  it('prefers a non-/tmp RUNNER_TEMP over TMPDIR and creates a private cleaned CODEX_HOME', () => {
+    const runnerTemp = makeSafeTestRoot('runner-temp-');
+    const bmadTemp = makeSafeTestRoot('bmad-temp-');
+    const xdgTemp = makeSafeTestRoot('xdg-temp-');
+
+    withEnv(
+      {
+        RUNNER_TEMP: runnerTemp,
+        BMAD_GH_AUTOPILOT_TMP_ROOT: bmadTemp,
+        XDG_CACHE_HOME: xdgTemp,
+        TMPDIR: '/tmp',
+        TMP: '/tmp',
+        TEMP: '/tmp',
+        HOME: '/tmp',
+      },
+      () => {
+        const temp = createTempCodexHome({
+          configToml: 'env_key = "DEEPSEEK_API_KEY"\n',
+        });
+        try {
+          expect(temp.home.startsWith(`${runnerTemp}${sep}`)).toBe(true);
+          expect(temp.home.startsWith(`${bmadTemp}${sep}`)).toBe(false);
+          expect(temp.home.startsWith(`${xdgTemp}${sep}`)).toBe(false);
+          expect(temp.home.split(sep).at(-1)).toMatch(/^bmad-gh-autopilot-codex-/);
+          expect(isUnderSystemTemp(temp.home)).toBe(false);
+          expect(statSync(temp.home).mode & 0o777).toBe(0o700);
+          expect(statSync(temp.configPath).mode & 0o777).toBe(0o600);
+          const config = readFileSync(temp.configPath, 'utf8');
+          expect(config).toContain('env_key = "DEEPSEEK_API_KEY"');
+          expect(config).not.toContain('sk-');
+        } finally {
+          temp.cleanup();
+        }
+        expect(existsSync(temp.home)).toBe(false);
+      },
+    );
+  });
+
+  it('excludes symlink-resolved /tmp candidates and falls back to BMAD_GH_AUTOPILOT_TMP_ROOT', () => {
+    const linkParent = makeSafeTestRoot('runner-link-');
+    const tmpLink = join(linkParent, 'tmp-link');
+    symlinkSync('/tmp', tmpLink, 'dir');
+    const fallback = makeSafeTestRoot('bmad-fallback-');
+    const xdgTemp = makeSafeTestRoot('xdg-fallback-');
+
+    withEnv(
+      {
+        RUNNER_TEMP: tmpLink,
+        BMAD_GH_AUTOPILOT_TMP_ROOT: fallback,
+        XDG_CACHE_HOME: xdgTemp,
+        TMPDIR: '/tmp',
+        TMP: '/tmp',
+        TEMP: '/tmp',
+        HOME: '/tmp',
+      },
+      () => {
+        const temp = createTempCodexHome({ configToml: 'model = "deepseek-flash"\n' });
+        try {
+          expect(temp.home.startsWith(`${fallback}${sep}`)).toBe(true);
+          expect(temp.home.startsWith(`${xdgTemp}${sep}`)).toBe(false);
+          expect(isUnderSystemTemp(temp.home)).toBe(false);
+        } finally {
+          temp.cleanup();
+        }
+      },
+    );
+  });
+
+  it('rejects /tmp candidates instead of falling back to the system temporary directory', () => {
+    withEnv(
+      {
+        RUNNER_TEMP: '/tmp/runner-temp',
+        BMAD_GH_AUTOPILOT_TMP_ROOT: '/tmp/bmad-gh-autopilot',
+        XDG_CACHE_HOME: '/tmp/cache',
+        TMPDIR: '/tmp',
+        TMP: '/tmp',
+        TEMP: '/tmp',
+        HOME: '/tmp',
+      },
+      () => {
+        expect(() => createTempCodexHome({ configToml: 'model = "deepseek-flash"\n' })).toThrow(
+          /safe temporary.*outside \/tmp/i,
+        );
+      },
+    );
+  });
+
+  it('falls back from rejected high-priority roots to XDG_CACHE_HOME and the user cache', () => {
+    const xdgTemp = makeSafeTestRoot('xdg-safe-');
+
+    withEnv(
+      {
+        RUNNER_TEMP: '/tmp/runner-temp',
+        BMAD_GH_AUTOPILOT_TMP_ROOT: '/tmp/bmad-gh-autopilot',
+        XDG_CACHE_HOME: xdgTemp,
+        TMPDIR: '/tmp',
+        TMP: '/tmp',
+        TEMP: '/tmp',
+        HOME: '/tmp',
+      },
+      () => {
+        const temp = createTempCodexHome({ configToml: 'model = "deepseek-flash"\n' });
+        try {
+          expect(temp.home.startsWith(`${xdgTemp}${sep}`)).toBe(true);
+        } finally {
+          temp.cleanup();
+        }
+      },
+    );
+
+    const userHome = makeSafeTestRoot('user-home-');
+    const expectedRoot = join(userHome, '.cache');
+    withEnv(
+      {
+        RUNNER_TEMP: '/tmp/runner-temp',
+        BMAD_GH_AUTOPILOT_TMP_ROOT: '/tmp/bmad-gh-autopilot',
+        XDG_CACHE_HOME: '/tmp/cache',
+        TMPDIR: '/tmp',
+        TMP: '/tmp',
+        TEMP: '/tmp',
+        HOME: userHome,
+      },
+      () => {
+        const temp = createTempCodexHome({ configToml: 'model = "deepseek-flash"\n' });
+        try {
+          expect(temp.home.startsWith(`${expectedRoot}${sep}`)).toBe(true);
+        } finally {
+          temp.cleanup();
+        }
+      },
+    );
+  });
+
+  it('excludes a custom OS temporary directory and explains the full exclusion in errors', () => {
+    const customTemp = makeSafeTestRoot('custom-os-temp-');
+    withEnv(
+      {
+        RUNNER_TEMP: customTemp,
+        BMAD_GH_AUTOPILOT_TMP_ROOT: '/tmp/bmad-gh-autopilot',
+        XDG_CACHE_HOME: '/tmp/cache',
+        TMPDIR: customTemp,
+        TMP: customTemp,
+        TEMP: customTemp,
+        HOME: '/tmp',
+      },
+      () => {
+        expect(() => createTempCodexHome({ configToml: 'model = "deepseek-flash"\n' })).toThrow(
+          /safe temporary.*outside \/tmp.*OS temporary directory/i,
+        );
+      },
+    );
+  });
+
+  it('keeps temporary CODEX_HOME outside repository and worktree roots', () => {
+    const fakeRepo = makeSafeTestRoot('fake-repo-');
+    const runnerInsideRepo = join(fakeRepo, 'runner-temp');
+    mkdirSync(runnerInsideRepo, { recursive: true });
+    const fallback = makeSafeTestRoot('bmad-fallback-');
+
+    withEnv(
+      {
+        RUNNER_TEMP: runnerInsideRepo,
+        BMAD_GH_AUTOPILOT_TMP_ROOT: fallback,
+        XDG_CACHE_HOME: undefined,
+        TMPDIR: '/tmp',
+        HOME: '/tmp',
+      },
+      () => {
+        const temp = createTempCodexHome(
+          { configToml: 'model = "deepseek-flash"\n' },
+          { avoidRoots: [fakeRepo] },
+        );
+        try {
+          expect(temp.home.startsWith(`${fallback}${sep}`)).toBe(true);
+          expect(temp.home.startsWith(`${fakeRepo}${sep}`)).toBe(false);
+        } finally {
+          temp.cleanup();
+        }
+      },
+    );
+  });
+
+  it('excludes a symlink that resolves into an avoided repository root', () => {
+    const linkParent = makeSafeTestRoot('repo-link-');
+    const fakeRepo = makeSafeTestRoot('fake-repo-');
+    const repoTemp = join(fakeRepo, 'runner-temp');
+    mkdirSync(repoTemp, { recursive: true });
+    const repoLink = join(linkParent, 'repo-temp-link');
+    symlinkSync(repoTemp, repoLink, 'dir');
+    const fallback = makeSafeTestRoot('bmad-fallback-');
+
+    withEnv(
+      {
+        RUNNER_TEMP: repoLink,
+        BMAD_GH_AUTOPILOT_TMP_ROOT: fallback,
+        XDG_CACHE_HOME: '/tmp',
+        TMPDIR: '/tmp',
+        HOME: '/tmp',
+      },
+      () => {
+        const temp = createTempCodexHome(
+          { configToml: 'model = "deepseek-flash"\n' },
+          { avoidRoots: [fakeRepo] },
+        );
+        try {
+          expect(temp.home.startsWith(`${fallback}${sep}`)).toBe(true);
+          expect(temp.home.startsWith(`${fakeRepo}${sep}`)).toBe(false);
+        } finally {
+          temp.cleanup();
+        }
+      },
+    );
+  });
+
+  it('allows a safe RUNNER_TEMP below cwd when cwd is only a repository ancestor', () => {
+    const ancestor = makeSafeTestRoot('cwd-ancestor-');
+    const fakeRepo = join(ancestor, 'repo');
+    const runnerTemp = join(ancestor, 'runner-temp');
+    mkdirSync(fakeRepo, { recursive: true });
+    mkdirSync(runnerTemp, { recursive: true });
+    const previousCwd = process.cwd();
+    try {
+      process.chdir(ancestor);
+      withEnv(
+        {
+          RUNNER_TEMP: runnerTemp,
+          BMAD_GH_AUTOPILOT_TMP_ROOT: '/tmp',
+          XDG_CACHE_HOME: '/tmp',
+          TMPDIR: '/tmp',
+          HOME: '/tmp',
+        },
+        () => {
+          const temp = createTempCodexHome(
+            { configToml: 'model = "deepseek-flash"\n' },
+            { avoidRoots: [fakeRepo] },
+          );
+          try {
+            expect(temp.home.startsWith(`${runnerTemp}${sep}`)).toBe(true);
+            expect(temp.home.startsWith(`${fakeRepo}${sep}`)).toBe(false);
+          } finally {
+            temp.cleanup();
+          }
+        },
+      );
+    } finally {
+      process.chdir(previousCwd);
+    }
+  });
+
+  it('copies plugin discovery entries so writes in the temporary home cannot mutate the source', () => {
+    const runnerTemp = makeSafeTestRoot('copy-runner-temp-');
+    const sourceHome = makeSafeTestRoot('source-codex-home-');
+    const sourcePlugin = join(sourceHome, 'plugins', 'marker.txt');
+    const sourceLinkedPlugin = join(sourceHome, 'plugins', 'linked.txt');
+    const sourceSkill = join(sourceHome, 'skills', 'demo', 'SKILL.md');
+    const sourceModels = join(sourceHome, 'models.json');
+    mkdirSync(dirname(sourcePlugin), { recursive: true });
+    mkdirSync(dirname(sourceSkill), { recursive: true });
+    writeFileSync(sourcePlugin, 'plugin-original\n');
+    writeFileSync(sourceLinkedPlugin, 'linked-original\n');
+    symlinkSync(sourceLinkedPlugin, join(sourceHome, 'plugins', 'linked-link.txt'));
+    writeFileSync(sourceSkill, 'skill-original\n');
+    writeFileSync(sourceModels, '{"version":1}\n');
+
+    withEnv(
+      {
+        CODEX_HOME: sourceHome,
+        RUNNER_TEMP: runnerTemp,
+        BMAD_GH_AUTOPILOT_TMP_ROOT: '/tmp',
+        XDG_CACHE_HOME: '/tmp',
+        TMPDIR: '/tmp',
+        HOME: '/tmp',
+      },
+      () => {
+        const temp = createTempCodexHome({ configToml: 'model = "deepseek-flash"\n' });
+        try {
+          expect(readFileSync(join(temp.home, 'plugins', 'marker.txt'), 'utf8')).toBe(
+            'plugin-original\n',
+          );
+          expect(readFileSync(join(temp.home, 'plugins', 'linked-link.txt'), 'utf8')).toBe(
+            'linked-original\n',
+          );
+          expect(readFileSync(join(temp.home, 'skills', 'demo', 'SKILL.md'), 'utf8')).toBe(
+            'skill-original\n',
+          );
+          expect(readFileSync(join(temp.home, 'models.json'), 'utf8')).toBe('{"version":1}\n');
+          writeFileSync(join(temp.home, 'plugins', 'marker.txt'), 'plugin-temporary\n');
+          writeFileSync(join(temp.home, 'plugins', 'linked-link.txt'), 'linked-temporary\n');
+          writeFileSync(join(temp.home, 'skills', 'demo', 'SKILL.md'), 'skill-temporary\n');
+          writeFileSync(join(temp.home, 'models.json'), '{"version":2}\n');
+          expect(readFileSync(sourcePlugin, 'utf8')).toBe('plugin-original\n');
+          expect(readFileSync(sourceLinkedPlugin, 'utf8')).toBe('linked-original\n');
+          expect(readFileSync(sourceSkill, 'utf8')).toBe('skill-original\n');
+          expect(readFileSync(sourceModels, 'utf8')).toBe('{"version":1}\n');
+        } finally {
+          temp.cleanup();
+        }
+      },
+    );
   });
 });

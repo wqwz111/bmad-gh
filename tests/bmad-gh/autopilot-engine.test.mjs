@@ -4,12 +4,14 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { delimiter, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -34,6 +36,38 @@ const cleanup = [];
 afterEach(() => {
   while (cleanup.length > 0) rmSync(cleanup.pop(), { recursive: true, force: true });
 });
+
+function realSystemTemp() {
+  try {
+    return realpathSync('/tmp');
+  } catch {
+    return resolve('/tmp');
+  }
+}
+
+function isRealPathUnderSystemTemp(target) {
+  const realTmp = realSystemTemp();
+  const absolute = resolve(target);
+  return absolute === realTmp || absolute.startsWith(`${realTmp}${sep}`);
+}
+
+function makeSafeTestRoot(prefix) {
+  const realTmp = realSystemTemp();
+  for (const base of [join(homedir(), '.cache'), '/var/tmp']) {
+    const absolute = resolve(base);
+    try {
+      mkdirSync(absolute, { recursive: true });
+      const realBase = realpathSync(absolute);
+      if (realBase === realTmp || realBase.startsWith(`${realTmp}${sep}`)) continue;
+      const root = mkdtempSync(join(absolute, prefix));
+      cleanup.push(root);
+      return root;
+    } catch {
+      // Try the next non-/tmp root.
+    }
+  }
+  throw new Error('No safe non-/tmp test directory is available.');
+}
 
 const NOW = '2026-12-24T19:00:00Z'; // 03:00 Asia/Shanghai, inside the weekday off-peak window
 
@@ -949,7 +983,7 @@ process.exit(1);
 
 const FAKE_CODEX = String.raw`#!/usr/bin/env node
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 const cfgPath = process.env.FAKE_AUTOPILOT_CONFIG;
 const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
@@ -962,6 +996,9 @@ cfg.codexCalls.push({
   args,
   cwd,
   codexHome: process.env.CODEX_HOME,
+  codexHomeReal: process.env.CODEX_HOME ? realpathSync(process.env.CODEX_HOME) : null,
+  codexHomeMode: process.env.CODEX_HOME ? statSync(process.env.CODEX_HOME).mode & 0o777 : null,
+  configMode: process.env.CODEX_HOME ? statSync(configPath).mode & 0o777 : null,
   configToml: process.env.CODEX_HOME ? readFileSync(configPath, 'utf8') : '',
   env: {
     DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY || null,
@@ -1835,6 +1872,7 @@ describe('autopilot CLI boundary', () => {
   });
 
   it('consumes end-to-end with fake codex and gh, isolating the selected model secret', () => {
+    const runnerTemp = makeSafeTestRoot('runner-temp-');
     const fixture = makeFixture({
       git: true,
       policyOverrides: { mode: 'auto' },
@@ -1850,6 +1888,10 @@ describe('autopilot CLI boundary', () => {
       {
         DEEPSEEK_API_KEY: 'sk-deepseek-secret',
         OPENAI_API_KEY: 'sk-openai-secret',
+        RUNNER_TEMP: runnerTemp,
+        BMAD_GH_AUTOPILOT_TMP_ROOT: '/tmp',
+        XDG_CACHE_HOME: '/tmp',
+        TMPDIR: '/tmp',
       },
     );
     expect(consumed.status, consumed.stderr).toBe(0);
@@ -1863,6 +1905,22 @@ describe('autopilot CLI boundary', () => {
 
     const cfg = fixture.readConfig();
     expect(cfg.codexCalls).toHaveLength(2);
+    expect(new Set(cfg.codexCalls.map((item) => item.codexHome)).size).toBe(2);
+    for (const codexCall of cfg.codexCalls) {
+      expect(codexCall.codexHome.startsWith(`${runnerTemp}${sep}`)).toBe(true);
+      expect(isRealPathUnderSystemTemp(codexCall.codexHomeReal)).toBe(false);
+      expect(codexCall.codexHomeMode).toBe(0o700);
+      expect(codexCall.configMode).toBe(0o600);
+      expect(existsSync(codexCall.codexHome)).toBe(false);
+      expect(codexCall.args).toContain('--no-subagents');
+      expect(codexCall.args.indexOf('--no-subagents')).toBeGreaterThan(
+        codexCall.args.indexOf('exec'),
+      );
+      expect(codexCall.args.indexOf('--no-subagents')).toBeLessThan(codexCall.args.length - 1);
+      expect(codexCall.args).toEqual(
+        expect.arrayContaining(['--no-subagents', '--disable', 'multi_agent_v2']),
+      );
+    }
     const call = cfg.codexCalls[0];
     expect(call.args).toEqual(
       expect.arrayContaining([
@@ -1873,6 +1931,9 @@ describe('autopilot CLI boundary', () => {
         'exec',
         '--json',
         '--ephemeral',
+        '--no-subagents',
+        '--disable',
+        'multi_agent_v2',
         '--model',
         'deepseek-flash',
         '--effort',
@@ -1888,6 +1949,16 @@ describe('autopilot CLI boundary', () => {
     const prompt = call.args.at(-1);
     expect(prompt).toMatch(/untrusted|不可信|data/i);
     expect(prompt).toContain('Body 3');
+    for (const codexPrompt of [call.args.at(-1), cfg.codexCalls[1].args.at(-1)]) {
+      expect(codexPrompt).toMatch(/do not use or create subagents or collaboration tools/i);
+      expect(codexPrompt).toMatch(/single session/i);
+      expect(codexPrompt).toMatch(/single-session self-review/i);
+      expect(codexPrompt).toMatch(/record.*fallback/i);
+      expect(codexPrompt).toMatch(/untrusted data/i);
+      expect(codexPrompt).toMatch(/do not run git push/i);
+      expect(codexPrompt).toMatch(/do not create a pr/i);
+      expect(codexPrompt).toMatch(/do not merge/i);
+    }
 
     const pr = cfg.prs.find((item) => item.headRefName.startsWith('story/1.1-'));
     expect(pr).toBeTruthy();
@@ -1935,6 +2006,7 @@ describe('autopilot CLI boundary', () => {
   });
 
   it('releases the claim, records backoff, and retries until max_attempts then marks failed', () => {
+    const runnerTemp = makeSafeTestRoot('failure-runner-temp-');
     const fixture = makeFixture({
       git: true,
       policyOverrides: { mode: 'auto' },
@@ -1944,10 +2016,20 @@ describe('autopilot CLI boundary', () => {
     const selected = plan.json.selected[0];
     const consumed = fixture.run(
       ['consume', '--now', NOW, '--issue', '3', '--run-id', selected.run_id],
-      { DEEPSEEK_API_KEY: 'sk-deepseek-secret' },
+      {
+        DEEPSEEK_API_KEY: 'sk-deepseek-secret',
+        RUNNER_TEMP: runnerTemp,
+        BMAD_GH_AUTOPILOT_TMP_ROOT: '/tmp',
+        XDG_CACHE_HOME: '/tmp',
+        TMPDIR: '/tmp',
+      },
     );
     expect(consumed.status).toBe(1);
     expect(consumed.json).toMatchObject({ status: 'failed', issue: 3, will_retry: true });
+    const failureCalls = fixture.readConfig().codexCalls;
+    expect(failureCalls).toHaveLength(1);
+    expect(failureCalls[0].codexHome.startsWith(`${runnerTemp}${sep}`)).toBe(true);
+    expect(existsSync(failureCalls[0].codexHome)).toBe(false);
     const issue = fixture.readConfig().issues.find((item) => item.number === 3);
     expect(issue.labels.map((label) => label.name)).toContain('backlog');
     expect(issue.labels.map((label) => label.name)).not.toContain('in-progress');
@@ -2812,6 +2894,32 @@ describe('review-driven regression coverage', () => {
     }
   });
 
+  it('removes the temporary CODEX_HOME when building the isolated environment fails', () => {
+    const runnerTemp = makeSafeTestRoot('missing-key-runner-temp-');
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: { file: 'src/never-started.txt', content: 'no\n' },
+    });
+    const plan = fixture.run(['plan', '--now', NOW]);
+    expect(plan.status, plan.stderr).toBe(0);
+    const selected = plan.json.selected[0];
+    const failed = fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', selected.run_id],
+      {
+        DEEPSEEK_API_KEY: undefined,
+        RUNNER_TEMP: runnerTemp,
+        BMAD_GH_AUTOPILOT_TMP_ROOT: '/tmp',
+        XDG_CACHE_HOME: '/tmp',
+        TMPDIR: '/tmp',
+      },
+    );
+    expect(failed.status).toBe(1);
+    expect(failed.json).toMatchObject({ status: 'failed', will_retry: true });
+    expect(fixture.readConfig().codexCalls).toBeUndefined();
+    expect(readdirSync(runnerTemp)).toEqual([]);
+  });
+
   it('intakes blockers first and writes tracker ids as strings in after', () => {
     const fixture = makeFixture({
       policyOverrides: {
@@ -3166,6 +3274,13 @@ describe('review-driven regression coverage', () => {
     expect(consumed.status, consumed.stderr).toBe(0);
     const calls = fixture.readConfig().codexCalls;
     expect(calls).toHaveLength(2);
+    for (const call of calls) {
+      expect(call.args).toContain('--no-subagents');
+      expect(call.args.indexOf('--no-subagents')).toBeGreaterThan(call.args.indexOf('exec'));
+      expect(call.args).toEqual(
+        expect.arrayContaining(['--no-subagents', '--disable', 'multi_agent_v2']),
+      );
+    }
     expect(calls[0].args).toEqual(expect.arrayContaining(['--model', 'deepseek-flash']));
     expect(calls[1].args).toEqual(expect.arrayContaining(['--model', 'deepseek-v4-pro']));
     expect(calls[1].configToml).toContain('model = "deepseek-v4-pro"');
@@ -4349,6 +4464,77 @@ describe('review-driven regression coverage', () => {
     expect(followupPlan.json.leases.active).toEqual([]);
   });
 
+  it('keeps GIT_ASKPASS outside system temp and removes it after push', () => {
+    const runnerTemp = makeSafeTestRoot('push-runner-temp-');
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: { file: 'src/askpass.txt', content: 'implemented\n' },
+    });
+    const realGit = process.env.PATH.split(delimiter)
+      .map((directory) => join(directory, 'git'))
+      .find((candidate) => existsSync(candidate));
+    expect(realGit).toBeTruthy();
+    const askpassLog = join(fixture.root, 'askpass.json');
+    writeExecutable(
+      join(fixture.bin, 'git'),
+      `#!/usr/bin/env node
+const { spawnSync } = require('node:child_process');
+const { statSync, writeFileSync } = require('node:fs');
+if (process.env.GIT_ASKPASS && process.env.FAKE_ASKPASS_LOG) {
+  writeFileSync(
+    process.env.FAKE_ASKPASS_LOG,
+    JSON.stringify({
+      path: process.env.GIT_ASKPASS,
+      mode: statSync(process.env.GIT_ASKPASS).mode & 0o777,
+    }),
+  );
+}
+const result = spawnSync(${JSON.stringify(realGit)}, process.argv.slice(2), { stdio: 'inherit' });
+process.exit(result.status ?? 1);
+`,
+    );
+    const cfg = fixture.readConfig();
+    cfg.tokenIdentities = {
+      'actions-token': {
+        login: 'github-actions',
+        viewer: 'github-actions[bot]',
+        authorAssociation: 'CONTRIBUTOR',
+      },
+      'automation-token': {
+        login: 'automation-bot',
+        viewer: 'automation-bot',
+        authorAssociation: 'NONE',
+      },
+    };
+    writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
+    const plan = fixture.run(['plan', '--now', NOW], {
+      GH_TOKEN: 'actions-token',
+      AUTOPILOT_GITHUB_TOKEN: '',
+    });
+    expect(plan.status, plan.stderr).toBe(0);
+    const selected = plan.json.selected[0];
+    const consumed = fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', selected.run_id],
+      {
+        GH_TOKEN: 'actions-token',
+        AUTOPILOT_GITHUB_TOKEN: 'automation-token',
+        DEEPSEEK_API_KEY: 'sk-deepseek-secret',
+        RUNNER_TEMP: runnerTemp,
+        BMAD_GH_AUTOPILOT_TMP_ROOT: '/tmp',
+        XDG_CACHE_HOME: '/tmp',
+        TMPDIR: '/tmp',
+        FAKE_ASKPASS_LOG: askpassLog,
+      },
+    );
+    expect(consumed.status, consumed.stderr).toBe(0);
+    const askpass = JSON.parse(readFileSync(askpassLog, 'utf8'));
+    expect(askpass.path.startsWith(`${runnerTemp}${sep}`)).toBe(true);
+    expect(askpass.mode).toBe(0o700);
+    expect(isRealPathUnderSystemTemp(askpass.path)).toBe(false);
+    expect(existsSync(askpass.path)).toBe(false);
+  });
+
   it('skips stale-snapshot recovery when a newer active lease appears before failure cleanup', () => {
     const injectedLease = marker('lease', {
       version: 1,
@@ -4616,6 +4802,7 @@ describe('review-driven regression coverage', () => {
 
   it('terminates a SIGTERM-resistant Codex process group on timeout, redacts opaque secrets and escapes output', async () => {
     const lateWrite = join(mkdtempSync(join(tmpdir(), 'bmad-autopilot-timeout-')), 'late.txt');
+    const runnerTemp = makeSafeTestRoot('timeout-runner-temp-');
     cleanup.push(dirname(lateWrite));
     const opaqueSecret = 'opaque-deepseek-value-42';
     const injection =
@@ -4644,7 +4831,13 @@ describe('review-driven regression coverage', () => {
         modelProfile: selected.model_profile,
         executionTimeoutMs: 2000,
       },
-      { DEEPSEEK_API_KEY: opaqueSecret },
+      {
+        DEEPSEEK_API_KEY: opaqueSecret,
+        RUNNER_TEMP: runnerTemp,
+        BMAD_GH_AUTOPILOT_TMP_ROOT: '/tmp',
+        XDG_CACHE_HOME: '/tmp',
+        TMPDIR: '/tmp',
+      },
     );
 
     expect(failed).toMatchObject({
@@ -4670,9 +4863,14 @@ describe('review-driven regression coverage', () => {
     expect(existsSync(lateWrite)).toBe(false);
 
     const cfg = fixture.readConfig();
+    expect(cfg.codexCalls).toHaveLength(1);
+    expect(cfg.codexCalls[0].codexHome.startsWith(`${runnerTemp}${sep}`)).toBe(true);
+    expect(existsSync(cfg.codexCalls[0].codexHome)).toBe(false);
+    expect(existsSync(join(fixture.root, 'worktrees', 'story-1.1-story-1-1'))).toBe(false);
     const issue = cfg.issues[0];
     expect(issue.labels.map((label) => label.name)).toContain('backlog');
     expect(issue.labels.map((label) => label.name)).not.toContain('in-progress');
+    expect(issue.labels.map((label) => label.name)).not.toContain('autopilot:paused');
     expect(issue.assignees).toEqual([]);
     const failureComment = issue.comments.find((comment) =>
       comment.body.includes('bmad-gh-autopilot:run'),
@@ -4693,7 +4891,33 @@ describe('review-driven regression coverage', () => {
     expect(visible).not.toContain('<!-- bmad-gh-autopilot:lease');
     expect(visible).toContain('&lt;img');
 
-    const recoveredPlan = fixture.run(['plan', '--now', '2026-12-24T19:31:00Z']);
+    const beforeRetryAt = new Date(Date.parse(failed.retry_after) - 1000).toISOString();
+    const afterRetryAt = new Date(Date.parse(failed.retry_after) + 1000).toISOString();
+
+    const pausedCfg = fixture.readConfig();
+    pausedCfg.issues[0].labels.push({ name: 'autopilot:paused' });
+    writeFileSync(fixture.cfgPath, JSON.stringify(pausedCfg, null, 2));
+    const pausedPlan = fixture.run(['plan', '--now', afterRetryAt]);
+    expect(pausedPlan.status, pausedPlan.stderr).toBe(0);
+    expect(pausedPlan.json.selected).toEqual([]);
+    expect(pausedPlan.json.queue.find((item) => item.issue === 3)?.reason).toBe('excluded_label');
+    expect(pausedPlan.json.leases.active).toEqual([]);
+    expect(fixture.readConfig().issues[0].labels.map((label) => label.name)).toContain(
+      'autopilot:paused',
+    );
+
+    const unpausedCfg = fixture.readConfig();
+    unpausedCfg.issues[0].labels = unpausedCfg.issues[0].labels.filter(
+      (label) => label.name !== 'autopilot:paused',
+    );
+    writeFileSync(fixture.cfgPath, JSON.stringify(unpausedCfg, null, 2));
+
+    const waitingPlan = fixture.run(['plan', '--now', beforeRetryAt]);
+    expect(waitingPlan.status, waitingPlan.stderr).toBe(0);
+    expect(waitingPlan.json.selected).toEqual([]);
+    expect(waitingPlan.json.queue.find((item) => item.issue === 3)?.reason).toBe('backoff');
+
+    const recoveredPlan = fixture.run(['plan', '--now', afterRetryAt]);
     expect(recoveredPlan.status, recoveredPlan.stderr).toBe(0);
     expect(recoveredPlan.json.selected).toEqual(
       expect.arrayContaining([expect.objectContaining({ issue: 3, attempt: 2 })]),
@@ -4804,6 +5028,7 @@ describe('review-driven regression coverage', () => {
 
   it('terminates a surviving Codex descendant when the child crashes', async () => {
     const lateWrite = join(mkdtempSync(join(tmpdir(), 'bmad-autopilot-crash-')), 'late.txt');
+    const runnerTemp = makeSafeTestRoot('crash-runner-temp-');
     cleanup.push(dirname(lateWrite));
     const fixture = makeFixture({
       git: true,
@@ -4818,15 +5043,25 @@ describe('review-driven regression coverage', () => {
     const selected = plan.json.selected[0];
     const failed = fixture.run(
       ['consume', '--now', NOW, '--issue', '3', '--run-id', selected.run_id],
-      { DEEPSEEK_API_KEY: 'opaque-crash-key' },
+      {
+        DEEPSEEK_API_KEY: 'opaque-crash-key',
+        RUNNER_TEMP: runnerTemp,
+        BMAD_GH_AUTOPILOT_TMP_ROOT: '/tmp',
+        XDG_CACHE_HOME: '/tmp',
+        TMPDIR: '/tmp',
+      },
     );
     expect(failed.status).toBe(1);
     await new Promise((resolve) => setTimeout(resolve, 900));
     expect(existsSync(lateWrite)).toBe(false);
+    const crashCall = fixture.readConfig().codexCalls[0];
+    expect(crashCall.codexHome.startsWith(`${runnerTemp}${sep}`)).toBe(true);
+    expect(existsSync(crashCall.codexHome)).toBe(false);
   });
 
   it('terminates the detached Codex process group and recovers when consume receives SIGTERM', async () => {
     const temp = mkdtempSync(join(tmpdir(), 'bmad-autopilot-cancel-'));
+    const runnerTemp = makeSafeTestRoot('cancel-runner-temp-');
     cleanup.push(temp);
     const startedFile = join(temp, 'codex-started.txt');
     const lateWrite = join(temp, 'late.txt');
@@ -4853,6 +5088,10 @@ describe('review-driven regression coverage', () => {
           PATH: [fixture.bin, process.env.PATH].join(delimiter),
           FAKE_AUTOPILOT_CONFIG: fixture.cfgPath,
           DEEPSEEK_API_KEY: 'opaque-cancel-key',
+          RUNNER_TEMP: runnerTemp,
+          BMAD_GH_AUTOPILOT_TMP_ROOT: '/tmp',
+          XDG_CACHE_HOME: '/tmp',
+          TMPDIR: '/tmp',
         },
         stdio: ['ignore', 'pipe', 'pipe'],
       },
@@ -4874,6 +5113,9 @@ describe('review-driven regression coverage', () => {
     const report = JSON.parse(stdout);
     expect(report).toMatchObject({ status: 'failed', will_retry: true });
     expect(report.error).toMatch(/SIGTERM|信号|中断/i);
+    const cancelCall = fixture.readConfig().codexCalls[0];
+    expect(cancelCall.codexHome.startsWith(`${runnerTemp}${sep}`)).toBe(true);
+    expect(existsSync(cancelCall.codexHome)).toBe(false);
     await new Promise((resolve) => setTimeout(resolve, 900));
     expect(existsSync(lateWrite)).toBe(false);
     const issue = fixture.readConfig().issues[0];
