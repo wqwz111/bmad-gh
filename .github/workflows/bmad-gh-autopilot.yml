@@ -113,10 +113,21 @@ jobs:
             echo "Plan failed in observe or invalid policy mode; no issue mutation."
             exit 0
           fi
+          REPORT="$RUNNER_TEMP/bmad-gh-autopilot-plan.json"
+          if [ -f "$REPORT" ] && jq -e '.command == "plan" and .policy_hash' "$REPORT" >/dev/null 2>&1; then
+            echo "Structured plan report exists; skip fallback issue comment to avoid duplicate updates."
+            exit 0
+          fi
           if ! gh label list --limit 1000 --json name --jq '.[].name' | grep -Fxiq 'autopilot:failed'; then
             gh label create 'autopilot:failed' --description 'BMAD Autopilot failed' --color 'B60205' || true
           fi
-          gh issue comment "$ISSUE_NUMBER" --body "BMAD Autopilot plan failed in run ${{ github.run_id }}. See the workflow artifact and logs." || true
+          PLAN_MARKER='<!-- bmad-gh-autopilot:audit {"kind":"workflow-plan-failure","issue":'"$ISSUE_NUMBER"'} -->'
+          if gh issue view "$ISSUE_NUMBER" --json comments --jq '.comments[].body' 2>/dev/null | grep -Fq "$PLAN_MARKER"; then
+            echo "Plan failure was already reported; skip duplicate comment."
+          else
+            gh issue comment "$ISSUE_NUMBER" --body "$PLAN_MARKER
+          BMAD Autopilot 这次计划与同步没有完成，可能在工作流启动或同步阶段失败。已将该 issue 标记为需要人工检查。请查看本次工作流日志和 artifact；确认问题并处理后可评论 /bmad retry 重新排队。" || true
+          fi
           gh issue edit "$ISSUE_NUMBER" --add-label "autopilot:failed" || true
 
   consume:
@@ -208,7 +219,7 @@ jobs:
               gh label create 'autopilot:failed' --description 'BMAD Autopilot failed' --color 'B60205' || true
             fi
           }
-          if [ -f "$REPORT" ]; then
+          if [ -f "$REPORT" ] && jq -e 'type == "object" and .command == "consume"' "$REPORT" >/dev/null 2>&1; then
             STATUS=$(jq -r '.status // empty' "$REPORT")
             WILL_RETRY=$(jq -r '.will_retry // false' "$REPORT")
             RECOVERY_SKIPPED=$(jq -r '.recovery_skipped // empty' "$REPORT")
@@ -229,6 +240,12 @@ jobs:
               exit 0
             fi
           fi
-          gh issue comment "$ISSUE_NUMBER" --body "BMAD Autopilot consume failed in run ${{ github.run_id }}. Check the consume artifact and failure comment." || true
+          CONSUME_MARKER='<!-- bmad-gh-autopilot:audit {"kind":"workflow-consume-failure","issue":'"$ISSUE_NUMBER"'} -->'
+          if gh issue view "$ISSUE_NUMBER" --json comments --jq '.comments[].body' 2>/dev/null | grep -Fq "$CONSUME_MARKER"; then
+            echo "Consume failure was already reported; skip duplicate comment."
+          else
+            gh issue comment "$ISSUE_NUMBER" --body "$CONSUME_MARKER
+          BMAD Autopilot 这次自动处理没有拿到可用的运行报告，可能在工作流启动或进程中断时停止。已将该 issue 标记为需要人工检查。请查看本次工作流日志和 artifact；确认没有遗留改动或租约后可评论 /bmad retry 重新排队。" || true
+          fi
           ensure_failed_label
           gh issue edit "$ISSUE_NUMBER" --add-label "autopilot:failed" || true

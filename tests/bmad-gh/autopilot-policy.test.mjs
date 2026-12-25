@@ -128,6 +128,9 @@ describe('autopilot policy schema', () => {
     expect(loaded.policy.enabled).toBe(true);
     expect(loaded.policy.mode).toBe('observe');
     expect(loaded.policy.consume.auto_merge).toBe(false);
+    expect(loaded.policy.intake.require_labels).toEqual(['story']);
+    expect(loaded.policy.consume.scope_labels).toEqual([]);
+    expect(loaded.policy.consume.execution_timeout_minutes).toBe(45);
     expect(loaded.policy.models.profiles.deepseek).toMatchObject({
       provider: 'deepseek',
       model: 'deepseek-flash',
@@ -281,6 +284,9 @@ describe('autopilot policy schema', () => {
 
     const repository = loadPolicy(LOCAL_POLICY, { projectRoot: REPO_ROOT });
     expect(repository.policy.mode).toBe('auto');
+    expect(repository.policy.intake.require_labels).toEqual(['story']);
+    expect(repository.policy.consume.scope_labels).toEqual([]);
+    expect(repository.policy.consume.execution_timeout_minutes).toBe(45);
     expect({ ...repository.policy, mode: 'observe' }).toEqual(loaded.policy);
     for (const protectedPath of [
       '.github/workflows/ci.yml',
@@ -292,6 +298,72 @@ describe('autopilot policy schema', () => {
     }
     expect(loaded.hash).toMatch(/^[0-9a-f]{64}$/);
     expect(computePolicyHash(loaded.policy)).toBe(loaded.hash);
+  });
+
+  it('validates consume execution timeout as a positive integer below the lease TTL', () => {
+    const omitted = validatePolicy(basePolicy());
+    expect(omitted.consume.execution_timeout_minutes).toBe(45);
+
+    const custom = validatePolicy({
+      ...basePolicy(),
+      consume: {
+        ...basePolicy().consume,
+        lease_ttl_minutes: 90,
+        execution_timeout_minutes: 60,
+      },
+    });
+    expect(custom.consume.execution_timeout_minutes).toBe(60);
+
+    for (const invalid of [0, -5, 1.5, '45']) {
+      expectPolicyError(
+        {
+          ...basePolicy(),
+          consume: { ...basePolicy().consume, execution_timeout_minutes: invalid },
+        },
+        /execution_timeout_minutes.*positive integer/i,
+      );
+    }
+    expectPolicyError(
+      {
+        ...basePolicy(),
+        consume: {
+          ...basePolicy().consume,
+          lease_ttl_minutes: 45,
+          execution_timeout_minutes: 45,
+        },
+      },
+      /execution_timeout_minutes.*lease_ttl_minutes/i,
+    );
+    expectPolicyError(
+      {
+        ...basePolicy(),
+        consume: {
+          ...basePolicy().consume,
+          lease_ttl_minutes: 30,
+        },
+      },
+      /execution_timeout_minutes.*lease_ttl_minutes/i,
+    );
+  });
+
+  it('defaults labeled intake to the standard story label while keeping broad modes explicit', () => {
+    const labeled = validatePolicy({
+      ...basePolicy(),
+      intake: { mode: 'labeled', issue_edit: 'warn' },
+    });
+    expect(labeled.intake.require_labels).toEqual(['story']);
+
+    const all = validatePolicy({
+      ...basePolicy(),
+      intake: { mode: 'all', issue_edit: 'warn' },
+    });
+    expect(all.intake.require_labels).toEqual([]);
+
+    const milestone = validatePolicy({
+      ...basePolicy(),
+      intake: { mode: 'milestone', issue_edit: 'warn' },
+    });
+    expect(milestone.intake.require_labels).toEqual([]);
   });
 
   it('parses TOML tables, arrays of tables, comments, arrays, and inline tables', () => {

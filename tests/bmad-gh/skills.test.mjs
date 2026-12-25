@@ -1,5 +1,17 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
@@ -40,6 +52,97 @@ function frontmatter(skill) {
 function description(skill) {
   const raw = frontmatter(skill).match(/^description:\s*(.*)$/m)?.[1] ?? '';
   return raw.startsWith("'") ? raw.slice(1, -1).replaceAll("''", "'") : raw;
+}
+
+function consumeFailureStepScript(workflow) {
+  const stepStart = workflow.indexOf('      - name: Report consume failure');
+  const runStart = workflow.indexOf('        run: |\n', stepStart);
+  if (stepStart < 0 || runStart < 0) throw new Error('consume failure step not found');
+  const lines = workflow.slice(runStart + '        run: |\n'.length).split('\n');
+  const script = [];
+  for (const line of lines) {
+    if (line.trim() && !line.startsWith('          ')) break;
+    script.push(line.slice(10));
+  }
+  const matrixIssue = ['$', '{{ matrix.issue }}'].join('');
+  return script.join('\n').replaceAll(matrixIssue, '3');
+}
+
+function runConsumeFailureStep(workflow, reportContent, existingComment = '') {
+  const root = mkdtempSync(join(tmpdir(), 'bmad-autopilot-fallback-'));
+  try {
+    const bin = join(root, 'bin');
+    const scriptPath = join(root, 'consume-failure.sh');
+    const logPath = join(root, 'gh-calls.jsonl');
+    const reportPath = join(root, 'bmad-gh-autopilot-consume-3.json');
+    mkdirSync(bin, { recursive: true });
+    if (reportContent !== null) writeFileSync(reportPath, reportContent);
+    writeFileSync(scriptPath, consumeFailureStepScript(workflow));
+    writeFileSync(
+      join(bin, 'jq'),
+      String.raw`#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const expr = args.find((arg) => arg.startsWith('.')) || '';
+const file = args.at(-1);
+let data;
+try {
+  data = JSON.parse(fs.readFileSync(file, 'utf8'));
+} catch {
+  process.stderr.write('parse error\n');
+  process.exit(2);
+}
+if (args.includes('-e')) {
+  const ok = data && typeof data === 'object' && !Array.isArray(data) &&
+    (!expr.includes('.command') || data.command === 'consume');
+  process.exit(ok ? 0 : 1);
+}
+const key = (expr.match(/^\.([a-z_]+)/) || [])[1];
+const fallback = expr.includes('false') && !expr.includes('empty') ? 'false' : '';
+const value = key && data[key] !== undefined && data[key] !== null ? data[key] : fallback;
+process.stdout.write(String(value) + '\n');
+`,
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(bin, 'gh'),
+      String.raw`#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify(args) + '\n');
+if (args[0] === 'label' && args[1] === 'list') {
+  process.stdout.write('autopilot:failed\n');
+} else if (args[0] === 'issue' && args[1] === 'view') {
+  process.stdout.write(process.env.FAKE_EXISTING_COMMENT || '');
+}
+`,
+      { mode: 0o755 },
+    );
+    chmodSync(join(bin, 'jq'), 0o755);
+    chmodSync(join(bin, 'gh'), 0o755);
+    const result = spawnSync('bash', ['-e', scriptPath], {
+      cwd: root,
+      env: {
+        ...process.env,
+        RUNNER_TEMP: root,
+        ISSUE_NUMBER: '3',
+        FAKE_GH_LOG: logPath,
+        FAKE_EXISTING_COMMENT: existingComment,
+        PATH: [bin, process.env.PATH].join(delimiter),
+      },
+      encoding: 'utf-8',
+    });
+    const calls = existsSync(logPath)
+      ? readFileSync(logPath, 'utf-8')
+          .trim()
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => JSON.parse(line))
+      : [];
+    return { result, calls };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 function filesUnder(dir) {
@@ -440,6 +543,25 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     );
     const consumeFailureStep = template.slice(consumeFailureStart);
 
+    expect(planFailureStep).toContain('Structured plan report exists');
+    expect(planFailureStep).toContain('计划与同步没有完成');
+    expect(planFailureStep).toContain('workflow-plan-failure');
+    expect(planFailureStep).toContain('/bmad retry');
+    expect(planFailureStep).not.toContain('plan failed in run');
+    expect(planFailureStep).not.toContain('github.run_id');
+    expect(consumeFailureStep).toContain('没有拿到可用的运行报告');
+    expect(consumeFailureStep).toContain('workflow-consume-failure');
+    expect(consumeFailureStep).toContain('/bmad retry');
+    expect(consumeFailureStep).not.toContain('consume failed in run');
+    expect(consumeFailureStep).not.toContain('github.run_id');
+    expect(planFailureStep.indexOf('Structured plan report exists')).toBeLessThan(
+      planFailureStep.indexOf('gh issue comment'),
+    );
+    expect(consumeFailureStep.indexOf('if [ -f "$REPORT" ]')).toBeGreaterThan(-1);
+    expect(consumeFailureStep.indexOf('gh issue comment')).toBeGreaterThan(
+      consumeFailureStep.indexOf('if [ "$STATUS" = "failed" ]; then'),
+    );
+
     for (const step of [planFailureStep, consumeFailureStep]) {
       expect(step).toContain('gh label list');
       expect(step).toContain('grep -Fxiq');
@@ -479,6 +601,43 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     expect(fallbackComment).toBeGreaterThan(-1);
     expect(fallbackEnsureCall).toBeGreaterThan(fallbackComment);
     expect(fallbackEnsureCall).toBeLessThan(fallbackEdit);
+  });
+
+  it('falls back safely for missing or corrupt consume reports and deduplicates marked comments', () => {
+    const corrupt = runConsumeFailureStep(template, '{"command":"consume","status":"fail');
+    expect(corrupt.result.status, corrupt.result.stderr).toBe(0);
+    const corruptComment = corrupt.calls.find(
+      (args) => args[0] === 'issue' && args[1] === 'comment',
+    );
+    expect(corruptComment).toBeTruthy();
+    const corruptBody = corruptComment[corruptComment.indexOf('--body') + 1];
+    expect(corruptBody.startsWith('<!-- bmad-gh-autopilot:audit ')).toBe(true);
+    expect(corruptBody).toContain('需要人工检查');
+    expect(corruptBody).toContain('/bmad retry');
+    expect(corruptBody).not.toMatch(/Run ID|github\.run_id|BMAD Autopilot consume failed/i);
+    expect(
+      corrupt.calls.some(
+        (args) => args[0] === 'issue' && args[1] === 'edit' && args.includes('autopilot:failed'),
+      ),
+    ).toBe(true);
+
+    const duplicate = runConsumeFailureStep(template, null, corruptBody);
+    expect(duplicate.result.status, duplicate.result.stderr).toBe(0);
+    expect(duplicate.calls.some((args) => args[0] === 'issue' && args[1] === 'comment')).toBe(
+      false,
+    );
+    expect(
+      duplicate.calls.some(
+        (args) => args[0] === 'issue' && args[1] === 'edit' && args.includes('autopilot:failed'),
+      ),
+    ).toBe(true);
+
+    const retryable = runConsumeFailureStep(
+      template,
+      JSON.stringify({ command: 'consume', status: 'failed', will_retry: true }),
+    );
+    expect(retryable.result.status, retryable.result.stderr).toBe(0);
+    expect(retryable.calls).toEqual([]);
   });
 
   it('keeps runner context at step scope and avoids dynamic max-parallel expressions', () => {

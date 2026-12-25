@@ -26,13 +26,13 @@ node .github/scripts/bmad-gh-autopilot.mjs --check \
   --policy _bmad/custom/gh-autopilot.toml
 ```
 
-校验失败时命令非零退出，并列出每条英文/中文错误。完整 schema 位于 `./assets/gh-autopilot.toml`。安装模板默认使用 `mode = "observe"`、`auto_merge = false` 与 `Asia/Shanghai` 的 DeepSeek 峰谷窗口；本仓库当前 `_bmad/custom/gh-autopilot.toml` 使用 `mode = "auto"`，真实消费前仍需配置 `DEEPSEEK_API_KEY`。
+校验失败时命令非零退出，并列出每条英文/中文错误。完整 schema 位于 `./assets/gh-autopilot.toml`。安装模板默认使用 `mode = "observe"`、`auto_merge = false`、`intake.require_labels = ["story"]`、`consume.scope_labels = []` 与 `Asia/Shanghai` 的 DeepSeek 峰谷窗口；不需要自定义 `bmad` 标签。本仓库当前 `_bmad/custom/gh-autopilot.toml` 使用 `mode = "auto"`，真实消费前仍需配置 `DEEPSEEK_API_KEY`。
 
 关键字段：
 
 - `enabled`、`mode`（`observe | assist | auto`）、`timezone`。
-- `intake`：`off | labeled | milestone | all`、`require_labels`、`issue_edit`（`sync | warn | pause`）。
-- `consume`：可消费状态、并行/每日上限、重试与租约 TTL、scope/exclude 标签、自动合并、CI 绿灯要求、改动文件数、路径 guardrails 与命令作者权限。
+- `intake`：`off | labeled | milestone | all`、`require_labels`、`issue_edit`（`sync | warn | pause`）。`labeled` 模式下默认 `require_labels = ["story"]`，直接接纳带 BMAD 标准 `story` 标签的新 issue，不依赖自定义 `bmad` 标签；`all`/`milestone` 模式未显式配置时保持空列表。
+- `consume`：可消费状态、并行/每日上限、重试、租约 TTL、`execution_timeout_minutes`、scope/exclude 标签、自动合并、CI 绿灯要求、改动文件数、路径 guardrails 与命令作者权限。`execution_timeout_minutes` 可选、默认 `45`，必须是小于 `lease_ttl_minutes` 的正整数；升级现有短租约策略（`lease_ttl_minutes <= 45`）时必须显式配置更小值。默认 `scope_labels = []`，已映射工单无需额外标签即可消费，仍遵守 `exclude_labels`、状态、assignee、`hitl` 与 blocked 约束。
 - `models.roles` 与 `models.profiles`：`triage/plan/implement/review` 映射到 profile；profile 支持 `provider`、`model`、`review_model`、`base_url`、`api_key_env`、`reasoning_effort`、`wire_api` 与独立联网搜索。真实 consume 执行 implement 与 review 两个 Codex 阶段，review 阶段使用 `review_model`。
 - `schedule`：`tick`、`on_outside_window`（`pause | fallback | run`）、`fallback_profile`、`allow_inflight_finish` 与多个 `[[schedule.windows]]`。窗口使用 `days` 或 `dates = ["YYYY-MM-DD", ...]` 选择本地日期（同时提供时需同时满足），`end = "24:00"` 表示半开全天窗口；支持跨午夜、跨年日期列表、IANA 时区与 DST。日期按 window 的 IANA 时区本地日历求值，跨午夜窗口按开始本地日期匹配；日期窗口与周期窗口重叠时，带 `dates` 的窗口优先匹配。schedule 事件按策略时区校验 `tick`，workflow cron 决定最小触发间隔。
 
@@ -84,9 +84,10 @@ node .github/scripts/bmad-gh-autopilot.mjs summary --report /path/to/plan.json
 
 - 队列来自 `tickets.py next --synced` 的 `ready_to_start`，遵守 `after`/blocked-by、`hitl`、assignee、scope/exclude 标签、活跃租约、`max_parallel`、`max_daily_runs` 与时间窗。
 - 排序确定：先保持 `tickets.py next` 顺序，再按 issue 创建时间 FIFO，最后按 issue 编号。
-- 领取会添加 `in-progress`、assignee 与带 `run_id`、时间戳、TTL、策略 hash 的租约评论；评论写入失败会回滚标签与 assignee。并发触发看到活跃租约后不会重复领取。
+- 领取会添加 `in-progress`、assignee 与自然中文领取评论，说明第几轮尝试、预计完成时间和模型；机器可读的 `run_id`、时间戳、TTL、策略 hash 保存在正文顶部 HTML marker 中，不作为主内容暴露。评论写入失败会回滚标签与 assignee。并发触发看到活跃租约后不会重复领取。
 - plan/consume 只信任已知 Autopilot 登录（`github-actions`、`github-actions[bot]`）或当前执行令牌的 viewer，因此包括 `authorAssociation = "CONTRIBUTOR"` 的真实 `GITHUB_TOKEN` 评论；缺失作者、普通 contributor、`command_users = "any"` 或仅凭关联身份均不能伪造内部 marker。`/bmad` 命令的作者关联授权单独检查，并绑定 source comment ID。
-- consume 拥有当前 `run_id` 的租约后，校验、Codex、guardrail 或 PR 失败都会在刷新确认当前租约是唯一活跃租约后写入失败 marker、移除 `in-progress`/`review` 并仅移除 Autopilot/租约 assignee；refresh 失败、存在任何其他活跃租约或已无自身开放租约时记录 `recovery_skipped` 且不修改 issue。未达到 `max_attempts` 时添加 `backlog`，从失败完成时刻起按 `retry_backoff_minutes` 退避；达到上限时添加 `autopilot:failed` 且不再入队。部分恢复失败时不会报告 `will_retry = true`。
+- consume 拥有当前 `run_id` 的租约后，校验、Codex 超时/崩溃、guardrail 或 PR 失败都会先终止遗留 Codex 进程组，再刷新确认当前租约是唯一活跃租约，随后写入失败 marker、移除 `in-progress`/`review` 并仅移除 Autopilot/租约 assignee；refresh 失败、存在任何其他活跃租约或已无自身开放租约时记录 `recovery_skipped` 且不修改 issue。未达到 `max_attempts` 时添加 `backlog`，从失败完成时刻起按 `retry_backoff_minutes` 退避；达到上限时添加 `autopilot:failed` 且不再入队。失败评论用自然中文说明原因、是否自动重试、下次重试时间和人工下一步，技术摘要折叠在 `<details>` 中。部分恢复失败时不会报告 `will_retry = true`。
+- 同一 issue `source_hash` 的首次同步只写入隐藏 `meta` marker，不发可见评论；后续 plan 不重复评论，只有内容变化且策略需要时才发表自然中文说明。
 - 已写入终态 `run` marker 的 `run_id` 会被拒绝复用；Actions 失败 job 被直接重跑时由下一次 `plan` 分配新尝试，避免绕过 `max_attempts`。
 - 过期租约自动回收；同步到 `tickets.py mirror` 的载荷只包含 `ref`、`tracker_id`、`remote`、`tracker_status`、`assignee` 与 `after`，本地 `container` 等跟踪字段保留在报告中。
 - 首次添加 `autopilot:failed`、`autopilot:paused` 等内部标签前会确保标签存在，比较忽略大小写且不使用 `--force` 改写已有颜色；`observe` 模式不创建标签。
@@ -108,16 +109,18 @@ node .github/scripts/bmad-gh-autopilot.mjs summary --report /path/to/plan.json
 
 未授权命令会被忽略，记入 `commands.ignored` 与审计评论，不修改消费状态。
 
+所有 GitHub issue 可见评论统一使用自然简体中文，说明发生了什么、原因以及下一步自动或人工动作；`Run ID`、`policy_hash`、`retry_after` 等审计字段只出现在顶部 HTML marker、折叠技术摘要或 report/artifact 中。机器可读 marker 的格式和位置保持不变。
+
 ## 安全边界
 
 - issue 标题与正文是不可信数据；Codex prompt 会明确将其与系统指令隔离。状态 marker 只接受已知 GitHub Actions 登录或当前令牌 viewer 的显式作者；缺失作者、普通 contributor 及 `command_users` 关联不能替代作者校验，绑定命令仍校验原始 `/bmad` 评论的作者关联；只执行评论首行命令。
 - 模型密钥只注入 `consume` 进程；策略与临时 `CODEX_HOME/config.toml` 只写 `api_key_env` 环境变量名，不写密钥值。Codex 子进程使用最小环境白名单，不继承 `GH_TOKEN`、`GITHUB_TOKEN`、Actions 凭据或未选中的模型密钥；`HOME` 指向隔离临时目录。
 - `api_key_env` 不能是 `GH_TOKEN`、`GITHUB_TOKEN` 或 `ACTIONS_*` 等 GitHub/Actions 凭据变量名；需要让 Autopilot 的 push/PR 触发其他 workflow 时，可在 consume 步骤配置可选 secret `AUTOPILOT_GITHUB_TOKEN`。该 secret 只用于 git push 与 `gh pr create`；issue 读取、标签、评论、lease 与 run marker 始终使用 `GH_TOKEN`/`GITHUB_TOKEN`（未设置时使用本地 `gh` 登录），保持 plan/consume 身份一致。
-- consume checkout 使用 `persist-credentials: false`；只有父进程在 Codex 退出并通过 guardrails 后，通过临时 `GIT_ASKPASS` 使用 `GH_TOKEN` 推送。
+- consume checkout 使用 `persist-credentials: false`；只有父进程在 Codex 退出并通过 guardrails 后，通过临时 `GIT_ASKPASS` 使用 `GH_TOKEN` 推送。implement 与 review 两个阶段共享 `execution_timeout_minutes` 执行预算，并受租约剩余时间上限约束；超时先向 Codex 进程组发送终止信号，随后强制清理整个进程组，避免后台进程继续持有工作树或写入文件。report/artifact 的 `execution.stages` 保存阶段状态、耗时与脱敏输出摘要。
 - 推送前校验 `max_changed_files`、`allowed_paths` 与 `forbid_paths`；使用 `git diff --no-renames -z` 与 PR files API 检查重命名前后路径和非 ASCII 路径；违反 guardrails 时不推送、不创建 PR。
 - 默认 `forbid_paths` 保护 Autopilot 策略、workflow/脚本控制面与 `ci.yml`；仓库若需要自动修改这些文件，必须显式调整策略。
 - `auto_merge` 默认关闭；仅当 `auto_merge = true`、PR 为同仓库且由 Autopilot/可信 bot 拥有、CI 绿灯、无冲突、非 draft、路径 guardrails 通过，并在合并前重新确认 head commit 未变化时执行；`gh pr merge` 固定 `--match-head-commit`。
-- GitHub Actions 使用 `contents: write`、`issues: write`、`pull-requests: write` 与 per-repo 单实例 concurrency；plan job 映射 `mode/max_parallel/has_issues/matrix` outputs，observe/无效策略失败不修改 issue，失败上报步骤在非 observe 模式下先不区分大小写地确保 `autopilot:failed` 存在，可重试 consume 失败不会被 workflow 标成 `autopilot:failed`；密钥只在 consume job 注入。
+- GitHub Actions 使用 `contents: write`、`issues: write`、`pull-requests: write` 与 per-repo 单实例 concurrency；plan job 映射 `mode/max_parallel/has_issues/matrix` outputs，observe/无效策略失败不修改 issue，失败上报步骤在非 observe 模式下先不区分大小写地确保 `autopilot:failed` 存在，可重试 consume 失败不会被 workflow 标成 `autopilot:failed`；已有结构化 plan/consume 报告时不重复发表兜底评论，报告缺失、损坏或不可解析时才发一条带 `audit` marker 的自然中文兜底并提供 `/bmad retry` 人工指引，跨运行按 marker 去重；密钥只在 consume job 注入。
 
 ## 安装 Autopilot
 
@@ -131,7 +134,7 @@ node .github/scripts/bmad-gh-autopilot.mjs summary --report /path/to/plan.json
 
 - 目标不存在：复制 `./assets/bmad-gh-autopilot.yml`、`./scripts/autopilot.mjs` 与 `./assets/gh-autopilot.toml`。
 - workflow 与脚本安装副本必须与模板逐字节一致；已存在且字节一致时报告 `unchanged`，内容不同时必须展示差异并等待明确覆盖确认。
-- 策略模板默认 `mode = "observe"`；仓库可自定义 `mode`、说明注释、窗口、模型与 guardrails。已有 `_bmad/custom/gh-autopilot.toml` 默认保留并报告 `kept`，不按字节差异判定漂移，也不自动覆盖；只有维护者明确要求从模板刷新时才展示差异并等待确认。
+- 策略模板默认 `mode = "observe"`、`require_labels = ["story"]`、`scope_labels = []`、`execution_timeout_minutes = 45`；仓库可自定义 `mode`、说明注释、窗口、模型与 guardrails，不需要创建自定义 `bmad` 标签。已有 `_bmad/custom/gh-autopilot.toml` 默认保留并报告 `kept`，不按字节差异判定漂移，也不自动覆盖；只有维护者明确要求从模板刷新时才展示差异并等待确认。
 - 检查 `_bmad/scripts/resolve_config.py`、`_bmad/method/scripts/tickets.py` 与 `_bmad/custom/ticketing-store-config.toml` 已提交。
 - 说明权限与密钥：workflow 需要 `contents: write`、`issues: write`、`pull-requests: write`；模型密钥配置为 GitHub Actions secret，默认 DeepSeek 规则需要 `DEEPSEEK_API_KEY`，OpenAI profile 使用 `OPENAI_API_KEY`；若 profile 使用其他 `api_key_env`，同时把该 secret 注入 consume 步骤 env。
 - 报告安装文件、是否覆盖、仍需维护者配置的权限与密钥，并提醒先在校验通过后保持 `observe`，确认计划后再切到 `assist` 或 `auto`。

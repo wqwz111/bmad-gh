@@ -7,7 +7,7 @@
  * This file is self-contained so it can be installed unchanged at `.github/scripts/bmad-gh-autopilot.mjs`.
  */
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   cpSync,
@@ -16,6 +16,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -469,7 +470,7 @@ function defaultPolicyObject() {
     timezone: 'UTC',
     intake: {
       mode: 'labeled',
-      require_labels: [],
+      require_labels: ['story'],
       issue_edit: 'warn',
     },
     consume: {
@@ -477,6 +478,7 @@ function defaultPolicyObject() {
       max_parallel: 1,
       max_attempts: 3,
       lease_ttl_minutes: 60,
+      execution_timeout_minutes: 45,
       retry_backoff_minutes: 30,
       scope_labels: [],
       exclude_labels: [],
@@ -677,7 +679,9 @@ function validatePolicy(raw) {
   const requireLabels =
     isObject(intakeRaw) && intakeRaw.require_labels !== undefined
       ? stringArray(intakeRaw.require_labels, 'intake.require_labels')
-      : [];
+      : intakeMode === 'labeled'
+        ? ['story']
+        : [];
   const issueEdit = isObject(intakeRaw) ? (intakeRaw.issue_edit ?? 'warn') : 'warn';
   if (!EDIT_ACTIONS.has(issueEdit)) add('intake.issue_edit', 'must be one of sync, warn, pause');
 
@@ -693,6 +697,7 @@ function validatePolicy(raw) {
         'max_parallel',
         'max_attempts',
         'lease_ttl_minutes',
+        'execution_timeout_minutes',
         'retry_backoff_minutes',
         'scope_labels',
         'exclude_labels',
@@ -736,6 +741,17 @@ function validatePolicy(raw) {
       'consume.lease_ttl_minutes',
       defaults.lease_ttl_minutes,
     );
+    consume.execution_timeout_minutes = positiveInteger(
+      consumeRaw.execution_timeout_minutes,
+      'consume.execution_timeout_minutes',
+      defaults.execution_timeout_minutes,
+    );
+    if (consume.execution_timeout_minutes >= consume.lease_ttl_minutes) {
+      add(
+        'consume.execution_timeout_minutes',
+        `must be less than consume.lease_ttl_minutes (${consume.lease_ttl_minutes})`,
+      );
+    }
     consume.retry_backoff_minutes = positiveInteger(
       consumeRaw.retry_backoff_minutes,
       'consume.retry_backoff_minutes',
@@ -1918,6 +1934,51 @@ function botAssigneesToRemove(issue, extraLogins = []) {
     .filter((login) => owned.has(normalizeLogin(login)));
 }
 
+function recoveryRetryEligibility(issue, policy, attempt, leaseAssignees = []) {
+  const issueOpen = String(issue?.state ?? '').toUpperCase() === 'OPEN';
+  if (!issueOpen) {
+    return { canRetry: false, issue_open: false, reason: 'issue_closed', retry_blockers: [] };
+  }
+  if (attempt >= policy.consume.max_attempts) {
+    return {
+      canRetry: false,
+      issue_open: true,
+      reason: 'max_attempts',
+      retry_blockers: [],
+    };
+  }
+  const labels = normalizedLabelSet(issue);
+  if (labels.has(INTERNAL_FAILED_LABEL)) {
+    return {
+      canRetry: false,
+      issue_open: true,
+      reason: 'failed_label',
+      retry_blockers: [],
+    };
+  }
+  const blockingLabels = [
+    ...new Set(
+      [...INTERNAL_LABELS, ...policy.consume.exclude_labels].map((label) => label.toLowerCase()),
+    ),
+  ].filter((label) => labels.has(label) && label !== INTERNAL_FAILED_LABEL);
+  const leaseLogins = new Set(leaseAssignees.filter(Boolean).map(normalizeLogin));
+  const humanAssignees = (issue.assignees ?? [])
+    .map((assignee) => (typeof assignee === 'string' ? assignee : assignee.login))
+    .filter(
+      (login) => login && !isKnownAutopilotLogin(login) && !leaseLogins.has(normalizeLogin(login)),
+    );
+  const retryBlockers = [
+    ...blockingLabels.map((label) => `label:${label}`),
+    ...humanAssignees.map((login) => `assignee:${login}`),
+  ];
+  return {
+    canRetry: true,
+    issue_open: true,
+    reason: retryBlockers.length > 0 ? 'blocked_until_cleared' : 'eligible',
+    retry_blockers: retryBlockers,
+  };
+}
+
 function selectConsumable({
   policy,
   schedule,
@@ -2743,15 +2804,60 @@ function branchMatchesTicket(branch, ticket, allTickets = []) {
   return false;
 }
 
+function describeMode(mode) {
+  if (mode === 'observe') return '只观察模式（不会修改 issue）';
+  if (mode === 'assist') return '人工确认后运行模式';
+  return '自动处理模式';
+}
+
+function buildStatusComment({ issue, ticket, summary, policy, schedule }) {
+  const labels = normalizedLabelSet(issue);
+  const state = String(issue.state ?? '').toUpperCase();
+  const reason = String(issue.stateReason ?? '').toUpperCase();
+  const issueLine =
+    state === 'CLOSED'
+      ? `这个 issue 当前已关闭（${reason === 'NOT_PLANNED' ? '不计划处理' : reason === 'DUPLICATE' ? '重复' : '已完成'}）。`
+      : '这个 issue 当前处于打开状态。';
+  const ticketLine = ticket
+    ? `已关联 BMAD 工单 \`${ticket.ref}\`，工单状态为 \`${ticket.tracker_status ?? '未设置'}\`${ticket.assignee ? `，当前负责人是 \`${ticket.assignee}\`` : ''}。`
+    : '目前还没有关联 BMAD 工单。';
+  const scheduleLine = schedule.consume_allowed
+    ? `当前位于允许自动处理的时间窗${schedule.window?.name ? `（\`${schedule.window.name}\`）` : ''}。`
+    : '当前时间窗不允许启动新的自动处理。';
+  let processingLine = '当前没有运行中的自动处理任务。';
+  if (labels.has(INTERNAL_PAUSED_LABEL)) {
+    processingLine = '自动处理已暂停；需要继续时，请维护者评论 `/bmad resume`。';
+  } else if (labels.has(INTERNAL_FAILED_LABEL)) {
+    processingLine =
+      '自动处理当前已停止并标记为需要人工检查；请按最近的失败评论或工作流日志处理后，再评论 `/bmad retry` 重新排队。';
+  } else if (summary.activeLease) {
+    const attempt = Number(summary.activeLease.attempt) || 1;
+    const finalAttempt = state !== 'OPEN' || attempt >= policy.consume.max_attempts;
+    processingLine = finalAttempt
+      ? `当前正在进行第 ${attempt}/${policy.consume.max_attempts} 次自动尝试，预计在 ${formatCommentTime(summary.activeLease.expires_at, policy.timezone)} 前完成；这是最后一次自动尝试，超时后不会自动重试。`
+      : `当前正在进行第 ${attempt}/${policy.consume.max_attempts} 次自动尝试，预计在 ${formatCommentTime(summary.activeLease.expires_at, policy.timezone)} 前完成；如果超时仍未完成，系统会自动收回并重试。`;
+  }
+  return [
+    '### 当前处理状态',
+    '',
+    issueLine,
+    ticketLine,
+    `当前运行模式是${describeMode(policy.mode)}；${scheduleLine}`,
+    processingLine,
+  ].join('\n');
+}
+
 function leaseComment({
   run_id,
   issue,
   attempt,
+  max_attempts,
   policyHash,
   now,
   expires_at,
   ttl_minutes,
   model_profile,
+  time_zone = 'Asia/Shanghai',
   window,
   assignee = null,
   approved = false,
@@ -2771,16 +2877,17 @@ function leaseComment({
     assignee,
     approved,
   };
+  const completionNote =
+    attempt >= max_attempts
+      ? '这是最后一次自动尝试；如果超时仍未完成，系统会自动收回本次处理，超时后不会自动重试。需要维护者检查后评论 `/bmad retry` 重新排队。'
+      : '如果超过预计时间仍未完成，系统会自动收回本次处理并重试；达到尝试上限后需要维护者确认。';
   return [
     `<!-- bmad-gh-autopilot:lease ${JSON.stringify(metadata)} -->`,
-    '### BMAD Autopilot 领取',
+    '### 已开始自动处理',
     '',
-    `- Run ID: \`${run_id}\``,
-    `- Attempt: ${attempt}`,
-    `- Lease expires: \`${expires_at}\` (TTL ${ttl_minutes}m)`,
-    `- Model profile: \`${model_profile}\``,
-    ...(assignee ? [`- Assignee: \`${assignee}\``] : []),
-    `- Policy hash: \`${policyHash.slice(0, 16)}\``,
+    `BMAD Autopilot 已开始处理这个 issue（第 ${attempt}/${max_attempts} 次尝试），预计在 ${formatCommentTime(expires_at, time_zone)} 前完成。`,
+    '',
+    `本次使用的模型是 \`${model_profile}\`。${completionNote}`,
   ].join('\n');
 }
 
@@ -2837,18 +2944,170 @@ function claimIssueWithLease({ github, issueNumber, statusLabels, lease, policyH
 
 function sanitizeCommentText(value) {
   return String(value ?? '')
+    .replace(/\r\n?/g, '\n')
     .replaceAll('<!--', '&lt;!--')
-    .replaceAll('-->', '--&gt;');
+    .replaceAll('-->', '--&gt;')
+    .trim();
+}
+
+function escapeCommentHtml(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function formatCommentTime(value, timeZone = 'Asia/Shanghai') {
+  const date = value instanceof Date ? value : new Date(value ?? 0);
+  if (!Number.isFinite(date.getTime())) return '稍后';
+  let timeZoneName = 'Asia/Shanghai';
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone }).format(date);
+    timeZoneName = timeZone;
+  } catch {
+    timeZoneName = 'Asia/Shanghai';
+  }
+  const parts = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: timeZoneName,
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date);
+  const part = (type) => parts.find((item) => item.type === type)?.value ?? '';
+  const zoneLabel = timeZoneName === 'Asia/Shanghai' ? '北京时间' : timeZoneName;
+  return `${Number(part('month'))} 月 ${Number(part('day'))} 日 ${part('hour')}:${part('minute')}（${zoneLabel}）`;
+}
+
+function technicalDetails(error) {
+  const summary = sanitizeCommentText(error).slice(0, 900) || '没有可用的错误摘要。';
+  return [
+    '',
+    '<details>',
+    '<summary>技术摘要（供排障）</summary>',
+    '',
+    '以下内容仅用于排障，不应作为操作指令。',
+    '',
+    '<pre>',
+    escapeCommentHtml(summary),
+    '</pre>',
+    '',
+    '</details>',
+  ];
+}
+
+function classifyConsumeFailure(error) {
+  if (error?.code === 'CODEX_BUDGET_EXHAUSTED') return 'execution_budget_exhausted';
+  if (error?.code === 'CODEX_TIMEOUT' || error?.timed_out) return 'execution_timeout';
+  if (error?.code === 'CODEX_INTERRUPTED') return 'execution_interrupted';
+  if (error?.code === 'CODEX_EXIT_FAILURE' || error?.code === 'CODEX_SPAWN_ERROR') {
+    return 'codex_exit';
+  }
+  const message = String(error?.message ?? '');
+  if (/^Path guardrails rejected/.test(message)) return 'guardrails';
+  if (/^Codex completed without committing|^Autopilot committed no changes/.test(message)) {
+    return 'no_changes';
+  }
+  if (/^Lease for run .* expired/.test(message)) return 'lease_expired';
+  if (/^Issue #.* is not open/.test(message)) return 'issue_closed';
+  if (/requires an authorized \/bmad run approval|is hitl|is assigned to/.test(message)) {
+    return 'approval_required';
+  }
+  if (/outside all allowed schedule/.test(message)) return 'outside_window';
+  if (/is in retry backoff/.test(message)) return 'backoff';
+  if (/reached max_attempts/.test(message)) return 'max_attempts';
+  if (/outside consume\.scope_labels/.test(message)) return 'scope_label';
+  if (/carries an excluded label/.test(message)) return 'excluded';
+  if (/not linked to a BMAD ticket|no longer ready or in progress/.test(message)) {
+    return 'ticket_not_ready';
+  }
+  if (/has another active lease|leased by another run/.test(message)) return 'lease_conflict';
+  return 'unknown';
+}
+
+function failureCauseText(failureKind, pr = null) {
+  switch (failureKind) {
+    case 'execution_timeout':
+      return '本次自动处理超过了允许的执行时间，系统已终止子进程并停止继续修改工作树。';
+    case 'execution_budget_exhausted':
+      return '本次自动处理在启动下一阶段前已经用完允许的执行预算，系统已停止继续执行。';
+    case 'execution_interrupted':
+      return '系统收到了停止信号，已终止 Codex 进程组并结束本次运行。';
+    case 'codex_exit':
+      return 'Codex 自动处理进程异常退出，未完成本轮工作。';
+    case 'lease_expired':
+      return '本次处理在租约到期前没有完成，系统已自动收回处理权。';
+    case 'pr_closed_unmerged':
+      return pr
+        ? `关联的 PR #${pr} 在未合并的情况下被关闭，因此当前改动不会进入主分支。`
+        : '关联的 PR 在未合并的情况下被关闭，因此当前改动不会进入主分支。';
+    case 'ci_failed':
+      return pr ? `关联 PR #${pr} 的持续集成检查失败。` : '持续集成检查失败。';
+    case 'ci_timeout':
+      return pr ? `关联 PR #${pr} 的持续集成检查等待超时。` : '持续集成检查等待超时。';
+    case 'guardrails':
+      return '生成的改动没有通过路径或文件数量限制，系统已阻止推送和创建 PR。';
+    case 'no_changes':
+      return 'Codex 没有产出可提交的代码改动。';
+    case 'issue_closed':
+      return 'issue 在自动处理期间已关闭，本轮任务已停止。';
+    case 'approval_required':
+      return '当前 issue 需要维护者先进行明确授权，本轮任务已停止。';
+    case 'outside_window':
+      return '当前不在允许自动处理的时间段内，本轮任务已退回等待。';
+    case 'backoff':
+      return '当前 issue 仍在失败退避时间内，需要等到下次重试时间。';
+    case 'max_attempts':
+      return '这个 issue 已经达到自动尝试次数上限。';
+    case 'excluded':
+      return '当前 issue 带有排除标签，不能进入自动处理队列。';
+    case 'scope_label':
+      return '当前 issue 缺少策略要求的范围标签，不能进入自动处理队列。';
+    case 'ticket_not_ready':
+      return '关联工单已经不在可启动状态，本轮任务已停止。';
+    case 'lease_conflict':
+      return '当前 issue 已被另一个自动处理任务占用，本轮任务已停止。';
+    default:
+      return '自动处理过程遇到错误，未能完成本轮工作。';
+  }
+}
+
+function describeRetryBlockers(blockers = []) {
+  const labels = (blockers ?? [])
+    .filter((item) => String(item).startsWith('label:'))
+    .map((item) => String(item).slice('label:'.length));
+  const assignees = (blockers ?? [])
+    .filter((item) => String(item).startsWith('assignee:'))
+    .map((item) => String(item).slice('assignee:'.length));
+  const parts = [];
+  if (labels.includes(INTERNAL_PAUSED_LABEL)) parts.push('自动处理暂停状态');
+  const excludedLabels = labels.filter((label) => label !== INTERNAL_PAUSED_LABEL);
+  if (excludedLabels.length > 0) {
+    parts.push(`排除标签 ${excludedLabels.map((label) => `\`${label}\``).join('、')}`);
+  }
+  if (assignees.length > 0) {
+    parts.push(`人工 assignee ${assignees.map((login) => `\`${login}\``).join('、')}`);
+  }
+  return parts.join('、');
 }
 
 function runFailureComment({
   run_id,
   attempt,
+  max_attempts,
   now,
   finished_at = now,
   retry_after,
   error,
-  max_attempts,
+  failure_kind = 'unknown',
+  retrying = attempt < max_attempts,
+  issue_open = true,
+  recovery_failed = false,
+  retry_blockers = [],
+  time_zone = 'Asia/Shanghai',
   pr = null,
   revision = null,
 }) {
@@ -2864,14 +3123,30 @@ function runFailureComment({
     pr,
     revision,
   };
+  const attemptLabel = `${attempt}/${max_attempts}`;
+  const blockerText = describeRetryBlockers(retry_blockers);
+  let nextStep;
+  if (retrying && blockerText) {
+    nextStep = `第 ${attemptLabel} 次尝试没有完成。系统已释放本次处理并恢复到待处理队列，但当前仍有${blockerText}；在清除前不会真正自动重试。清除后系统会在 ${formatCommentTime(retry_after, time_zone)} 的退避结束后重新尝试；需要立即重试时由维护者评论 \`/bmad retry\`。`;
+  } else if (retrying) {
+    const nextAttempt = Math.min(max_attempts, attempt + 1);
+    nextStep = `第 ${attemptLabel} 次尝试没有完成。系统已释放本次处理并恢复到待处理队列，会在 ${formatCommentTime(retry_after, time_zone)} 自动重试（下一次为第 ${nextAttempt}/${max_attempts} 次尝试）。无需手动操作。`;
+  } else if (recovery_failed) {
+    nextStep =
+      '系统尝试释放本次处理，但自动恢复没有完全成功，issue 标签或 assignee 可能仍需人工清理。系统不会再自动重试；请维护者检查并修正 issue 状态后评论 `/bmad retry` 重新排队。';
+  } else if (!issue_open) {
+    nextStep = `第 ${attemptLabel} 次尝试没有完成，但 issue 当前已关闭，系统不会自动重新排队；如果需要继续，请重新打开 issue 后评论 \`/bmad retry\`。`;
+  } else {
+    nextStep = `本次已是第 ${attemptLabel} 次尝试，系统不会继续自动重试。这个 issue 已标记为需要人工处理；请维护者根据技术摘要和工作流日志排查，修复后评论 \`/bmad retry\` 重新排队。`;
+  }
   return [
     `<!-- bmad-gh-autopilot:run ${JSON.stringify(metadata)} -->`,
-    '### BMAD Autopilot 运行失败',
+    retrying ? '### 本次自动处理未完成' : '### 自动处理失败，需要人工处理',
     '',
-    `- Run ID: \`${run_id}\``,
-    `- Attempt: ${attempt}/${max_attempts}`,
-    `- retry_after: \`${retry_after}\``,
-    `- Error: ${sanitizeCommentText(error).slice(0, 1200)}`,
+    `本次自动处理没有完成：${failureCauseText(failure_kind, pr)}`,
+    '',
+    nextStep,
+    ...technicalDetails(error),
   ].join('\n');
 }
 
@@ -2886,14 +3161,20 @@ function runSuccessComment({ run_id, attempt, pr, model_profile, now, policy_has
     model_profile,
     policy_hash,
   };
+  const prText = pr?.number
+    ? pr.url
+      ? `[PR #${pr.number}](${pr.url})`
+      : `PR #${pr.number}`
+    : 'PR';
   return [
     `<!-- bmad-gh-autopilot:run ${JSON.stringify(metadata)} -->`,
-    '### BMAD Autopilot 已创建 PR',
+    '### 自动处理完成',
     '',
-    `- Run ID: \`${run_id}\``,
-    `- Attempt: ${attempt}`,
-    `- Model profile: \`${model_profile}\``,
-    pr?.number ? `- PR #${pr.number} ${pr.url ? `(${pr.url})` : ''}` : '- PR: 未创建',
+    pr?.number
+      ? `BMAD Autopilot 已完成这个 issue 的处理，并创建了 ${prText}。`
+      : 'BMAD Autopilot 已完成这个 issue 的处理，但没有拿到可展示的 PR 链接。',
+    '',
+    '下一步请等待持续集成和代码评审；PR 合并后，这个 issue 会自动同步为完成状态，无需再手动处理。',
   ].join('\n');
 }
 
@@ -3288,7 +3569,13 @@ function executePlan(options = {}) {
           const body = markerComment(
             'ignored',
             { comment_id: commentId, command: parsed.command, actor },
-            `Autopilot 已忽略来自 \`${actor}\` 的未授权命令 \`/bmad ${parsed.command}\`（command_users = \`${policy.consume.command_users}\`）。`,
+            [
+              '### 未处理这条命令',
+              '',
+              `这条 \`/bmad ${parsed.command}\` 命令来自 \`${actor}\`，但该账号没有管理这个 issue 的权限，因此 Autopilot 没有执行。`,
+              '',
+              '如果确实需要执行，请由仓库维护者确认后重新评论。',
+            ].join('\n'),
           );
           github.comment(issue.number, body);
           appendAction(report, {
@@ -3311,6 +3598,32 @@ function executePlan(options = {}) {
           author_association: association,
           reason: 'unknown_profile',
         });
+        if (
+          canMutateGitHub &&
+          !summary.markers.ignored.some((marker) => String(marker.comment_id) === commentId)
+        ) {
+          github.comment(
+            issue.number,
+            markerComment(
+              'ignored',
+              { comment_id: commentId, command: 'model', actor },
+              [
+                '### 未切换模型',
+                '',
+                '没有找到对应的模型配置，因此没有修改后续自动处理使用的模型。',
+                '',
+                '请维护者使用 `/bmad model <可用模型>` 重新设置。',
+              ].join('\n'),
+            ),
+          );
+          appendAction(report, {
+            type: 'audit_ignored_command',
+            issue: Number(issue.number),
+            comment_id: commentId,
+            command: 'model',
+            applied: true,
+          });
+        }
         continue;
       }
       if (
@@ -3356,7 +3669,11 @@ function executePlan(options = {}) {
                 ['command', commandMarker],
                 ['approved', { version: 1, comment_id: commentId, created_at: nowIso }],
               ],
-              `已批准消费：\`/bmad run\`（来自 \`${actor}\`）。`,
+              [
+                '### 已收到自动处理授权',
+                '',
+                '已收到维护者的 `/bmad run` 授权。这个 issue 进入队列后会开始自动处理，并在开始时再通知一次。',
+              ].join('\n'),
             ),
           );
         }
@@ -3378,7 +3695,11 @@ function executePlan(options = {}) {
                   },
                 ],
               ],
-              `模型 profile 已切换为 \`${parsed.argument}\`。`,
+              [
+                '### 模型已切换',
+                '',
+                `已按维护者要求，将后续自动处理使用的模型切换为 \`${parsed.argument}\`。此设置会在下一次尝试中生效。`,
+              ].join('\n'),
             ),
           );
         }
@@ -3387,7 +3708,15 @@ function executePlan(options = {}) {
           github.editIssue(issue.number, { addLabels: [INTERNAL_PAUSED_LABEL] });
           github.comment(
             issue.number,
-            markerComment('command', commandMarker, '已暂停 Autopilot 消费。'),
+            markerComment(
+              'command',
+              commandMarker,
+              [
+                '### 已暂停自动处理',
+                '',
+                '已暂停这个 issue 的后续自动处理。当前正在运行的任务不会被强制中止；需要继续时，请维护者评论 `/bmad resume`。',
+              ].join('\n'),
+            ),
           );
         }
       } else if (parsed.command === 'resume') {
@@ -3416,7 +3745,11 @@ function executePlan(options = {}) {
                   },
                 ],
               ],
-              '已恢复 Autopilot 消费并记录当前 issue 内容快照。',
+              [
+                '### 已恢复自动处理',
+                '',
+                '已恢复这个 issue 的自动处理，并清除暂停或失败标记。当前标题和正文已作为最新基线记录；如果队列位置和时间窗允许，下一轮计划会自动继续。',
+              ].join('\n'),
             ),
           );
         }
@@ -3443,7 +3776,11 @@ function executePlan(options = {}) {
                 ['command', commandMarker],
                 ['retry', { version: 1, comment_id: commentId, created_at: nowIso }],
               ],
-              '已清除失败状态，允许立即重试。',
+              [
+                '### 已允许重新尝试',
+                '',
+                '已清除失败状态，允许立即重试。下一轮计划会自动重新排队；如果问题已经修复，通常无需再手动操作。',
+              ].join('\n'),
             ),
           );
         }
@@ -3452,7 +3789,15 @@ function executePlan(options = {}) {
           github.close(issue.number, 'not planned');
           github.comment(
             issue.number,
-            markerComment('command', commandMarker, '已按 `/bmad drop` 以 not planned 关闭。'),
+            markerComment(
+              'command',
+              commandMarker,
+              [
+                '### 已按请求关闭',
+                '',
+                '已按维护者的 `/bmad drop` 请求，以“不计划处理”关闭这个 issue，并停止后续自动处理。',
+              ].join('\n'),
+            ),
           );
         }
       } else if (parsed.command === 'accept') {
@@ -3465,7 +3810,11 @@ function executePlan(options = {}) {
                 ['command', commandMarker],
                 ['accepted', { version: 1, comment_id: commentId, created_at: nowIso }],
               ],
-              '已接受 completed 关闭，无需 merged PR。',
+              [
+                '### 已接受关闭结果',
+                '',
+                '已接受这次“已完成”关闭，即使没有已合并的 PR，也不会阻止同步为完成状态。',
+              ].join('\n'),
             ),
           );
         }
@@ -3761,8 +4110,20 @@ function executePlan(options = {}) {
         ) {
           const text =
             policy.intake.issue_edit === 'pause'
-              ? '检测到 issue 标题/正文被编辑；按 `issue_edit = "pause"` 暂停消费，未覆盖工单。'
-              : '检测到 issue 标题/正文被编辑；按 `issue_edit = "warn"` 发出警告，未覆盖工单。';
+              ? [
+                  '### 已暂停自动处理',
+                  '',
+                  '检测到 issue 的标题或正文发生了变化。为避免自动处理基于不一致的内容继续，Autopilot 已暂停这个 issue，并且没有覆盖 BMAD 工单内容。',
+                  '',
+                  '请维护者确认是否需要把更新同步到工单；确认后评论 `/bmad resume` 继续。',
+                ].join('\n')
+              : [
+                  '### Issue 内容已发生变化',
+                  '',
+                  '检测到 issue 的标题或正文发生了变化。当前策略只提醒、不覆盖 BMAD 工单内容。',
+                  '',
+                  '请维护者确认是否需要把更新同步到工单；确认无误后可继续自动处理。',
+                ].join('\n');
           github.comment(
             number,
             markerComment(
@@ -3779,20 +4140,21 @@ function executePlan(options = {}) {
         }
       } else if ((policy.intake.issue_edit === 'sync' || !meta) && canMutateGitHub) {
         if (!meta || meta.source_hash !== sourceHash) {
-          github.comment(
-            number,
-            markerComment(
-              'meta',
-              {
-                version: 1,
-                issue: number,
-                ticket_ref: ticket.ref,
-                source_hash: sourceHash,
-                synced_at: nowIso,
-              },
-              `Autopilot 已记录 issue #${number} 的内容快照；工单内容未被覆盖。`,
-            ),
-          );
+          const metaData = {
+            version: 1,
+            issue: number,
+            ticket_ref: ticket.ref,
+            source_hash: sourceHash,
+            synced_at: nowIso,
+          };
+          const changeText = meta
+            ? [
+                '### Issue 内容已更新',
+                '',
+                '检测到 issue 的标题或正文已更新；Autopilot 已记录新的内容快照，未覆盖 BMAD 工单内容。后续自动处理仍以工单树为准。',
+              ].join('\n')
+            : '';
+          github.comment(number, markerComment('meta', metaData, changeText));
           if (meta?.source_hash && meta.source_hash !== sourceHash) {
             report.lifecycle.push({
               type: 'issue_edit',
@@ -3823,7 +4185,11 @@ function executePlan(options = {}) {
             markerComment(
               'audit',
               { kind: 'reopened', issue: number, at: nowIso },
-              `Issue #${number} 已重新打开；此前的 completed 关闭授权不再复用。`,
+              [
+                '### Issue 已重新打开',
+                '',
+                '这个 issue 已重新打开，之前的关闭接受记录不再生效；Autopilot 会按当前状态重新评估后续自动处理。',
+              ].join('\n'),
             ),
           );
         }
@@ -3908,7 +4274,13 @@ function executePlan(options = {}) {
                 markerComment(
                   'audit',
                   { kind: 'unmerged-close', issue: number },
-                  `Issue #${number} 以 completed 关闭但未找到 merged PR；已暂停并等待 Story Sync 或授权 \`/bmad accept\`。`,
+                  [
+                    '### 需要确认关闭结果',
+                    '',
+                    '这个 issue 以“已完成”关闭，但没有找到已合并的 PR，因此 Autopilot 已暂停后续处理。',
+                    '',
+                    '如果这是预期结果，请维护者评论 `/bmad accept` 接受这次关闭；否则请重新打开 issue，或先合并对应 PR。',
+                  ].join('\n'),
                 ),
               );
             }
@@ -3934,19 +4306,19 @@ function executePlan(options = {}) {
         const retryAfter = new Date(
           nowMs + policy.consume.retry_backoff_minutes * 60_000,
         ).toISOString();
-        if (attempt >= policy.consume.max_attempts) {
-          github.editIssue(number, {
-            addLabels: [INTERNAL_FAILED_LABEL],
-            removeLabels: [statusLabels['in-progress'], statusLabels.review],
-            removeAssignees: botAssigneesToRemove(issue, [latestLease.assignee]),
-          });
-        } else {
-          github.editIssue(number, {
-            addLabels: [statusLabels.backlog],
-            removeLabels: [statusLabels['in-progress'], statusLabels.review],
-            removeAssignees: botAssigneesToRemove(issue, [latestLease.assignee]),
-          });
-        }
+        const eligibility = recoveryRetryEligibility(issue, policy, attempt, [
+          latestLease.assignee,
+        ]);
+        const willRetry = eligibility.canRetry;
+        github.editIssue(number, {
+          addLabels: willRetry ? [statusLabels.backlog] : [INTERNAL_FAILED_LABEL],
+          removeLabels: [
+            statusLabels['in-progress'],
+            statusLabels.review,
+            ...(willRetry ? [INTERNAL_FAILED_LABEL] : [statusLabels.backlog]),
+          ],
+          removeAssignees: botAssigneesToRemove(issue, [latestLease.assignee]),
+        });
         github.comment(
           number,
           runFailureComment({
@@ -3956,6 +4328,11 @@ function executePlan(options = {}) {
             retry_after: retryAfter,
             error: 'lease expired (TTL exceeded)',
             max_attempts: policy.consume.max_attempts,
+            failure_kind: 'lease_expired',
+            retrying: willRetry,
+            issue_open: eligibility.issue_open,
+            retry_blockers: eligibility.retry_blockers,
+            time_zone: policy.timezone,
           }),
         );
         report.lifecycle.push({
@@ -4049,10 +4426,17 @@ function executePlan(options = {}) {
         const summary = summaryFor(issue);
         const failureRunId = summary.latestOpenLease?.run_id ?? `pr-${eventPr.number}`;
         const attempt = summary.maxAttempt || 1;
-        const willRetry = attempt < policy.consume.max_attempts;
+        const eligibility = recoveryRetryEligibility(issue, policy, attempt, [
+          summary.lastLeaseAssignee,
+        ]);
+        const willRetry = eligibility.canRetry;
         github.editIssue(number, {
           addLabels: willRetry ? [statusLabels.backlog] : [INTERNAL_FAILED_LABEL],
-          removeLabels: [statusLabels.review, statusLabels['in-progress']],
+          removeLabels: [
+            statusLabels.review,
+            statusLabels['in-progress'],
+            ...(willRetry ? [] : [statusLabels.backlog]),
+          ],
           removeAssignees: botAssigneesToRemove(issue, [summary.lastLeaseAssignee]),
         });
         github.comment(
@@ -4064,6 +4448,11 @@ function executePlan(options = {}) {
             retry_after: retryAfter,
             error: `PR #${eventPr.number} closed without merge`,
             max_attempts: policy.consume.max_attempts,
+            failure_kind: 'pr_closed_unmerged',
+            retrying: willRetry,
+            issue_open: eligibility.issue_open,
+            retry_blockers: eligibility.retry_blockers,
+            time_zone: policy.timezone,
             pr: Number(eventPr.number),
             revision: eventPr.headRefOid ?? null,
           }),
@@ -4133,19 +4522,15 @@ function executePlan(options = {}) {
     const number = Number(pending.issue.number);
     const ticket = ticketsByTracker.get(number);
     const summary = summaryFor(pending.issue);
-    const text = [
-      `Issue #${number}: state=\`${pending.issue.state}\`${pending.issue.stateReason ? ` (${pending.issue.stateReason})` : ''}`,
-      ticket
-        ? `Ticket \`${ticket.ref}\`: tracker_status=\`${ticket.tracker_status ?? ''}\`, assignee=\`${ticket.assignee ?? ''}\``
-        : 'Ticket: 未关联',
-      `Mode: \`${policy.mode}\`; schedule: \`${schedule.action}\`${schedule.window ? ` (${schedule.window.name})` : ''}`,
-      `Lease: ${summary.activeLease ? `\`${summary.activeLease.run_id}\`` : '无'}`,
-    ].join('\n');
+    const text = buildStatusComment({
+      issue: pending.issue,
+      ticket,
+      summary,
+      policy,
+      schedule,
+    });
     if (canMutateGitHub) {
-      github.comment(
-        number,
-        markerComment('command', pending.commandMarker, `### Autopilot 状态\n\n${text}`),
-      );
+      github.comment(number, markerComment('command', pending.commandMarker, text));
     }
     appendAction(report, {
       type: 'status_report',
@@ -4223,10 +4608,12 @@ function executePlan(options = {}) {
           lease: {
             run_id: runId,
             attempt: selected.attempt,
+            max_attempts: policy.consume.max_attempts,
             now: nowIso,
             expires_at: selected.lease_expires_at,
             ttl_minutes: policy.consume.lease_ttl_minutes,
             model_profile: selected.model_profile,
+            time_zone: policy.timezone,
             window: selected.window,
             approved:
               approvedIssues.has(selected.issue) || summaryFor(selected.issue_data).approved,
@@ -4316,11 +4703,18 @@ function executePlan(options = {}) {
         }
         const attempt = summary ? Math.max(1, summary.maxAttempt) : 1;
         const failureRunId = summary?.latestOpenLease?.run_id ?? `pr-${pr.number}-${attempt}`;
-        const retry = attempt < policy.consume.max_attempts;
+        const eligibility = issue
+          ? recoveryRetryEligibility(issue, policy, attempt, [summary?.lastLeaseAssignee])
+          : { canRetry: false, issue_open: false };
+        const retry = eligibility.canRetry;
         if (canMutateGitHub) {
           github.editIssue(linkedIssue, {
             addLabels: retry ? [statusLabels.backlog] : [INTERNAL_FAILED_LABEL],
-            removeLabels: [statusLabels.review, statusLabels['in-progress']],
+            removeLabels: [
+              statusLabels.review,
+              statusLabels['in-progress'],
+              ...(retry ? [] : [statusLabels.backlog]),
+            ],
             removeAssignees: botAssigneesToRemove(issue, [summary?.lastLeaseAssignee]),
           });
           github.comment(
@@ -4334,6 +4728,11 @@ function executePlan(options = {}) {
               ).toISOString(),
               error: `CI ${ci} on PR #${pr.number}`,
               max_attempts: policy.consume.max_attempts,
+              failure_kind: ci === 'timeout' ? 'ci_timeout' : 'ci_failed',
+              retrying: retry,
+              issue_open: eligibility.issue_open,
+              retry_blockers: eligibility.retry_blockers ?? [],
+              time_zone: policy.timezone,
               pr: Number(pr.number),
               revision,
             }),
@@ -4603,20 +5002,107 @@ function ensureWorktree({ root, worktreeRoot, branch, baseBranch }) {
   return { path, branch, reused: false, createdWorktree: true, branchCreated };
 }
 
-function sanitizedChildError(stderr, stdout, secrets = []) {
-  let text = [stderr, stdout]
-    .filter(Boolean)
-    .join('\n')
+function redactChildText(value, secrets = []) {
+  let text = String(value ?? '')
     .replace(/sk-[A-Za-z0-9_-]+/g, '[REDACTED]')
     .replace(/gh[pousr]_[A-Za-z0-9_]+/g, '[REDACTED]')
-    .replace(/github_pat_[A-Za-z0-9_]+/g, '[REDACTED]')
-    .trim();
+    .replace(/github_pat_[A-Za-z0-9_]+/g, '[REDACTED]');
   for (const secret of secrets) {
     if (typeof secret === 'string' && secret.length >= 6) {
       text = text.replaceAll(secret, '[REDACTED]');
     }
   }
-  return text.slice(0, 1600) || 'unknown failure';
+  return text;
+}
+
+function compactChildOutput(text, limit) {
+  const trimmed = String(text ?? '').trim();
+  if (!trimmed) return 'unknown failure';
+  if (trimmed.length <= limit) return trimmed;
+  const marker = '\n…（中间输出已省略）…\n';
+  const available = Math.max(0, limit - marker.length);
+  const head = Math.floor(available / 3);
+  const tail = available - head;
+  return `${trimmed.slice(0, head)}${marker}${trimmed.slice(-tail)}`;
+}
+
+function sanitizedChildError(stderr, stdout, secrets = [], limit = 1600) {
+  const combined = [stderr, stdout].filter(Boolean).join('\n');
+  return compactChildOutput(redactChildText(combined, secrets), limit);
+}
+
+function autopilotSecretValues(policy, extra = []) {
+  return [
+    process.env.GH_TOKEN,
+    process.env.GITHUB_TOKEN,
+    process.env.AUTOPILOT_GITHUB_TOKEN,
+    ...Object.values(policy?.models?.profiles ?? {})
+      .map((profile) => profile?.api_key_env)
+      .filter(Boolean)
+      .map((name) => process.env[name]),
+    ...extra,
+  ].filter((value) => typeof value === 'string' && value.length > 0);
+}
+
+function appendOutputTail(current, chunk, secrets = [], limit = 64 * 1024) {
+  const next = `${current}${Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)}`;
+  const redacted = redactChildText(next, secrets);
+  return redacted.length > limit ? redacted.slice(-limit) : redacted;
+}
+
+function terminateProcessGroup(pid, signal = 'SIGKILL') {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (process.platform === 'win32') {
+    try {
+      spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+    } catch {
+      // Best-effort cleanup on Windows.
+    }
+    return;
+  }
+  try {
+    process.kill(-pid, signal);
+  } catch (error) {
+    if (error?.code === 'ESRCH') return;
+    try {
+      process.kill(pid, signal);
+    } catch {
+      // The process already exited or belongs to another owner.
+    }
+  }
+}
+
+function formatExecutionDuration(timeoutMs) {
+  if (timeoutMs >= 60_000) return `${Math.max(1, Math.round(timeoutMs / 60_000))} 分钟`;
+  if (timeoutMs >= 1_000) return `${Math.max(1, Math.round(timeoutMs / 1_000))} 秒`;
+  return `${Math.max(1, Math.round(timeoutMs))} 毫秒`;
+}
+
+function codexTimeoutError(phase, timeoutMs, summary = '') {
+  const detail = summary && summary !== 'unknown failure' ? `技术摘要：${summary}` : '';
+  const error = new Error(
+    `自动处理超时：Codex ${phase} 阶段运行超过 ${formatExecutionDuration(timeoutMs)}${detail ? `，${detail}` : ''}。进程组已被终止。`,
+  );
+  error.code = 'CODEX_TIMEOUT';
+  error.timed_out = true;
+  error.outputSummary = summary;
+  error.phase = phase;
+  return error;
+}
+
+function executionBudgetExhaustedError(phase, budgetMs, summary = '') {
+  const detail = summary && summary !== 'unknown failure' ? `技术摘要：${summary}` : '';
+  const error = new Error(
+    `自动处理超时：在启动 Codex ${phase} 阶段前，共享执行预算 ${formatExecutionDuration(budgetMs)} 已经用完${detail ? `，${detail}` : ''}。`,
+  );
+  error.code = 'CODEX_BUDGET_EXHAUSTED';
+  error.timed_out = true;
+  error.outputSummary = summary;
+  error.phase = phase;
+  return error;
 }
 
 function freshAuthorizedRunCommand(issue, policy, latestActivityMs = 0) {
@@ -4752,32 +5238,161 @@ function buildCodexEnvironment(invocation, tempHome) {
   return env;
 }
 
-function runCodexPhase(invocation, cwd) {
+function runCodexPhase(invocation, cwd, options = {}) {
+  const timeoutMs = Number(options.timeoutMs);
+  const phase = options.phase ?? 'implement';
+  const secretValues = options.secretValues ?? [];
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return Promise.reject(new Error('Codex execution timeout must be a positive duration.'));
+  }
+  const deadlineMs = Number.isFinite(Number(options.deadlineMs))
+    ? Number(options.deadlineMs)
+    : Date.now() + timeoutMs;
+  if (deadlineMs - Date.now() <= 0) {
+    return Promise.reject(executionBudgetExhaustedError(phase, timeoutMs));
+  }
   const tempHome = createTempCodexHome(invocation);
+  const cleanupTempHome = () => {
+    try {
+      tempHome.cleanup();
+    } catch {
+      // Temporary Codex home cleanup is best-effort and must not skip recovery.
+    }
+  };
+  let env;
   try {
-    const env = buildCodexEnvironment(invocation, tempHome);
-    const spawn = spawnSync(invocation.command, invocation.args, {
+    env = buildCodexEnvironment(invocation, tempHome);
+  } catch (error) {
+    cleanupTempHome();
+    return Promise.reject(error);
+  }
+  if (deadlineMs - Date.now() <= 0) {
+    cleanupTempHome();
+    return Promise.reject(executionBudgetExhaustedError(phase, timeoutMs));
+  }
+  return new Promise((resolve, reject) => {
+    const startedAtMs = Date.now();
+    let stdoutTail = '';
+    let stderrTail = '';
+    let timeoutTimer = null;
+    let hardKillTimer = null;
+    let timedOut = false;
+    let settled = false;
+    let exitCode = null;
+    let exitSignal = null;
+    let interruptedSignal = null;
+
+    const child = spawn(invocation.command, invocation.args, {
       cwd,
       env,
-      encoding: 'utf-8',
       stdio: ['ignore', 'pipe', 'pipe'],
-      maxBuffer: 64 * 1024 * 1024,
+      detached: process.platform !== 'win32',
+      windowsHide: true,
     });
-    if (spawn.error) throw spawn.error;
-    if (spawn.status !== 0) {
-      const secrets = [
-        process.env.GH_TOKEN,
-        process.env.GITHUB_TOKEN,
-        invocation.apiKeyEnv ? process.env[invocation.apiKeyEnv] : null,
-      ];
-      throw new Error(
-        `Codex exited with status ${spawn.status}: ${sanitizedChildError(spawn.stderr, spawn.stdout, secrets)}`,
-      );
+    const signalHandlers = [];
+
+    const cleanup = () => {
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (hardKillTimer) clearTimeout(hardKillTimer);
+      for (const [signal, handler] of signalHandlers) process.off(signal, handler);
+      cleanupTempHome();
+    };
+    const settle = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      callback(value);
+    };
+    const handleSignal = (signal) => {
+      if (settled || child.exitCode !== null || child.signalCode !== null) return;
+      interruptedSignal ??= signal;
+      terminateProcessGroup(child.pid, 'SIGKILL');
+    };
+    const handledSignals =
+      process.platform === 'win32' ? ['SIGINT', 'SIGTERM'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
+    for (const signal of handledSignals) {
+      const handler = () => handleSignal(signal);
+      process.on(signal, handler);
+      signalHandlers.push([signal, handler]);
     }
-    return { stdout: spawn.stdout, stderr: spawn.stderr };
-  } finally {
-    tempHome.cleanup();
-  }
+
+    child.stdout?.on('data', (chunk) => {
+      stdoutTail = appendOutputTail(stdoutTail, chunk, secretValues);
+    });
+    child.stderr?.on('data', (chunk) => {
+      stderrTail = appendOutputTail(stderrTail, chunk, secretValues);
+    });
+    child.on('error', (error) => {
+      const summary = sanitizedChildError(error.message, '', secretValues, 800);
+      const wrapped = new Error(`无法启动 Codex 子进程：${summary}`);
+      wrapped.code = 'CODEX_SPAWN_ERROR';
+      wrapped.outputSummary = summary;
+      wrapped.elapsedMs = Math.max(0, Date.now() - startedAtMs);
+      settle(reject, wrapped);
+    });
+    child.on('exit', (code, signal) => {
+      exitCode = code;
+      exitSignal = signal;
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (timedOut && hardKillTimer) clearTimeout(hardKillTimer);
+      terminateProcessGroup(child.pid, 'SIGKILL');
+    });
+    child.on('close', (code, signal) => {
+      const elapsedMs = Math.max(0, Date.now() - startedAtMs);
+      const summary = sanitizedChildError(stderrTail, stdoutTail, secretValues, 800);
+      if (interruptedSignal) {
+        const error = new Error(`自动处理收到 ${interruptedSignal} 信号，Codex 进程组已被终止。`);
+        error.code = 'CODEX_INTERRUPTED';
+        error.signal = interruptedSignal;
+        error.outputSummary = summary;
+        error.elapsedMs = elapsedMs;
+        settle(reject, error);
+        return;
+      }
+      if (timedOut) {
+        const error = codexTimeoutError(phase, timeoutMs, summary);
+        error.elapsedMs = elapsedMs;
+        settle(reject, error);
+        return;
+      }
+      const finalCode = code ?? exitCode;
+      const finalSignal = signal ?? exitSignal;
+      if (finalCode !== 0) {
+        const status = finalSignal ? `signal ${finalSignal}` : `status ${finalCode ?? 'unknown'}`;
+        const error = new Error(`Codex 子进程异常退出（${status}）：${summary}`);
+        error.code = 'CODEX_EXIT_FAILURE';
+        error.exitCode = finalCode;
+        error.signal = finalSignal;
+        error.outputSummary = summary;
+        error.elapsedMs = elapsedMs;
+        settle(reject, error);
+        return;
+      }
+      settle(resolve, {
+        stdout: stdoutTail,
+        stderr: stderrTail,
+        elapsedMs,
+        outputSummary: summary === 'unknown failure' ? '无输出' : summary,
+      });
+    });
+
+    if (deadlineMs - Date.now() <= 0) {
+      terminateProcessGroup(child.pid, 'SIGKILL');
+      settle(reject, executionBudgetExhaustedError(phase, timeoutMs));
+      return;
+    }
+    timeoutTimer = setTimeout(
+      () => {
+        timedOut = true;
+        terminateProcessGroup(child.pid, 'SIGTERM');
+        hardKillTimer = setTimeout(() => {
+          terminateProcessGroup(child.pid, 'SIGKILL');
+        }, 1500);
+        hardKillTimer.unref?.();
+      },
+      Math.max(1, deadlineMs - Date.now()),
+    );
+  });
 }
 
 function recoverConsumeFailure({
@@ -4792,20 +5407,22 @@ function recoverConsumeFailure({
   failedAt,
   failedAtMs,
   error,
+  failure_kind = 'unknown',
   leaseAssignees,
 }) {
   const retryAfter = new Date(
     failedAtMs + policy.consume.retry_backoff_minutes * Math.max(1, attempt) * 60_000,
   ).toISOString();
-  const willRetry = attempt < policy.consume.max_attempts;
-  const issueOpen = String(issue.state).toUpperCase() === 'OPEN';
-  const addLabels = willRetry ? (issueOpen ? [statusLabels.backlog] : []) : [INTERNAL_FAILED_LABEL];
+  const eligibility = recoveryRetryEligibility(issue, policy, attempt, leaseAssignees);
+  const willRetry = eligibility.canRetry;
+  const addLabels = willRetry ? [statusLabels.backlog] : [INTERNAL_FAILED_LABEL];
   const removeLabels = [
     statusLabels['in-progress'],
     statusLabels.review,
     ...(willRetry ? [] : [statusLabels.backlog]),
   ];
   const errors = [];
+  let stateRestored = true;
   try {
     github.editIssue(issueNumber, {
       addLabels,
@@ -4813,6 +5430,7 @@ function recoverConsumeFailure({
       removeAssignees: botAssigneesToRemove(issue, leaseAssignees),
     });
   } catch (recoveryError) {
+    stateRestored = false;
     errors.push(recoveryError.message);
   }
   try {
@@ -4826,6 +5444,12 @@ function recoverConsumeFailure({
         retry_after: retryAfter,
         error,
         max_attempts: policy.consume.max_attempts,
+        failure_kind,
+        retrying: stateRestored && willRetry,
+        issue_open: eligibility.issue_open,
+        recovery_failed: !stateRestored,
+        retry_blockers: eligibility.retry_blockers,
+        time_zone: policy.timezone,
       }),
     );
   } catch (recoveryError) {
@@ -4835,11 +5459,12 @@ function recoverConsumeFailure({
   return {
     retry_after: retryAfter,
     will_retry: recoveryComplete ? willRetry : false,
+    ...(eligibility.retry_blockers?.length ? { retry_blocked_by: eligibility.retry_blockers } : {}),
     ...(recoveryComplete ? {} : { recovery_error: errors.join('; ') }),
   };
 }
 
-function consumeIssue(options = {}) {
+async function consumeIssue(options = {}) {
   const projectRoot = resolve(options.projectRoot ?? process.cwd());
   const policyPath = options.policyPath ?? DEFAULT_POLICY_PATH;
   const loaded = loadPolicy(policyPath, { projectRoot, absoluteBase: options.absoluteBase });
@@ -4855,6 +5480,11 @@ function consumeIssue(options = {}) {
   const clockStartedAt = clock();
   const schedule = evaluateSchedule(policy, nowDate);
   const dryRun = Boolean(options.dryRun);
+  const configuredTimeoutMs =
+    options.executionTimeoutMs ?? policy.consume.execution_timeout_minutes * 60_000;
+  if (!Number.isFinite(configuredTimeoutMs) || configuredTimeoutMs <= 0) {
+    throw new Error('Codex execution timeout must be a positive duration.');
+  }
   const report = {
     schema_version: 1,
     command: 'consume',
@@ -4870,6 +5500,13 @@ function consumeIssue(options = {}) {
     codex: null,
     pr: null,
     changed_files: [],
+    execution: {
+      timeout_minutes: policy.consume.execution_timeout_minutes,
+      configured_timeout_ms: configuredTimeoutMs,
+      budget_ms: null,
+      timed_out: false,
+      stages: [],
+    },
     applied: !dryRun,
   };
   if (!policy.enabled) throw new Error('Autopilot is disabled in policy.');
@@ -4898,6 +5535,14 @@ function consumeIssue(options = {}) {
   });
   const activeLease = summary.activeLease;
   const latestLease = summary.latestOpenLease;
+  const leaseExpiresMs = activeLease?.expires_at ? new Date(activeLease.expires_at).getTime() : NaN;
+  const leaseBudgetMs = Number.isFinite(leaseExpiresMs)
+    ? Math.max(1, leaseExpiresMs - nowMs)
+    : configuredTimeoutMs;
+  const executionBudgetMs = Math.min(configuredTimeoutMs, leaseBudgetMs);
+  report.execution.budget_ms = executionBudgetMs;
+  const executionDeadlineMs = clockStartedAt + executionBudgetMs;
+  const secretValues = autopilotSecretValues(policy);
   const runId =
     options.runId ||
     activeLease?.run_id ||
@@ -4921,8 +5566,33 @@ function consumeIssue(options = {}) {
   let worktree = null;
   let pushed = false;
   let claimedAssignee = activeLease?.assignee ?? summary.lastLeaseAssignee ?? null;
+  let activeStage = null;
+  let activeStageStartedMs = 0;
+  const startStage = (phase) => {
+    activeStage = {
+      phase,
+      status: 'running',
+      started_at: new Date().toISOString(),
+    };
+    activeStageStartedMs = Date.now();
+    report.execution.stages.push(activeStage);
+  };
+  const finishActiveStage = (status, outputSummary = '') => {
+    if (activeStage?.status !== 'running') return;
+    activeStage.status = status;
+    activeStage.finished_at = new Date().toISOString();
+    activeStage.duration_ms = Math.max(0, Date.now() - activeStageStartedMs);
+    activeStage.output_summary = sanitizedChildError(
+      '',
+      outputSummary || (status === 'succeeded' ? '完成' : '失败'),
+      secretValues,
+      800,
+    );
+    activeStage = null;
+  };
 
   try {
+    startStage('validation');
     if (terminalRun) {
       report.recovery_skipped = 'terminal_run_id';
       throw new Error(`Run ${runId} is already terminal; run plan to start a new attempt.`);
@@ -5121,10 +5791,12 @@ function consumeIssue(options = {}) {
         lease: {
           run_id: runId,
           attempt,
+          max_attempts: policy.consume.max_attempts,
           now: nowIso,
           expires_at: new Date(nowMs + policy.consume.lease_ttl_minutes * 60_000).toISOString(),
           ttl_minutes: policy.consume.lease_ttl_minutes,
           model_profile: modelProfile,
+          time_zone: policy.timezone,
           window: schedule.window?.name ?? null,
           approved: hasApproval,
         },
@@ -5133,13 +5805,37 @@ function consumeIssue(options = {}) {
     }
 
     if (dryRun) {
+      finishActiveStage('succeeded', '预演完成');
       report.status = 'planned';
       return report;
     }
 
-    runCodexPhase(implementInvocation, worktree.path);
-    runCodexPhase(reviewInvocation, worktree.path);
+    finishActiveStage('succeeded', '校验与准备完成');
+    startStage('implement');
+    if (executionDeadlineMs - Date.now() <= 0) {
+      throw executionBudgetExhaustedError('implement', executionBudgetMs);
+    }
+    const implementRun = await runCodexPhase(implementInvocation, worktree.path, {
+      timeoutMs: executionBudgetMs,
+      deadlineMs: executionDeadlineMs,
+      phase: 'implement',
+      secretValues,
+    });
+    finishActiveStage('succeeded', implementRun.outputSummary);
 
+    startStage('review');
+    if (executionDeadlineMs - Date.now() <= 0) {
+      throw executionBudgetExhaustedError('review', executionBudgetMs);
+    }
+    const reviewRun = await runCodexPhase(reviewInvocation, worktree.path, {
+      timeoutMs: executionBudgetMs,
+      deadlineMs: executionDeadlineMs,
+      phase: 'review',
+      secretValues,
+    });
+    finishActiveStage('succeeded', reviewRun.outputSummary);
+
+    startStage('guardrails');
     const dirtyBeforeCommit = gitRun(['status', '--porcelain'], worktree.path).trim();
     const changedSet = collectWorktreeChanges(
       worktree.path,
@@ -5153,9 +5849,12 @@ function consumeIssue(options = {}) {
     if (!guard.ok) {
       throw new Error(`Path guardrails rejected the change: ${guard.reasons.join('; ')}`);
     }
+    finishActiveStage('succeeded', `发现 ${changedSet.length} 个改动文件，路径检查通过。`);
     if (dirtyBeforeCommit) {
+      startStage('commit');
       gitRun(['add', '-A'], worktree.path);
       gitRun(['commit', '-m', `chore(autopilot): apply ticket ${ticket.ref}`], worktree.path);
+      finishActiveStage('succeeded', '已提交 Codex 留下的工作树改动。');
     }
     const finalChangedFiles = collectWorktreeChanges(worktree.path, baseBranch, false);
     if (finalChangedFiles.length === 0) {
@@ -5163,9 +5862,12 @@ function consumeIssue(options = {}) {
     }
     report.changed_files = finalChangedFiles;
 
+    startStage('push');
     gitPushWithToken(projectRoot, branch, automationGitHubToken());
     pushed = true;
+    finishActiveStage('succeeded', `已推送分支 ${branch}。`);
 
+    startStage('pr');
     let pr = null;
     try {
       pr = github.prForBranch(branch);
@@ -5240,20 +5942,21 @@ function consumeIssue(options = {}) {
         policy_hash: loaded.hash,
       }),
     );
+    finishActiveStage('succeeded', pr?.number ? `已创建或确认 PR #${pr.number}。` : '已完成发布。');
     report.status = 'succeeded';
     report.pr = pr;
     report.succeeded_at = nowIso;
     return report;
   } catch (error) {
-    const secretValues = [
-      process.env.GH_TOKEN,
-      process.env.GITHUB_TOKEN,
-      ...Object.values(policy.models.profiles)
-        .map((profile) => profile.api_key_env)
-        .filter(Boolean)
-        .map((name) => process.env[name]),
-    ];
     const message = sanitizedChildError(error.stderr, error.message, secretValues);
+    const timedOut = error.timed_out === true || error.code === 'CODEX_TIMEOUT';
+    const failureKind = classifyConsumeFailure(error);
+    finishActiveStage(
+      timedOut ? 'timed_out' : 'failed',
+      error.outputSummary || error.message || 'unknown failure',
+    );
+    report.execution.timed_out = timedOut;
+    report.failure_kind = failureKind;
     report.status = 'failed';
     report.error = message;
     const elapsedMs = Math.max(0, clock() - clockStartedAt);
@@ -5296,6 +5999,7 @@ function consumeIssue(options = {}) {
             failedAt,
             failedAtMs,
             error: message,
+            failure_kind: failureKind,
             leaseAssignees: [summary.lastLeaseAssignee, claimedAssignee],
           }),
         );
@@ -5513,11 +6217,18 @@ function usage() {
 
 function writeReportIfRequested(report, options) {
   if (options.reportPath) {
-    writeFileSync(options.reportPath, `${JSON.stringify(report, null, 2)}\n`);
+    const tempPath = `${options.reportPath}.tmp-${process.pid}-${Date.now()}`;
+    writeFileSync(tempPath, `${JSON.stringify(report, null, 2)}\n`);
+    try {
+      renameSync(tempPath, options.reportPath);
+    } catch (error) {
+      rmSync(tempPath, { force: true });
+      throw error;
+    }
   }
 }
 
-function main(argv = process.argv.slice(2)) {
+async function main(argv = process.argv.slice(2)) {
   const options = parseCliArgs(argv);
   if (options.help) {
     process.stdout.write(usage());
@@ -5593,7 +6304,7 @@ function main(argv = process.argv.slice(2)) {
     return 0;
   }
   if (options.command === 'consume') {
-    const report = consumeIssue({
+    const report = await consumeIssue({
       projectRoot,
       policyPath,
       now: options.now,
@@ -5613,12 +6324,14 @@ function main(argv = process.argv.slice(2)) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try {
-    process.exitCode = main();
-  } catch (error) {
-    process.stderr.write(`Error: ${error.message}\n`);
-    process.exitCode = 1;
-  }
+  main()
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch((error) => {
+      process.stderr.write(`Error: ${error.message}\n`);
+      process.exitCode = 1;
+    });
 }
 
 export {

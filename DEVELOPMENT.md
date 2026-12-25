@@ -31,8 +31,8 @@ tests/
   bmad-gh/
     skills.test.mjs             # skill 布局、自包含、bmod.toml、路由、版本、workflow pin 与安装副本
     sync-github-status.test.mjs # Story Sync 计划、旧 v2 接管与 fake uv/gh CLI 边界
-    autopilot-policy.test.mjs   # 策略解析/校验、全天/日期窗口、时区、跨年、跨午夜、DST、窗口外动作与 Codex profile 构造
-    autopilot-engine.test.mjs   # 选择、租约、命令授权、生命周期、guardrails 与 fake gh/uv/codex 端到端
+    autopilot-policy.test.mjs   # 策略解析/校验、story 标签与执行超时、全天/日期窗口、时区、跨年、跨午夜、DST、窗口外动作与 Codex profile 构造
+    autopilot-engine.test.mjs   # 选择、租约、自然中文评论、meta 去重、命令授权、生命周期、超时进程组、guardrails 与 fake gh/uv/codex 端到端
   packaging.test.mjs            # Codex/OpenCode v2/npm 打包、YAML 解析、宿主边界、文档与上游隔离
 ```
 
@@ -46,7 +46,7 @@ npx vitest run tests/bmad-gh/skills.test.mjs
 npx vitest run tests/packaging.test.mjs
 ```
 
-CLI 测试把临时 fake `uv`、`gh`、`codex` 可执行文件放到 `PATH` 前面，驱动真实脚本入口而不访问网络。覆盖 Story Sync 的 dry-run、单 issue 同步、事件仓库匹配、人工接受关闭、旧 issue map 接管和非 GitHub store；也覆盖 Autopilot 的 `--check`、固定 `--now` 的峰谷/周末/节假日 `plan --dry-run`、`handle`、`consume`、租约恢复、命令权限、PR 生命周期、模型密钥隔离与失败退避。
+CLI 测试把临时 fake `uv`、`gh`、`codex` 可执行文件放到 `PATH` 前面，驱动真实脚本入口而不访问网络。覆盖 Story Sync 的 dry-run、单 issue 同步、事件仓库匹配、人工接受关闭、旧 issue map 接管和非 GitHub store；也覆盖 Autopilot 的 `--check`、固定 `--now` 的峰谷/周末/节假日 `plan --dry-run`、`handle`、`consume`、可读中文评论与静默 meta 去重、无 `bmad` 标签的 `story` intake/已映射消费、Codex 超时/崩溃/父进程取消时的进程组清理、租约恢复、命令权限、PR 生命周期、模型密钥与输出脱敏、损坏报告 fallback 去重与失败退避。
 
 ### BMAD v7 validators
 
@@ -187,7 +187,7 @@ opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"
 
 ## Autopilot 本地验证
 
-Autopilot 的一仓一策固定为 `_bmad/custom/gh-autopilot.toml`；本仓库当前策略为 `mode = "auto"`，安装模板 `skills/bmad-gh-autopilot/assets/gh-autopilot.toml` 仍默认 `mode = "observe"`。本仓真实 consume 需要配置 `DEEPSEEK_API_KEY`。在提交或发 PR 前从仓库根目录执行：
+Autopilot 的一仓一策固定为 `_bmad/custom/gh-autopilot.toml`；本仓库当前策略为 `mode = "auto"`，安装模板 `skills/bmad-gh-autopilot/assets/gh-autopilot.toml` 仍默认 `mode = "observe"`。两者均以标准 `story` 标签接纳新 issue、`scope_labels = []` 消费已映射工单，并设置 `execution_timeout_minutes = 45`（必须小于 `lease_ttl_minutes`）。本仓真实 consume 需要配置 `DEEPSEEK_API_KEY`。在提交或发 PR 前从仓库根目录执行：
 
 ```bash
 node .github/scripts/bmad-gh-autopilot.mjs --check
