@@ -37,6 +37,7 @@ npm test
 3. **领取与构建**：`bmad-gh-story-build` 先同步再选择指定或下一个就绪工单，领取 issue，创建或复用 `story/<ticket_key>` worktree，并调用 `bmad-build` 完成计划、实现、验证和本地提交。
 4. **PR 与评审**：Story Build 在 Phase 8 自动调用 `bmad-gh-story-open-pr` 推送分支、创建或更新 PR、写入 `Closes #N` 并同步标签；该 skill 也可手工执行。需要额外检查时运行 `bmad-gh-story-review`。`bmad-gh-story-context` 是内部解析 skill，不直接面向用户。
 5. **合并与同步**：人工审查并合并 PR 后，手工运行 `bmad-gh-story-sync`，或由 issue completed 关闭触发 Story Sync CI。手工 Story Sync 会把 GitHub 状态映射回工单并清理已合并 PR 的本地 worktree；CI 运行在 GitHub runner 中，只回写工单文件并推送提交，不清理开发机 worktree。没有已合并 PR 的人工关闭必须明确使用 `--accept-closed`。
+6. **可选自动消费**：需要自动处理 issue 队列时，使用 `bmad-gh-story-setup-autopilot` 安装 `.github/workflows/bmad-gh-autopilot.yml`、`.github/scripts/bmad-gh-autopilot.mjs` 与 `_bmad/custom/gh-autopilot.toml`。策略默认 `observe`、`auto_merge = false`；确认 dry-run 计划、模型密钥与路径 guardrails 后，再由维护者切换 `assist` 或 `auto`。
 
 团队共享的 GitHub Issues store 位于 `_bmad/custom/ticketing-store-config.toml`：
 
@@ -47,6 +48,20 @@ repo = ""
 ```
 
 `repo = ""` 表示使用当前检出仓库的 `origin`。个人 `_bmad/custom/config.user.toml` 用于保存 `core.active_initiative = "initiative-bmad-gh"`，该文件不提交。Story Sync CI 的安装与刷新由 `bmad-gh-story-setup-ci` 负责，安装文件必须与 `skills/bmad-gh-story-sync/` 中的模板和脚本逐字节一致。
+
+Autopilot 的一仓一策为 `_bmad/custom/gh-autopilot.toml`，属于团队共享文件。其工作流与脚本安装副本必须与 `skills/bmad-gh-autopilot/` 内的模板/脚本逐字节一致：
+
+- `.github/workflows/bmad-gh-autopilot.yml`
+- `.github/scripts/bmad-gh-autopilot.mjs`
+- `_bmad/custom/gh-autopilot.toml`
+
+安装与覆盖确认由 `bmad-gh-story-setup-autopilot` 负责。workflow 需要 `contents: write`、`issues: write`、`pull-requests: write`；模型密钥只配置在 consume job，例如 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`，不得写入策略、README 或测试夹具中的真实值。提交 Autopilot 变更前必须运行：
+
+```bash
+node .github/scripts/bmad-gh-autopilot.mjs --check
+node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run
+npx vitest run tests/bmad-gh/autopilot-policy.test.mjs tests/bmad-gh/autopilot-engine.test.mjs
+```
 
 ## 版本号一致性与 0.x 语义化
 
@@ -83,4 +98,5 @@ repo = ""
 - 所有 BMAD 产物默认使用简体中文：GitHub issues/tickets、spec、plan、review 记录、result 文档、repo-native docs 与 README/docs 更新。
 - 代码、命令、标识符、路径、分支名、标签名与提交类型前缀保持英文。
 - 修改命令、配置键、工作流、目录边界、版本流程或测试入口时，同步更新 [AGENTS.md](AGENTS.md)、[TESTING.md](TESTING.md)、[REVIEW.md](REVIEW.md)、[GLOSSARY.md](GLOSSARY.md) 或 [ARCHITECTURE.md](ARCHITECTURE.md) 中受影响的文档。
+- Autopilot 的策略字段、时间窗、模型 profile、`/bmad` 命令、PR 生命周期、安全边界或安装步骤变化时，同步更新 README、ARCHITECTURE、TESTING、REVIEW 与 GLOSSARY。
 - 文档中的路径和命令必须可在本仓库验证；不得引入已废弃的宿主标记、原始上游引用或通用占位符。

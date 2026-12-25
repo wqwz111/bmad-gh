@@ -1,0 +1,216 @@
+name: BMAD Autopilot
+
+# Installed by bmad-gh (Story Setup Autopilot), together with
+# .github/scripts/bmad-gh-autopilot.mjs and _bmad/custom/gh-autopilot.toml.
+# Default policy mode is observe: plan and audit only, never modify issues or consume.
+
+on:
+  issues:
+    types: [opened, edited, labeled, unlabeled, reopened, closed, assigned, unassigned]
+  issue_comment:
+    types: [created]
+  pull_request:
+    types: [closed, synchronize, reopened, ready_for_review]
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: bmad-gh-autopilot-${{ github.repository }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  plan:
+    if: github.event_name != 'issue_comment' || !github.event.issue.pull_request
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      max_parallel: ${{ steps.plan.outputs.max_parallel }}
+      has_issues: ${{ steps.plan.outputs.has_issues }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: lts/*
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+
+      - name: Plan, sync, commands, leases, and selection
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_TYPE: ${{ github.event_name }}
+        run: |
+          REPORT="$RUNNER_TEMP/bmad-gh-autopilot-plan.json"
+          node .github/scripts/bmad-gh-autopilot.mjs plan \
+            --policy _bmad/custom/gh-autopilot.toml \
+            --event-type "$EVENT_TYPE" \
+            --event-path "$GITHUB_EVENT_PATH" \
+            --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --report "$REPORT" > /dev/null
+          cat "$REPORT"
+          MODE=$(jq -r '.mode // "observe"' "$REPORT")
+          MAX_PARALLEL=$(jq -r '.max_parallel // 1' "$REPORT")
+          if [ "$MODE" != "observe" ] && [ "$(jq '.selected | length' "$REPORT")" -gt 0 ]; then
+            HAS_ISSUES=true
+          else
+            HAS_ISSUES=false
+          fi
+          MATRIX=$(jq -c '{include: [.selected[] | {issue, run_id, attempt, model_profile}]}' "$REPORT")
+          {
+            echo "mode=$MODE"
+            echo "max_parallel=$MAX_PARALLEL"
+            echo "has_issues=$HAS_ISSUES"
+            echo "matrix=$MATRIX"
+          } >> "$GITHUB_OUTPUT"
+          node .github/scripts/bmad-gh-autopilot.mjs summary --report "$REPORT" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit mirrored ticket files
+        run: |
+          REPORT="$RUNNER_TEMP/bmad-gh-autopilot-plan.json"
+          FILES="$RUNNER_TEMP/bmad-gh-autopilot-plan.files"
+          jq -r '.sync.changed_files[]?' "$REPORT" > "$FILES"
+          if [ ! -s "$FILES" ]; then
+            echo "No ticket file changed."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git --literal-pathspecs add --pathspec-from-file="$FILES"
+          if git diff --cached --quiet; then
+            echo "No file changes detected (already mirrored)."
+            exit 0
+          fi
+          git commit -m "chore(autopilot): mirror GitHub ticket state"
+          git pull --rebase --autostash
+          git push
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: autopilot-plan-${{ github.run_id }}
+          path: ${{ runner.temp }}/bmad-gh-autopilot-plan.json
+          retention-days: 14
+
+      - name: Report plan failure
+        if: failure() && github.event.issue.number
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          MODE=$(node .github/scripts/bmad-gh-autopilot.mjs --check --policy _bmad/custom/gh-autopilot.toml 2>/dev/null | jq -r '.mode // empty' || true)
+          if [ "$MODE" = "observe" ] || [ -z "$MODE" ]; then
+            echo "Plan failed in observe or invalid policy mode; no issue mutation."
+            exit 0
+          fi
+          gh issue comment "$ISSUE_NUMBER" --body "BMAD Autopilot plan failed in run ${{ github.run_id }}. See the workflow artifact and logs." || true
+          gh issue edit "$ISSUE_NUMBER" --add-label "autopilot:failed" || true
+
+  consume:
+    needs: plan
+    if: needs.plan.outputs.has_issues == 'true' && needs.plan.outputs.mode != 'observe'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      CODEX_HOME: ${{ runner.temp }}/codex-home
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: lts/*
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+
+      - name: Install Codex CLI, BMAD v7, and bmad-gh
+        run: |
+          npm install --global @openai/codex@0.180.0
+          mkdir -p "$CODEX_HOME/skills" "$RUNNER_TEMP/bmad-project"
+          npx --yes bmad-method@7.2.1 install -d "$RUNNER_TEMP/bmad-project" \
+            -m core-tools,method -t codex -y --no-telemetry
+          cp -R "$RUNNER_TEMP/bmad-project/.agents/skills/." "$CODEX_HOME/skills/"
+          codex plugin marketplace add wqwz111/bmad-gh \
+            --ref a0e9579778a1f5f4a7d0abe9f07f6e523ec0e91b # v0.1.0
+          codex plugin add bmad-gh@bmad-gh --json
+
+      - name: Configure Git identity for BMAD commits
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Consume selected issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTOPILOT_GITHUB_TOKEN: ${{ secrets.AUTOPILOT_GITHUB_TOKEN }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          AUTOPILOT_API_KEY: ${{ secrets.AUTOPILOT_API_KEY }}
+        run: |
+          REPORT="$RUNNER_TEMP/bmad-gh-autopilot-consume-${{ matrix.issue }}.json"
+          node .github/scripts/bmad-gh-autopilot.mjs consume \
+            --issue "${{ matrix.issue }}" \
+            --run-id "${{ matrix.run_id }}" \
+            --attempt "${{ matrix.attempt }}" \
+            --model-profile "${{ matrix.model_profile }}" \
+            --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --report "$REPORT" > /dev/null
+          cat "$REPORT"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: autopilot-consume-${{ matrix.issue }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/bmad-gh-autopilot-consume-${{ matrix.issue }}.json
+          retention-days: 14
+
+      - name: Write consume job summary
+        if: always()
+        run: |
+          REPORT="$RUNNER_TEMP/bmad-gh-autopilot-consume-${{ matrix.issue }}.json"
+          if [ -f "$REPORT" ]; then
+            node .github/scripts/bmad-gh-autopilot.mjs summary --report "$REPORT" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "BMAD Autopilot consume produced no report for issue #${{ matrix.issue }}." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Report consume failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ matrix.issue }}
+        run: |
+          REPORT="$RUNNER_TEMP/bmad-gh-autopilot-consume-${{ matrix.issue }}.json"
+          if [ -f "$REPORT" ]; then
+            STATUS=$(jq -r '.status // empty' "$REPORT")
+            WILL_RETRY=$(jq -r '.will_retry // false' "$REPORT")
+            if [ "$STATUS" = "succeeded" ] || [ "$STATUS" = "planned" ]; then
+              exit 0
+            fi
+            if [ "$STATUS" = "failed" ] && [ "$WILL_RETRY" = "true" ]; then
+              echo "Retryable failure; engine already scheduled backoff and release."
+              exit 0
+            fi
+            if [ "$STATUS" = "failed" ]; then
+              gh issue edit "$ISSUE_NUMBER" --add-label "autopilot:failed" || true
+              exit 0
+            fi
+          fi
+          gh issue comment "$ISSUE_NUMBER" --body "BMAD Autopilot consume failed in run ${{ github.run_id }}. Check the consume artifact and failure comment." || true
+          gh issue edit "$ISSUE_NUMBER" --add-label "autopilot:failed" || true

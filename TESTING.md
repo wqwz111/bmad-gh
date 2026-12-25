@@ -1,6 +1,6 @@
 # 测试与验证指南
 
-本指南列出本仓库的自动化测试、BMAD v7 validators、宿主 smoke 与 Story Sync 本地验证方式。所有命令均从仓库根目录执行。
+本指南列出本仓库的自动化测试、BMAD v7 validators、宿主 smoke、Story Sync 与 BMAD Autopilot 本地验证方式。所有命令均从仓库根目录执行。
 
 ## 基础检查
 
@@ -11,7 +11,7 @@ npm test
 ```
 
 - `npm run check` 运行 Biome 检查 `.opencode/**/*.js`、`skills/**/*.mjs` 与 `tests/**/*.mjs`。
-- `npm test` 运行 Vitest 全部 3 个测试文件；测试不访问真实 GitHub，也不写入工单树。
+- `npm test` 运行 Vitest 全部 5 个测试文件；测试不访问真实 GitHub，也不写入工单树。
 - `npm ci` 按 `package-lock.json` 安装锁定依赖，适用于本地干净复现和 CI。
 
 ## 测试文件与覆盖范围
@@ -21,6 +21,8 @@ npm test
 | `tests/packaging.test.mjs` | Codex 清单与 marketplace、OpenCode v2 插件与包入口、YAML frontmatter 解析、npm 打包文件集合、版本一致性、宿主边界、禁用标记、上游引用隔离、中文仓库文档约束。 |
 | `tests/bmad-gh/skills.test.mjs` | skill 目录与 `bmod.toml`、自包含与去重、模块记录和路由、workflow action 固定 SHA、Story Sync 已安装文件字节一致、权限与 completed 守卫、setup-uv pin 一致、版本一致性。 |
 | `tests/bmad-gh/sync-github-status.test.mjs` | `sync-github-status.mjs` 的 store 配置解析、状态映射、标签清理、分支匹配、同步计划、旧 issue map 接管与 CLI 模式；CLI 测试用临时假 `uv`/`gh` 可执行文件驱动真实入口，不访问网络。 |
+| `tests/bmad-gh/autopilot-policy.test.mjs` | Autopilot TOML 解析、完整 schema 校验、缺失/非法字段、跨午夜、DST、多时区、窗口外 `pause|fallback|run`、DeepSeek 示例与 Codex CLI/profile 构造。 |
+| `tests/bmad-gh/autopilot-engine.test.mjs` | 队列优先级、blocked/after、hitl、assignee、并发/每日上限、租约 TTL、重试退避、`max_attempts`、marker 防伪/字符串 comment ID、命令授权、全部 issue/PR 生命周期、auto_merge ownership/head pin、路径重命名 guardrails、workspace/schedule tick 与 fake `gh`/`uv`/`codex` 端到端。 |
 
 运行单个文件：
 
@@ -28,6 +30,8 @@ npm test
 npx vitest run tests/packaging.test.mjs
 npx vitest run tests/bmad-gh/skills.test.mjs
 npx vitest run tests/bmad-gh/sync-github-status.test.mjs
+npx vitest run tests/bmad-gh/autopilot-policy.test.mjs
+npx vitest run tests/bmad-gh/autopilot-engine.test.mjs
 ```
 
 ## BMAD v7 validators
@@ -80,7 +84,7 @@ OpenCode 宿主验证必须在安装 OpenCode v2（`engines.opencode >= 2.0.0`�
 opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"
 ```
 
-重启 OpenCode，确认启动日志没有插件加载错误，skill 选择器能看到 7 个 `bmad-gh-story-*` 成员 skill（`bmod-bmad-gh` 是模块记录，不单独调用），并调用 `bmad-gh-story-context` 验证 skill 已注册且可执行。当前自动化环境如果没有 `opencode` 可执行文件，应在结果文档中把该检查记为 `NOT VERIFIED`。
+重启 OpenCode，确认启动日志没有插件加载错误，skill 选择器能看到 9 个成员 skill（含 `bmad-gh-autopilot` 与 `bmad-gh-story-setup-autopilot`；`bmod-bmad-gh` 是模块记录，不单独调用），并调用 `bmad-gh-story-context` 验证 skill 已注册且可执行。当前自动化环境如果没有 `opencode` 可执行文件，应在结果文档中把该检查记为 `NOT VERIFIED`。
 
 ## Story Sync 本地 dry-run
 
@@ -93,10 +97,31 @@ node .github/scripts/bmad-story-sync.mjs --dry-run
 
 脚本从 `_bmad/custom/ticketing-store-config.toml` 读取 `github` store，向 stdout 输出 JSON 报告，dry-run 不写工单、不修改标签。离线或不需要访问 GitHub 时，改用 `npm test` 中的 fake `uv`/`gh` 测试。不要通过创建测试 Issue 来验证 Story Sync CI。
 
+## BMAD Autopilot 本地验证
+
+Autopilot 的一仓一策固定为 `_bmad/custom/gh-autopilot.toml`，默认 `mode = "observe"`。合法性和只读计划分别验证：
+
+```bash
+node .github/scripts/bmad-gh-autopilot.mjs --check
+node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-24T19:00:00Z
+```
+
+- `--check` 校验 schema、IANA 时区、cron、跨午夜/多窗口、profile 引用与路径 guardrails；失败时非零退出并输出字段路径。
+- `plan --dry-run` 输出 `policy_hash`、当前时间/窗口判定、`queue`、`selected`、动作、同步、租约、生命周期、PR 与清理建议，不写 GitHub、不写工单、不调用 Codex。
+- `plan` JSON 的 `sync.changed_files` 包含现有镜像、新 intake 工单文件与 `tickets.toml` 路径，workflow 只提交这些路径；`schedule` 事件会按策略时区校验 `schedule.tick`。
+- `mode = "observe"` 的正常 `plan` 也不会修改 GitHub issue，也不会触发 consume；它只生成可审计的计划与同步结果。
+- 测试中的 fake `gh`/`uv`/`codex` 驱动真实 CLI 入口，验证 Codex 参数、临时 `CODEX_HOME/config.toml`、模型密钥隔离、路径 guardrails、租约回收、重试退避与失败恢复，不需要真实模型调用。
+- 安全回归覆盖：未授权评论伪造 marker 不生效、HTML 状态 marker 只解析前导块、`GH_TOKEN`/`GITHUB_TOKEN`/未选中模型密钥不会进入 Codex 子进程、失败租约回滚、非 Autopilot PR 不自动合并、合并前校验 head commit 与重命名前路径。
+- 本地真实 consume 需要 Codex CLI、所选 profile 的 `api_key_env` 以及 GitHub 权限；不要用真实密钥做测试，也不要在 issue 正文写入密钥。
+
+排障顺序：先运行 `--check`；再核对 `tickets.py next --synced` 的 `ready_to_start`/`blocked`、`after`、`hitl`、assignee 与标签；最后检查 `schedule` 窗口、`lease_ttl_minutes`、`max_parallel`、`max_daily_runs`、`max_attempts` 和 changed files guardrails。
+
 ## 已知外部前提
 
 - **真实发布后的远程安装验证**：`codex plugin marketplace add wqwz111/bmad-gh`、`opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"`、`npx skills add wqwz111/bmad-gh/skills --skill '*'` 指向远程源；在提交推送并发布前只能验证本地路径和打包内容，不能声称远程安装已通过。
 - **OpenCode v2 宿主**：本仓库 CI 不安装 OpenCode v2，因此真实插件加载需要独立宿主环境手工验证。
-- **GitHub Actions 运行时**：Story Sync workflow 只在 issue completed 关闭时触发；本地测试校验静态契约和脚本行为，不触发远程 workflow。仓库 Actions 默认权限由维护者配置，至少需要 `contents: write`、`issues: write` 与 `pull-requests: read`。
+- **GitHub Actions 运行时**：Story Sync workflow 只在 issue completed 关闭时触发；Autopilot workflow 覆盖 `issues`、`issue_comment`、`pull_request`、`schedule` 与 `workflow_dispatch`，并采用 per-repo 单实例 concurrency。本地测试校验静态契约和脚本行为，不触发远程 workflow。Story Sync 至少需要 `contents: write`、`issues: write` 与 `pull-requests: read`；Autopilot 需要 `contents: write`、`issues: write` 与 `pull-requests: write`。
 - **GitHub Actions 机器人推送**：Story Sync CI 使用默认 `GITHUB_TOKEN` 推送到 `main`；GitHub 不会自动为该推送触发 `ci.yml`，runner 也不会清理开发机 worktree。需要额外验证或本机清理时由维护者执行对应检查与手工 Story Sync。
 - **`gh` 网络与权限**：dry-run 未使用 fake `gh` 时会读取 GitHub Issues，需要有效 `GH_TOKEN`/`gh auth login` 和仓库只读权限。
+- **Autopilot 模型密钥**：GitHub Actions secrets 只在 consume job 注入；默认示例使用 `DEEPSEEK_API_KEY`，OpenAI profile 使用 `OPENAI_API_KEY`，其他 profile 需按 `api_key_env` 名称添加并注入。密钥为空时 consume 在调用 Codex 前失败并释放租约；不要把真实密钥写入策略、工作流或测试。
+- **Autopilot PR 触发 CI**：由 `GITHUB_TOKEN` 创建的 PR/push 可能不会触发后续 workflow，或需要人工审批；需要无人值守 CI 绿灯与 auto_merge 时，配置可选的 `AUTOPILOT_GITHUB_TOKEN`（PAT 或 GitHub App token）secret，并保持 model `api_key_env` 不使用 GitHub/Actions 凭据变量名。

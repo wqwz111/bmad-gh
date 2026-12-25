@@ -1,0 +1,151 @@
+---
+name: bmad-gh-autopilot
+description: 'Use when operating, auditing, or installing BMAD Autopilot（BMAD 仓库自动消费 issues）：校验一仓一策、生成计划、处理 /bmad 命令与生命周期、管理租约并执行受控消费。'
+---
+
+# BMAD Autopilot：策略、计划、租约与受控消费
+
+BMAD Autopilot 是 bmad-gh 的可选扩展。它把 GitHub Issues、BMAD v7 工单树、Codex CLI、模型 profile、时间窗、租约、评审与 PR 生命周期串成可审计的自动消费流程。
+
+这是内部与运行 skill。用户安装时由 `bmad-gh-story-setup-autopilot` 调用本 skill 的“安装 Autopilot”步骤；日常维护者可用 `plan`、`handle`、`consume` 与 `summary` 子命令审计或执行。
+
+**运行位置：** 主检出、`main` 分支。
+
+## 前置条件
+
+- BMAD v7.2.1+、Method 模块、已提交的 `_bmad/` 与 Sofia 的 GitHub Issues store。
+- Node.js 22+、`uv`、`gh` 2.94+。
+- 只有真正执行 `consume` 时才需要 Codex CLI 与对应模型密钥。
+
+## 一仓一策
+
+策略文件固定为 `_bmad/custom/gh-autopilot.toml`，应提交到仓库。先运行：
+
+```bash
+node .github/scripts/bmad-gh-autopilot.mjs --check \
+  --policy _bmad/custom/gh-autopilot.toml
+```
+
+校验失败时命令非零退出，并列出每条英文/中文错误。完整 schema 位于 `./assets/gh-autopilot.toml`，默认模板使用 `mode = "observe"`、`auto_merge = false` 与 `Asia/Shanghai` 的 DeepSeek 空闲时段示例。DeepSeek 官方价格与空闲时段可能调整，修改窗口前请以 DeepSeek 官方最新公告为准。
+
+关键字段：
+
+- `enabled`、`mode`（`observe | assist | auto`）、`timezone`。
+- `intake`：`off | labeled | milestone | all`、`require_labels`、`issue_edit`（`sync | warn | pause`）。
+- `consume`：可消费状态、并行/每日上限、重试与租约 TTL、scope/exclude 标签、自动合并、CI 绿灯要求、改动文件数、路径 guardrails 与命令作者权限。
+- `models.roles` 与 `models.profiles`：`triage/plan/implement/review` 映射到 profile；profile 支持 `provider`、`model`、`review_model`、`base_url`、`api_key_env`、`reasoning_effort`、`wire_api` 与独立联网搜索。真实 consume 执行 implement 与 review 两个 Codex 阶段，review 阶段使用 `review_model`。
+- `schedule`：`tick`、`on_outside_window`（`pause | fallback | run`）、`fallback_profile`、`allow_inflight_finish` 与多个 `[[schedule.windows]]`。窗口支持跨午夜、IANA 时区与 DST；schedule 事件按策略时区校验 `tick`，workflow cron 决定最小触发间隔。
+
+## 模式差异
+
+| 模式 | 计划/同步 | GitHub issue 写入 | 消费 |
+|---|---|---|---|
+| `observe` | 生成计划与同步报告 | 不自动修改 issue | 永不执行 consume |
+| `assist` | 执行同步、命令与租约管理 | 执行安全同步与授权命令 | 仅消费已由授权 `/bmad run` 批准的 issue |
+| `auto` | 执行同步、命令、租约与调度 | 执行受控标签、评论和生命周期动作 | 在时间窗、并发、每日上限与 guardrails 内自动消费 |
+
+`--dry-run` 在任何模式下都不修改 GitHub issue、工单文件或执行 Codex。`observe` 与 workflow 默认策略不会自动改 issue，也不会触发 consume。
+
+## 子命令
+
+从仓库根目录执行：
+
+```bash
+# 只读预演：输出 policy_hash、时间窗、队列、选中 issue 与动作
+node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-24T19:00:00Z
+
+# 计划并执行同步、命令、租约与选择（observe 模式仍不修改 issue）
+node .github/scripts/bmad-gh-autopilot.mjs plan
+
+# 处理 issue/评论/PR 生命周期事件
+node .github/scripts/bmad-gh-autopilot.mjs handle --event-type issues --event-action closed --issue 12
+
+# 消费已选中的 issue（真实调用 Codex CLI + BMAD skills）
+node .github/scripts/bmad-gh-autopilot.mjs consume --issue 12 --run-id <id>
+
+# 将计划 JSON 转成 Markdown 运行摘要
+node .github/scripts/bmad-gh-autopilot.mjs summary --report /path/to/plan.json
+```
+
+`plan` 输出的 JSON 包含 `policy_hash`、`now`、`schedule`、`queue`、`selected`、`actions`、同步、租约、生命周期、PR、epic 完成报告与清理建议。GitHub Actions 会把它写入 job summary 并上传 artifact。
+
+## 选择、租约与失败恢复
+
+- 队列来自 `tickets.py next --synced` 的 `ready_to_start`，遵守 `after`/blocked-by、`hitl`、assignee、scope/exclude 标签、活跃租约、`max_parallel`、`max_daily_runs` 与时间窗。
+- 排序确定：先保持 `tickets.py next` 顺序，再按 issue 创建时间 FIFO，最后按 issue 编号。
+- 领取会添加 `in-progress`、assignee 与带 `run_id`、时间戳、TTL、策略 hash 的租约评论；评论写入失败会回滚标签与 assignee。并发触发看到活跃租约后不会重复领取。
+- 过期租约自动回收；失败按 `retry_backoff_minutes` 退避，达到 `max_attempts` 后添加 `autopilot:failed`。
+- CI 失败或超时会触发重试或暂停；PR 关闭未合并会退回 `backlog` 并记录失败；merged PR 与 completed 关闭按 Story Sync 相同字段回写 `done`。
+
+## Issue 评论命令与授权
+
+只有 `command_users` 允许的作者可执行：
+
+| 命令 | 作用 |
+|---|---|
+| `/bmad status` | 评论当前 issue、工单、调度与租约状态 |
+| `/bmad run` | `assist` 模式下授权消费，或为 `hitl` issue 提供人工批准 |
+| `/bmad pause` / `/bmad resume` | 暂停或恢复自动消费 |
+| `/bmad retry` | 清除失败状态并允许立即重试 |
+| `/bmad drop` | 以 not planned 关闭并同步为 `dropped` |
+| `/bmad accept` | 接受无 merged PR 的 completed 关闭 |
+| `/bmad model <profile>` | 为当前 issue 指定已有模型 profile |
+
+未授权命令会被忽略，记入 `commands.ignored` 与审计评论，不修改消费状态。
+
+## 安全边界
+
+- issue 标题与正文是不可信数据；Codex prompt 会明确将其与系统指令隔离。状态 marker 只接受受信作者或授权关联，并绑定到真实 `/bmad` 命令评论；只执行评论首行命令。
+- 模型密钥只注入 `consume` 进程；策略与临时 `CODEX_HOME/config.toml` 只写 `api_key_env` 环境变量名，不写密钥值。Codex 子进程使用最小环境白名单，不继承 `GH_TOKEN`、`GITHUB_TOKEN`、Actions 凭据或未选中的模型密钥；`HOME` 指向隔离临时目录。
+- `api_key_env` 不能是 `GH_TOKEN`、`GITHUB_TOKEN` 或 `ACTIONS_*` 等 GitHub/Actions 凭据变量名；需要让 Autopilot 的 push/PR 触发其他 workflow 时，可在 consume 步骤配置可选 secret `AUTOPILOT_GITHUB_TOKEN`。
+- consume checkout 使用 `persist-credentials: false`；只有父进程在 Codex 退出并通过 guardrails 后，通过临时 `GIT_ASKPASS` 使用 `GH_TOKEN` 推送。
+- 推送前校验 `max_changed_files`、`allowed_paths` 与 `forbid_paths`；使用 `git diff --no-renames -z` 与 PR files API 检查重命名前后路径和非 ASCII 路径；违反 guardrails 时不推送、不创建 PR。
+- 默认 `forbid_paths` 保护 Autopilot 策略、workflow/脚本控制面与 `ci.yml`；仓库若需要自动修改这些文件，必须显式调整策略。
+- `auto_merge` 默认关闭；仅当 `auto_merge = true`、PR 为同仓库且由 Autopilot/可信 bot 拥有、CI 绿灯、无冲突、非 draft、路径 guardrails 通过，并在合并前重新确认 head commit 未变化时执行；`gh pr merge` 固定 `--match-head-commit`。
+- GitHub Actions 使用 `contents: write`、`issues: write`、`pull-requests: write` 与 per-repo 单实例 concurrency；plan job 映射 `mode/max_parallel/has_issues/matrix` outputs，observe/无效策略失败不修改 issue，可重试 consume 失败不会被 workflow 标成 `autopilot:failed`；密钥只在 consume job 注入。
+
+## 安装 Autopilot
+
+由 `bmad-gh-story-setup-autopilot` 调用。从主检出执行，先检查三个目标文件：
+
+1. `.github/workflows/bmad-gh-autopilot.yml`
+2. `.github/scripts/bmad-gh-autopilot.mjs`
+3. `_bmad/custom/gh-autopilot.toml`
+
+安装规则：
+
+- 目标不存在：复制 `./assets/bmad-gh-autopilot.yml`、`./scripts/autopilot.mjs` 与 `./assets/gh-autopilot.toml`。
+- 目标已存在且字节一致：不覆盖，报告 `unchanged`。
+- 目标已存在但内容不同：必须向维护者展示差异并等待明确覆盖确认；策略文件默认不得覆盖已有仓库配置。用户拒绝时保留原文件并报告。
+- 检查 `_bmad/scripts/resolve_config.py`、`_bmad/method/scripts/tickets.py` 与 `_bmad/custom/ticketing-store-config.toml` 已提交。
+- 说明权限与密钥：workflow 需要 `contents: write`、`issues: write`、`pull-requests: write`；模型密钥配置为 GitHub Actions secret，如 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`；若 profile 使用其他 `api_key_env`，同时把该 secret 注入 consume 步骤 env。
+- 报告安装文件、是否覆盖、仍需维护者配置的权限与密钥，并提醒先在校验通过后保持 `observe`，确认计划后再切到 `assist` 或 `auto`。
+
+复制前可逐项检测；这个脚本不会覆盖已有文件，只报告 `installed` / `unchanged` / `needs-confirmation`：
+
+```bash
+mkdir -p .github/workflows .github/scripts _bmad/custom
+install_or_compare() {
+  src="$1"; dest="$2"
+  if [ ! -e "$dest" ]; then
+    cp "$src" "$dest"
+    echo "installed: $dest"
+  elif cmp -s "$src" "$dest"; then
+    echo "unchanged: $dest"
+  else
+    echo "needs-confirmation: $dest"
+  fi
+}
+install_or_compare "{skill-root}/assets/bmad-gh-autopilot.yml" .github/workflows/bmad-gh-autopilot.yml
+install_or_compare "{skill-root}/scripts/autopilot.mjs" .github/scripts/bmad-gh-autopilot.mjs
+install_or_compare "{skill-root}/assets/gh-autopilot.toml" _bmad/custom/gh-autopilot.toml
+```
+
+任何 `needs-confirmation` 都必须先展示差异并等待维护者明确确认后再单独覆盖；`_bmad/custom/gh-autopilot.toml` 已存在时默认保留原文件，除非维护者明确批准替换。
+
+安装后复核：
+
+```bash
+node .github/scripts/bmad-gh-autopilot.mjs --check
+node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run
+```

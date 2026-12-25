@@ -1,12 +1,13 @@
 [module]
 role = "GitHub delivery loop around BMad's ticket tree: one git worktree and one PR per ticket, done after the PR merges or an explicit user-approved manual close."
-not_for = "Planning, slicing, or publishing tickets (Sofia, bmad-agent-po), or building without GitHub (bmad-build)."
+not_for = "Planning, slicing, or publishing tickets (Sofia, bmad-agent-po), or building without GitHub (bmad-build). Optional BMAD Autopilot issue consumption requires its own policy and GitHub Actions secrets."
 docs_url = "https://github.com/wqwz111/bmad-gh"
 rules = [
   "Needs Sofia's GitHub Issues store: Story Init sets it up.",
   "Story Build syncs first: tickets.py next needs --synced on a tracker store.",
   "A ticket is done automatically only when a merged PR closed its issue; never mark it done by hand. Story Sync may record only an explicit user-approved manual close with --accept-closed.",
   "Run Story Init, Story Sync, and Story Setup CI from the main checkout; Story Review and Story Open PR from a story worktree.",
+  "Optional BMAD Autopilot uses _bmad/custom/gh-autopilot.toml, defaults to observe, and installs through Story Setup Autopilot.",
 ]
 
 [[routes]]
@@ -34,6 +35,19 @@ kind = "intent"
 when = "Second opinion on an open story PR"
 recommend = "bmad-gh-story-review"
 why = "Runs bmad-code-review on the PR and pushes fixes."
+
+[[routes]]
+kind = "intent"
+when = "Install optional issue auto-consumption with a per-repository policy and GitHub Actions workflow"
+recommend = "bmad-gh-story-setup-autopilot"
+alt = ["bmad-gh-autopilot"]
+why = "Installs the workflow, self-contained engine, and observe-mode default policy with overwrite and secret checks."
+
+[[routes]]
+kind = "state"
+when = "Audit an Autopilot queue, time window, lease, command approval, or consume report"
+recommend = "bmad-gh-autopilot"
+why = "Runs policy checks, dry-run plans, lifecycle handlers, and summaries without bypassing guardrails."
 
 [[slots]]
 module = "method"

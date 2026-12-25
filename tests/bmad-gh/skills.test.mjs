@@ -9,12 +9,14 @@ const SKILLS_ROOT = join(REPO_ROOT, 'skills');
 const RECORD = 'bmod-bmad-gh';
 const RECORD_DESCRIPTION = 'Required bmod metadata. Never invoke this skill.';
 const EXPECTED_MEMBERS = [
+  'bmad-gh-autopilot',
   'bmad-gh-story-init',
   'bmad-gh-story-build',
   'bmad-gh-story-open-pr',
   'bmad-gh-story-review',
   'bmad-gh-story-sync',
   'bmad-gh-story-setup-ci',
+  'bmad-gh-story-setup-autopilot',
   'bmad-gh-story-context',
 ];
 const LEGACY_HOST = ['cl', 'aude'].join('');
@@ -69,7 +71,7 @@ function tomlStringList(content, table, key) {
 }
 
 describe('skills are self-contained (BMad v7 skill layout)', () => {
-  it('finds the module record and exactly the seven member skills', () => {
+  it('finds the module record and exactly the nine member skills', () => {
     expect(skillDirs).toEqual([...EXPECTED_MEMBERS, RECORD].sort());
     expect(memberDirs).toEqual([...EXPECTED_MEMBERS].sort());
   });
@@ -165,6 +167,10 @@ describe('workflows pin every action to a full commit SHA with a tag comment', (
       join(SKILLS_ROOT, 'bmad-gh-story-sync/assets/bmad-story-sync.yml'),
       'utf-8',
     ),
+    autopilot: readFileSync(
+      join(SKILLS_ROOT, 'bmad-gh-autopilot/assets/bmad-gh-autopilot.yml'),
+      'utf-8',
+    ),
   };
 
   const actions = (text) =>
@@ -191,9 +197,10 @@ describe('workflows pin every action to a full commit SHA with a tag comment', (
     expect(ref?.[1]).toMatch(SHA);
   });
 
-  it('the template and this repository pin the same setup-uv commit', () => {
+  it('the templates and this repository pin the same setup-uv commit', () => {
     const pin = (text) => actions(text).find(({ action }) => action === 'astral-sh/setup-uv')?.ref;
     expect(pin(workflows.template)).toBe(pin(workflows.ci));
+    expect(pin(workflows.autopilot)).toBe(pin(workflows.ci));
   });
 });
 
@@ -292,6 +299,156 @@ describe('workflow skill safety contracts', () => {
   });
 });
 
+describe('BMAD Autopilot skills and workflow contracts', () => {
+  const ghExpr = (expression) => ['$', '{{ ', expression, ' }}'].join('');
+  const autopilotRoot = join(SKILLS_ROOT, 'bmad-gh-autopilot');
+  const setupRoot = join(SKILLS_ROOT, 'bmad-gh-story-setup-autopilot');
+  const template = readFileSync(join(autopilotRoot, 'assets/bmad-gh-autopilot.yml'), 'utf-8');
+  const installedWorkflow = readFileSync(
+    join(REPO_ROOT, '.github/workflows/bmad-gh-autopilot.yml'),
+    'utf-8',
+  );
+  const skillText = readFileSync(join(autopilotRoot, 'SKILL.md'), 'utf-8');
+  const setupText = readFileSync(join(setupRoot, 'SKILL.md'), 'utf-8');
+
+  it('keeps both autopilot skills self-contained with complete metadata', () => {
+    for (const root of [autopilotRoot, setupRoot]) {
+      expect(existsSync(join(root, 'SKILL.md'))).toBe(true);
+      expect(existsSync(join(root, 'bmod.toml'))).toBe(true);
+    }
+    for (const rel of [
+      'bmod.toml',
+      'scripts/autopilot.mjs',
+      'assets/bmad-gh-autopilot.yml',
+      'assets/gh-autopilot.toml',
+    ]) {
+      expect(existsSync(join(autopilotRoot, rel)), rel).toBe(true);
+    }
+    expect(skillText).toContain('./scripts/autopilot.mjs');
+    expect(skillText).toContain('./assets/bmad-gh-autopilot.yml');
+    expect(skillText).toContain('./assets/gh-autopilot.toml');
+    expect(setupText).toContain('bmad-gh-autopilot');
+    expect(setupText).toMatch(/覆盖|overwrite/i);
+    expect(setupText).toMatch(/权限|permissions/i);
+    expect(setupText).toMatch(/密钥|secret/i);
+  });
+
+  it('installs the autopilot workflow, script, and default policy byte-for-byte', () => {
+    expect(
+      Buffer.compare(
+        readFileSync(join(REPO_ROOT, '.github/scripts/bmad-gh-autopilot.mjs')),
+        readFileSync(join(autopilotRoot, 'scripts/autopilot.mjs')),
+      ),
+    ).toBe(0);
+    expect(
+      Buffer.compare(
+        readFileSync(join(REPO_ROOT, '.github/workflows/bmad-gh-autopilot.yml')),
+        readFileSync(join(autopilotRoot, 'assets/bmad-gh-autopilot.yml')),
+      ),
+    ).toBe(0);
+    expect(
+      Buffer.compare(
+        readFileSync(join(REPO_ROOT, '_bmad/custom/gh-autopilot.toml')),
+        readFileSync(join(autopilotRoot, 'assets/gh-autopilot.toml')),
+      ),
+    ).toBe(0);
+    expect(installedWorkflow).toBe(template);
+  });
+
+  it('triggers issue, comment, PR, schedule, and manual workflows with per-repository concurrency', () => {
+    for (const token of [
+      'issues:',
+      'types: [opened, edited, labeled, unlabeled, reopened, closed, assigned, unassigned]',
+      'issue_comment:',
+      'pull_request:',
+      'types: [closed, synchronize, reopened, ready_for_review]',
+      'schedule:',
+      'cron:',
+      'workflow_dispatch:',
+      `group: bmad-gh-autopilot-${ghExpr('github.repository')}`,
+      'cancel-in-progress: false',
+    ]) {
+      expect(template, token).toContain(token);
+    }
+    expect(template).toMatch(/cron: ['"]\*\/(?:15|20|30) /);
+  });
+
+  it('declares the required permissions and skips consume in observe mode', () => {
+    const permissions = template.match(
+      /^permissions:\n((?:[ ]{2}[a-z-]+: (?:read|write|none)\n)+)/m,
+    )?.[1];
+    expect(
+      permissions
+        ?.trim()
+        .split('\n')
+        .map((line) => line.trim()),
+    ).toEqual(['contents: write', 'issues: write', 'pull-requests: write']);
+    expect(template).toContain('[ "$MODE" != "observe" ]');
+    expect(template).toContain('has_issues');
+    expect(template).toContain("mode != 'observe'");
+    expect(template).toContain('if: needs.plan.outputs.has_issues ==');
+    expect(template).toContain('outputs:');
+    expect(template).toContain('id: plan');
+    expect(template).toContain(`mode: ${ghExpr('steps.plan.outputs.mode')}`);
+    expect(template).toContain(`matrix: ${ghExpr('steps.plan.outputs.matrix')}`);
+    expect(template).toContain(`max_parallel: ${ghExpr('steps.plan.outputs.max_parallel')}`);
+    expect(template).toContain(`has_issues: ${ghExpr('steps.plan.outputs.has_issues')}`);
+    expect(template).toContain(
+      "github.event_name != 'issue_comment' || !github.event.issue.pull_request",
+    );
+    expect(template).toContain('persist-credentials: false');
+  });
+
+  it('uses a dynamic matrix bounded by max_parallel and uploads/summarizes every run', () => {
+    for (const token of [
+      'strategy:',
+      `matrix: ${ghExpr('fromJSON(needs.plan.outputs.matrix)')}`,
+      'max-parallel:',
+      'actions/upload-artifact@',
+      'GITHUB_STEP_SUMMARY',
+      'summary',
+      'autopilot-plan.json',
+      'autopilot-consume-',
+      'chore(autopilot): mirror GitHub ticket state',
+      'git --literal-pathspecs add --pathspec-from-file="$FILES"',
+      'if: failure()',
+      'autopilot:failed',
+      'gh issue comment',
+      'will_retry',
+    ]) {
+      expect(template, token).toContain(token);
+    }
+  });
+
+  it('installs pinned Codex CLI, BMAD v7.2.1, and bmad-gh in the consume job', () => {
+    const consume = template.split(/^\s{2}consume:\s*$/m)[1] ?? '';
+    expect(consume).toContain('npm install --global @openai/codex@0.180.0');
+    expect(consume).toContain('bmad-method@7.2.1');
+    expect(consume).toContain('codex plugin marketplace add wqwz111/bmad-gh');
+    expect(consume).toContain('--ref a0e9579778a1f5f4a7d0abe9f07f6e523ec0e91b');
+    expect(consume).toContain('codex plugin add bmad-gh@bmad-gh');
+  });
+
+  it('injects model secrets only into the consume job', () => {
+    const [planPart, consumePart] = template.split(/^\s{2}consume:\s*$/m);
+    expect(consumePart).toBeTruthy();
+    for (const secret of ['DEEPSEEK_API_KEY', 'OPENAI_API_KEY']) {
+      expect(planPart).not.toContain(`secrets.${secret}`);
+      expect(consumePart).toContain(`${secret}: ${ghExpr(`secrets.${secret}`)}`);
+    }
+    expect(planPart).not.toContain('secrets.AUTOPILOT_GITHUB_TOKEN');
+    expect(consumePart).toContain(
+      `AUTOPILOT_GITHUB_TOKEN: ${ghExpr('secrets.AUTOPILOT_GITHUB_TOKEN')}`,
+    );
+    expect(consumePart).toContain(`GH_TOKEN: ${ghExpr('github.token')}`);
+  });
+
+  it('does not mutate issues from the observe-mode plan failure handler', () => {
+    expect(template).toContain('if [ "$MODE" = "observe" ]');
+    expect(template).toContain('Plan failed in observe or invalid policy mode');
+  });
+});
+
 describe('BMad v7 module record (bmod.toml)', () => {
   const record = readToml(RECORD, 'bmod.toml');
   const source = tomlString(record, 'bmod', 'update_source');
@@ -353,6 +510,7 @@ describe('BMad v7 module record (bmod.toml)', () => {
     const routing = readFileSync(join(SKILLS_ROOT, RECORD, 'help/routing.toml'), 'utf-8');
     expect(routing).toContain('docs_url = "https://github.com/wqwz111/bmad-gh"');
     expect(routing).toContain('recommend = "bmad-gh-story-build"');
+    expect(routing).toContain('recommend = "bmad-gh-story-setup-autopilot"');
     expect(routing).not.toContain(['bmad', 'github'].join('-'));
   });
 });

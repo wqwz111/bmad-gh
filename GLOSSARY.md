@@ -30,6 +30,16 @@
 | Story Review | `bmad-gh-story-review`，在现有 PR 上追加 `bmad-code-review`、修复确认问题并推送。 |
 | Story Setup CI | `bmad-gh-story-setup-ci`，安装或刷新 `.github/workflows/bmad-story-sync.yml` 与 `.github/scripts/bmad-story-sync.mjs`。 |
 | Story Context | `bmad-gh-story-context`，内部解析项目根、worktree、工单树、store 配置和分支所属工单的共享 skill。 |
+| BMAD Autopilot | bmad-gh 的可选 issue 自动消费扩展，由策略引擎、GitHub Actions workflow、租约、命令授权和受控 Codex consume 组成。 |
+| Story Setup Autopilot | `bmad-gh-story-setup-autopilot`，安装入口：检查已有文件、确认覆盖、说明权限/密钥，并安装 workflow、脚本与默认 observe 策略。 |
+| 一仓一策 | 每个仓库固定在 `_bmad/custom/gh-autopilot.toml` 维护一份团队共享策略，并在计划中输出其 `policy_hash`。 |
+| `observe` / `assist` / `auto` | Autopilot 三种模式：`observe` 不自动改 issue/不消费；`assist` 仅在授权 `/bmad run` 后消费；`auto` 在时间窗、并发与 guardrails 内自动消费。 |
+| lease（租约） | 领取 issue 时写入的带 `run_id`、时间戳、TTL、策略 hash 与模型 profile 的审计评论；活跃租约防止重复消费，过期租约自动回收。 |
+| model profile | `models.profiles` 中的模型配置（provider、model、review_model、base_url、api_key_env、reasoning_effort、wire_api 等），由 `models.roles` 映射到 triage/plan/implement/review。 |
+| schedule window | `[[schedule.windows]]` 定义的带 IANA 时区、星期、起止时间与 model profile 的时间窗；支持跨午夜、多窗口与 DST。 |
+| `/bmad` 命令 | 受 `command_users` 授权约束的 issue 评论命令：`status|run|pause|resume|retry|drop|accept|model <profile>`。 |
+| auto_merge guardrails | `auto_merge = true` 时必须同时满足 CI 绿灯、非 draft、无冲突及 `allowed_paths`/`forbid_paths`/`max_changed_files` 检查的边界。 |
+| 临时 `CODEX_HOME` | consume 为选定 profile 生成的隔离 Codex 配置目录；只记录 `api_key_env` 名称，不写入密钥值，并在运行后清理。 |
 | OpenCode v2 | 本仓库支持的 OpenCode 宿主版本；通过 `.opencode/plugins/bmad-gh.js` 的 `setup(ctx)` 与 `ctx.skill.transform` 注册 skills。 |
 | Codex plugin | 由 `.codex-plugin/plugin.json` 与 `.agents/plugins/marketplace.json` 声明的 Codex 插件入口，直接从 `skills/` 发现 skill。 |
 | bmod | BMAD v7 模块记录格式；本仓库使用 `skills/bmod-bmad-gh/bmod.toml` 声明 `bmad-gh` 模块、成员 skill、依赖和配置问题。 |

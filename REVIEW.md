@@ -16,6 +16,9 @@
 - **中文文档与产物**：新增或修改的仓库文档、spec、plan、review 记录和 result 文档使用简体中文；代码、命令、标识符、路径、分支名、标签名和提交类型前缀保持原文。
 - **上游引用泄漏**：除 README 中受测试约束的参考章节外，production files 与新增文档不得出现原始上游仓库、原参考作者或通用仓库所有者占位符。
 - **Story Sync 与 CI**：`.github/workflows/bmad-story-sync.yml` 与 `.github/scripts/bmad-story-sync.mjs` 必须和 `skills/bmad-gh-story-sync/` 内模板/脚本逐字节一致；workflow 只在 `issues` 的 `closed` 事件且 `state_reason == 'completed'` 时运行，权限包含 `contents: write`、`issues: write`、`pull-requests: read`；与 `.github/workflows/ci.yml` 使用相同 `setup-uv` 固定提交。
+- **BMAD Autopilot 策略与安全**：`_bmad/custom/gh-autopilot.toml` 是唯一一仓一策；默认模板必须保持 `mode = "observe"` 与 `auto_merge = false`，DeepSeek 空闲时段示例必须注明以官方最新公告为准。检查 `--check`、跨午夜/DST、`observe|assist|auto`、`pause|fallback|run`、租约/并发/每日上限/退避、`max_attempts`、路径 guardrails 与命令权限。
+- **Autopilot 消费边界**：模型密钥只能注入 consume；临时 `CODEX_HOME/config.toml` 只能写 `api_key_env` 名称，不能包含密钥值；issue 正文必须按不可信数据处理；Codex 子进程不得继承 `GH_TOKEN`/`GITHUB_TOKEN` 或未选中的模型密钥。内部评论 marker 必须校验作者、只解析前导 marker 并绑定授权 `/bmad` 命令；真实 comment ID 必须按不透明字符串处理。真实 Codex 参数与 fake `codex`/`gh`/`uv` 测试必须能证明领取、worktree/分支、提交、推送、PR、失败恢复和 guardrails，不得只断言源码字符串。
+- **Autopilot 生命周期与安装副本**：覆盖新建/编辑/标签/关闭/重开、blocked/after、hitl、assignee、completed 无 merged PR、`/bmad accept`、not planned、非工单关闭、PR 合并/关闭未合并、CI 失败/超时、epic 完成与清理建议。`.github/workflows/bmad-gh-autopilot.yml`、`.github/scripts/bmad-gh-autopilot.mjs`、`_bmad/custom/gh-autopilot.toml` 必须与 `skills/bmad-gh-autopilot/` 内模板/脚本/策略逐字节一致；workflow 必须 pin 完整 SHA、映射 plan job outputs、保持 per-repo concurrency、`observe` 跳过 consume 且失败不改 issue、密钥只在 consume、上传 artifact 并写 job summary。自动合并必须验证同仓库/授权 PR、green CI、重命名路径 guardrails 与 `--match-head-commit`。
 - **测试真实性**：优先检查能真实失败的行为测试、边界测试和安装副本测试；不得削弱既有断言、跳过失败测试或把源码字符串断言当作完整运行时证明。
 - **仓库治理**：`_bmad/` 团队配置与脚本可跟踪，`_bmad-output/initiative-*/` 工单树可跟踪；个人配置、渲染缓存和非 initiative 草稿继续忽略。
 - **安全边界**：评审未授权的外部副作用，包括创建 GitHub Issue、触发 workflow、推送、创建 tag/release 或修改本机个人配置。
@@ -26,6 +29,7 @@
 
 - 权限、CI/workflow、发布或删除/清理逻辑发生变化。
 - 同时修改多个宿主入口、共享 skill、安装副本或跨目录契约。
+- 修改 Autopilot 策略 schema、调度/时区、租约、命令授权、密钥注入、路径 guardrails、自动合并、PR 生命周期或 GitHub Actions 权限。
 - 涉及版本发布、版本一致性、BMAD 配置、工单树或持久化状态。
 - 改动跨 3 个以上文件，或用户/工单明确要求高等级评审。
 

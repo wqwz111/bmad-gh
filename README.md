@@ -1,6 +1,6 @@
 # bmad-gh
 
-bmad-gh 把 BMAD v7 的工单规划、GitHub Issues、独立 worktree、Pull Request 和状态回写串成一个可重复执行的交付流程。同一套 `skills/` 同时服务 Codex CLI、OpenCode v2 和 BMAD v7 模块三种入口。
+bmad-gh 把 BMAD v7 的工单规划、GitHub Issues、独立 worktree、Pull Request 和状态回写串成一个可重复执行的交付流程，并提供可选的 **BMAD Autopilot** 扩展来按仓库策略自动消费就绪 issue。同一套 `skills/` 同时服务 Codex CLI、OpenCode v2 和 BMAD v7 模块三种入口。
 
 > **支持边界：仅支持 BMAD v7。** 需要 BMAD v7.2.1+、Method 模块和 v7 工单树；不支持 BMAD v6。
 
@@ -12,7 +12,7 @@ BMAD v7 的 Sofia（`bmad-agent-po`）负责拆分和发布工单，`bmad-build`
 
 - 面向 Codex CLI 的根插件和 marketplace 清单。
 - 面向 OpenCode v2 的 npm/git 插件，通过 `setup(ctx)` 的 `ctx.skill.transform` 注册全部 skill。
-- 可安装到 BMAD v7 项目中的模块记录（`bmod-bmad-gh`）和 7 个成员 skill。
+- 可安装到 BMAD v7 项目中的模块记录（`bmod-bmad-gh`）和 9 个成员 skill，其中 Autopilot 是可选扩展。
 
 每个 skill 目录都自带 `SKILL.md` 与 `bmod.toml`，不依赖跨 skill 的文件引用。
 
@@ -24,6 +24,7 @@ BMAD v7 的 Sofia（`bmad-agent-po`）负责拆分和发布工单，`bmad-build`
 - [`uv`](https://docs.astral.sh/uv/)：BMAD 通过 `uv run` 调用 `resolve_config.py` 和 `tickets.py`。
 - **BMAD v7.2.1+**，包含 Method 模块与 v7 工单树。bmad-gh **仅支持 BMAD v7，不支持 BMAD v6**。
 - Codex CLI 或 OpenCode v2，按实际使用的宿主二选一。
+- 使用可选 BMAD Autopilot 时，还需要 Codex CLI 与对应模型 profile 的 API 密钥（例如 `DEEPSEEK_API_KEY` 或 `OPENAI_API_KEY`）；未执行 consume 时不注入密钥。
 
 ## 安装方式
 
@@ -58,7 +59,23 @@ opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"
 npx skills add wqwz111/bmad-gh/skills --skill '*'
 ```
 
-随后让 `bmad` agent 执行 `bmad setup bmad-gh`。设置过程会检查 Method 模块并询问 Story Build 使用的工作树根目录。`--skill '*'` 不能省略，因为模块记录 `bmod-bmad-gh` 必须与 7 个成员 skill 一起安装，BMAD 才能识别模块、帮助路由和配置项。
+随后让 `bmad` agent 执行 `bmad setup bmad-gh`。设置过程会检查 Method 模块并询问 Story Build 使用的工作树根目录。`--skill '*'` 不能省略，因为模块记录 `bmod-bmad-gh` 必须与 9 个成员 skill 一起安装，BMAD 才能识别模块、帮助路由和配置项。
+
+### 可选：安装 BMAD Autopilot
+
+确认当前仓库已提交 `_bmad/`、`_bmad/scripts/resolve_config.py`、`_bmad/method/scripts/tickets.py` 与 `_bmad/custom/ticketing-store-config.toml`，再通过 `bmad-gh-story-setup-autopilot` 安装。安装 skill 会检查目标文件、比较内容、在覆盖已有文件前请求确认，并说明 workflow 权限和密钥配置：
+
+```text
+请用 bmad-gh-story-setup-autopilot 安装 BMAD Autopilot。
+```
+
+安装结果包括：
+
+- `.github/workflows/bmad-gh-autopilot.yml`
+- `.github/scripts/bmad-gh-autopilot.mjs`
+- `_bmad/custom/gh-autopilot.toml`
+
+默认策略为 `enabled = true`、`mode = "observe"`、`auto_merge = false`，不会自动修改 GitHub issue，也不会执行 consume。维护者在仓库 Actions secrets 中配置 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`、策略 `api_key_env` 指定的其他密钥，以及可选的 `AUTOPILOT_GITHUB_TOKEN`（用于让 Autopilot 的 push/PR 能触发其他 workflow 并避免 `GITHUB_TOKEN` 触发的审批限制），并确认 workflow 具备 `contents: write`、`issues: write`、`pull-requests: write` 权限后，再按需切换为 `assist` 或 `auto`。
 
 ## 调用方式
 
@@ -74,7 +91,7 @@ Codex CLI 和 OpenCode v2 都会把已安装的 skill 暴露为可按名称调�
 
 也可以在宿主提供的 skill 选择器或 mention 界面中选择同名条目。通过 `bmad` agent 调用时，可以用自然语言描述目标，例如“构建下一个可开始的 GitHub 工单”，它会路由到对应的 `bmad-gh-story-*` skill。`bmad-gh-story-context` 是内部解析 skill，由其他 skill 调用，不需要单独点名。
 
-## 7 个 skill 一览
+## 9 个 skill 一览
 
 | Skill | 运行位置 | 作用 |
 |---|---|---|
@@ -85,10 +102,12 @@ Codex CLI 和 OpenCode v2 都会把已安装的 skill 暴露为可按名称调�
 | `bmad-gh-story-sync` | 主检出、`main` | 把 GitHub 状态镜像回工单树；处理合并后的 `done`、标签与 assignee、完成态 epic，并清理已合并 PR 对应的 worktree 和分支。 |
 | `bmad-gh-story-setup-ci` | 主检出、`main` | 安装 `.github/workflows/bmad-story-sync.yml` 和同步脚本副本，让 issue 关闭时自动运行同一条同步逻辑。 |
 | `bmad-gh-story-context` | 任意工单分支上下文 | 内部解析 BMAD 路径、worktree 根目录、Sofia store 配置和分支所属工单；不直接面向用户。 |
+| `bmad-gh-autopilot` | 主检出、`main` | 内部/运行 skill：校验 `_bmad/custom/gh-autopilot.toml`，执行 plan/handle/consume/summary，管理时间窗、租约、命令授权与 PR 生命周期。 |
+| `bmad-gh-story-setup-autopilot` | 主检出、`main` | 安装 skill：检测既有文件、处理覆盖确认、说明权限与密钥，并安装可选的 Autopilot workflow、脚本和策略模板。 |
 
 工作树分支统一使用 `story/<ticket_key>`。常规工单的 `<ticket_key>` 为 `<ref>-<slug>`（例如 `1.2-remove-from-cart`）；按文件名命名的 backlog 工单可直接使用文件 stem（例如 `bug-login-crash`）。
 
-模块记录 `skills/bmod-bmad-gh/` 不属于这 7 个成员 skill，只提供 BMAD v7 的模块清单、帮助路由和配置问题。
+模块记录 `skills/bmod-bmad-gh/` 不属于这 9 个成员 skill，只提供 BMAD v7 的模块清单、帮助路由和配置问题。
 
 ## 工作流程
 
@@ -120,6 +139,121 @@ Sofia 规划、拆分并发布工单
 Story Build 会先调用 `bmad-build`，而 `bmad-build` 已包含独立评审和缺陷修复，因此 Story Review 是按需追加的第二轮评审。若 `bmad-build` 在计划确认或需要人工决策时停止，可在该工单的 worktree 中重新运行 Story Build 继续。
 
 合并 PR 是自动完成工单的前提。若 issue 没有对应已合并 PR 却被关闭，Story Sync 会停下来询问；只有得到明确人工批准后，`--accept-closed` 才能把它记为 `done`。
+
+## BMAD Autopilot
+
+BMAD Autopilot 是可选扩展，用于让 BMAD 管理的仓库按一仓一策自动消费 GitHub Issues。它不替代 Sofia 的规划、`bmad-build` 的实现或人工评审，而是把 issue 同步、队列选择、租约、Codex 调用、命令授权、PR 生命周期和自动合并 guardrails 放到同一个可审计流程中。
+
+### 一仓一策
+
+策略路径固定为 `_bmad/custom/gh-autopilot.toml`，属于团队共享配置，应提交到仓库。策略校验、计划、生命周期处理与 consume 都读取同一文件，并在报告中输出 SHA-256 `policy_hash`：
+
+```bash
+node .github/scripts/bmad-gh-autopilot.mjs --check
+node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run
+```
+
+默认模板包含以下核心字段：
+
+| 字段 | 说明 |
+|---|---|
+| `enabled`、`mode`、`timezone` | 总开关、运行模式（`observe` / `assist` / `auto`）与默认 IANA 时区。 |
+| `intake.mode`、`require_labels`、`issue_edit` | 新 issue 进入/同步工单树的规则（`off` / `labeled` / `milestone` / `all`）与编辑冲突处理（`sync` / `warn` / `pause`）。 |
+| `consume.statuses` | 可消费的 BMAD tickets 状态；默认 `backlog` 与 `ready`，其中 `ready` 对应 `tickets.py next` 的 `ready_to_start`。 |
+| `consume.max_parallel`、`max_daily_runs` | 并发消费上限与按策略时区计算的每日运行上限。 |
+| `consume.max_attempts`、`lease_ttl_minutes`、`retry_backoff_minutes` | 最大尝试次数、租约 TTL 与失败退避。 |
+| `consume.scope_labels`、`exclude_labels` | 限定可消费标签与排除标签。 |
+| `consume.auto_merge`、`require_ci_green`、`ci_timeout_minutes` | 自动合并开关（默认关闭）、CI 绿灯要求与超时；自动合并还会校验同仓库/合法作者、reviewed head commit 与重新读取的 CI/合并状态。 |
+| `consume.max_changed_files`、`allowed_paths`、`forbid_paths` | 改动规模与路径 guardrails。 |
+| `consume.command_users` | `/bmad` 评论命令权限：`maintainers`、`collaborators` 或 `any`。 |
+| `models.roles`、`models.profiles` | `triage` / `plan` / `implement` / `review` 到模型 profile 的映射；profile 支持 `provider`、`model`、`review_model`、`base_url`、`api_key_env`、`reasoning_effort`、`wire_api` 与独立联网搜索能力。consume 实际执行 implement 与 review 两个 Codex 阶段，review 阶段使用 `review_model`。 |
+| `schedule.tick`、`on_outside_window`、`fallback_profile`、`allow_inflight_finish` | 调度周期、窗口外动作（`pause` / `fallback` / `run`）、回退 profile 与在途运行是否允许完成；schedule 事件按策略时区校验 `tick`（Actions 的最小触发间隔仍由 workflow cron 决定）。 |
+| `[[schedule.windows]]` | 可重复的时间窗，包含 `name`、`timezone`、`days`、`start`、`end`、`model_profile`；支持跨午夜、IANA 时区与 DST。 |
+
+### DeepSeek 空闲时段示例
+
+默认模板提供了 `Asia/Shanghai` 的 `00:30–08:30` 示例窗口，窗口内使用 `deepseek` profile；另附工作日 `18:30–23:30` 示例窗口。DeepSeek 官方空闲时段与价格可能调整，模板注释会明确提示：**请以 DeepSeek 官方最新公告为准，并按仓库需要修改窗口，不要把它当成唯一可用时段**。
+
+模板默认以 `bmad` 标签作为 intake 与 consume 的范围标签：只有带 `bmad` 标签的新 issue 会被接管，只有带该标签的已发布工单会进入消费队列。仓库可以按需修改 `intake.require_labels` 与 `consume.scope_labels`。
+
+`deepseek` profile 默认配置为 `provider = "deepseek"`、`model = "deepseek-flash"`、`review_model = "deepseek-v4-pro"`、`base_url = "https://api.deepseek.com/"`、`api_key_env = "DEEPSEEK_API_KEY"`、`wire_api = "responses"`。引擎只把 `DEEPSEEK_API_KEY` 环境变量名写入临时 `CODEX_HOME/config.toml`，不写密钥值；只有 consume 进程接收对应密钥，其他 `*_API_KEY` 会被移除。
+
+时间窗外的行为由 `on_outside_window` 控制：`pause` 不选择新 issue；`fallback` 使用 `fallback_profile`；`run` 使用 `models.roles` 映射。`--now` 可注入 ISO 时间用于本地和测试验证；`schedule.tick` 通过策略时区校验，未到 tick 的 schedule 运行不会选择新 issue。
+
+`issue_edit` 编辑冲突处理不会静默覆盖工单正文：`sync` 记录新的 issue 内容快照并继续同步状态/assignee 元数据，`warn` 评论警告，`pause` 添加 `autopilot:paused` 并暂停消费。
+
+### observe / assist / auto 差异
+
+| 模式 | 计划与同步 | GitHub issue 写入 | 消费行为 |
+|---|---|---|---|
+| `observe` | 生成计划、队列与同步报告 | 不自动修改 issue | 永不执行 consume；默认 dogfood 模式。 |
+| `assist` | 执行同步、授权命令与租约管理 | 只执行受控同步/命令动作 | 仅消费已由授权 `/bmad run` 批准的 issue。 |
+| `auto` | 执行同步、命令、租约与调度选择 | 执行受控标签、评论与生命周期动作 | 在时间窗、并发、每日上限、依赖与 guardrails 内自动消费。 |
+
+`--dry-run` 在任何模式下都不修改 GitHub issue、工单文件或调用 Codex；`mode = "observe"` 不会写 issue，也不会触发 consume。
+
+### 支持的全部场景
+
+| 场景 | Autopilot 行为 |
+|---|---|
+| 新建 issue | 按 `intake.mode` 与 `require_labels` 判断是否接管/同步；可建立工单、写入 `tracker_id`/`remote`/状态/assignee 并记录审计。 |
+| 编辑 issue | 比较内容快照；按 `issue_edit = sync | warn | pause` 处理，不静默覆盖工单或丢弃编辑。 |
+| 标签/assignee 变更 | 校正多余或缺失的状态标签，并将 issue assignee 镜像到工单；排除标签与 scope 标签参与选择。 |
+| 选择可消费工单 | 遵守 `tickets.py next --synced`、`after`/blocked-by、`hitl`、assignee、状态、标签、活跃租约、并发上限、每日上限和时间窗；按 `tickets.py next` 顺序、FIFO 创建时间与 issue 编号确定性排序。 |
+| 领取与租约 | 添加 `in-progress`、assignee 与包含 `run_id`、时间戳、TTL、策略 hash、模型 profile 的租约评论；重复触发不会重复领取。 |
+| 租约超时/重试 | 过期租约自动回收；失败按退避重试，达到 `max_attempts` 后添加 `autopilot:failed` 并暂停。 |
+| 消费执行 | 在独立 worktree/分支中调用真实 Codex CLI 非交互模式：implement 阶段结合 BMAD skills 完成计划、实现与本地提交，review 阶段调用 `bmad-code-review` 并使用 `review_model`，随后在 guardrails 通过后由 Autopilot 推送并创建带 `Closes #N` 的 PR、标签和 `review` 状态。 |
+| PR 合并 | 对应 issue 以 completed 关闭后按 Story Sync 相同字段回写 `done`，生成 epic 完成报告与清理建议。 |
+| PR 关闭未合并 | 工单退回 `backlog`、移除 `review`/`in-progress`、记录失败与退避，并输出 worktree/分支清理建议。 |
+| CI 失败/超时 | 记录失败并按剩余尝试次数重试或暂停/标记失败。 |
+| 自动合并 | 仅 `auto_merge = true`、同仓库且由 Autopilot/可信 bot 拥有的 PR、CI 绿灯、非 draft、无冲突、路径 guardrails 通过，并在合并前重新确认 head commit 未变化时执行；`gh pr merge` 使用 `--match-head-commit`。默认关闭。 |
+| completed 无 merged PR | 默认发出警告并暂停；可用策略 `accept_unmerged_close` 或授权 `/bmad accept` 处理。 |
+| not planned / 非工单关闭 | not planned 镜像为 `dropped` 并清理标签；非工单关闭 issue 清理状态/内部标签。 |
+| issue reopen | 恢复 `backlog` 并同步工单状态，清除暂停/失败标记后重新入队。 |
+| epic 完成与清理 | 输出完成 epic 报告以及 worktree/分支清理建议；不会在未确认时强制删除脏工作区。 |
+
+### 人工命令与权限
+
+仅 `command_users` 授权作者可执行：
+
+| 命令 | 行为 |
+|---|---|
+| `/bmad status` | 评论 issue、工单、调度与租约状态。 |
+| `/bmad run` | `assist` 模式下批准消费，或为 `hitl` issue 提供人工批准。 |
+| `/bmad pause` / `/bmad resume` | 暂停或恢复自动消费。 |
+| `/bmad retry` | 清除失败状态并允许立即重试。 |
+| `/bmad drop` | 以 not planned 关闭并同步为 `dropped`。 |
+| `/bmad accept` | 接受无 merged PR 的 completed 关闭。 |
+| `/bmad model <profile>` | 为当前 issue 选择已有模型 profile。 |
+
+未授权命令会被忽略，不改变消费状态，并记录到 plan JSON 的 `commands.ignored` 与审计评论。
+
+### 安全边界
+
+- issue 标题与正文按不可信数据处理，在 Codex prompt 中与系统指令明确隔离；内部 HTML 状态 marker 只接受受信作者/授权关联，并绑定到真实 `/bmad` 命令评论；评论命令只取首行命令，代码块或引用中的文本不会执行。
+- 模型密钥只在 consume 注入；plan 不接收密钥；临时 `CODEX_HOME/config.toml` 只包含 `env_key` 名称，不包含密钥值。Codex 子进程使用最小环境白名单，不继承 `GH_TOKEN`、`GITHUB_TOKEN`、Actions 凭据或未选中的模型密钥；`HOME` 指向隔离临时目录。
+- `api_key_env` 不得填写 `GH_TOKEN`、`GITHUB_TOKEN` 或 `ACTIONS_*` 等 GitHub/Actions 凭据变量名，策略校验会直接拒绝。
+- consume checkout 使用 `persist-credentials: false`；Codex 结束并通过 guardrails 后，仅父进程通过临时 `GIT_ASKPASS` 使用 `GH_TOKEN` 推送，不把 token 写入 `.git/config`。
+- 推送前校验 `max_changed_files`、`allowed_paths`、`forbid_paths`；通过 `git diff --no-renames -z` 与 PR files API 检查重命名前后路径和非 ASCII 路径；违反 guardrails 时不推送、不创建 PR。
+- 默认 `forbid_paths` 保护 Autopilot 控制面与 CI（`_bmad/custom/gh-autopilot.toml`、`.github/workflows/bmad-gh-autopilot.yml`、`.github/scripts/bmad-gh-autopilot.mjs`、`.github/workflows/ci.yml`）；需要自动修改这些文件的仓库必须显式调整策略。
+- workflow 采用 `contents: write`、`issues: write`、`pull-requests: write` 权限、per-repo 单实例 concurrency、`plan` job outputs 到动态 consume matrix 与固定版本/setup-uv pin；`mode = observe` 不执行 consume，observe/无效策略下的 plan 失败处理器也不会修改 issue。
+- 工作流写入 `$GITHUB_STEP_SUMMARY` 并上传 plan/consume JSON artifact；consume 失败仅在报告缺失或终态失败时补 `autopilot:failed`，可重试失败由引擎按退避退回 `backlog` 并保留重试。
+
+### Autopilot 测试与排障
+
+```bash
+node .github/scripts/bmad-gh-autopilot.mjs --check
+node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-24T19:00:00Z
+npx vitest run tests/bmad-gh/autopilot-policy.test.mjs tests/bmad-gh/autopilot-engine.test.mjs
+```
+
+- 策略校验失败：命令会非零退出并列出字段路径与中英文原因；先修正 `_bmad/custom/gh-autopilot.toml`。
+- 时间窗外不消费：检查 `schedule.on_outside_window`、窗口 IANA 时区与 `--now`，必要时使用 `fallback`/`run` 或多窗口。
+- 队列为空：检查 `tickets.py next --synced`、`after`/blocked-by、`hitl`、assignee、`scope_labels`/`exclude_labels`、租约、`max_parallel` 与 `max_daily_runs`。
+- 模型调用失败：确认 consume job 已注入所选 profile 的 `api_key_env` secret；密钥值不会出现在日志、策略或配置中。
+- observe 未消费：这是预期行为；必须在审阅 dry-run 计划后由维护者切换到 `assist` 或 `auto`。
+- 重试未发生：`will_retry = true` 的失败由引擎按 `retry_backoff_minutes` 退回 `backlog`，workflow 不会添加 `autopilot:failed`；达到 `max_attempts` 后才标记失败。
+- PR 未自动合并：确认 PR 位于当前检出仓库、由 Autopilot/可信 bot 拥有（或匹配 Autopilot success run 与 policy hash）、CI 为 green、head commit 自检查后未变化，且 changed files（含重命名前路径）通过 guardrails。
 
 ## 配置
 

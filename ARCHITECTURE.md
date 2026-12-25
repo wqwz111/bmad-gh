@@ -1,13 +1,14 @@
 # 仓库架构
 
-本仓库用一个规范 skill 目录同时服务 Codex、OpenCode v2 和 BMAD v7，并把 GitHub 工单生命周期接到 BMAD v7 工单树上。
+本仓库用一个规范 skill 目录同时服务 Codex、OpenCode v2 和 BMAD v7，并把 GitHub 工单生命周期接到 BMAD v7 工单树上；可选的 BMAD Autopilot 在同一套 skill 入口中扩展自动消费、租约、模型 profile、时间窗与 PR guardrails。
 
 ## 单一事实源：`skills/`
 
 - `skills/bmod-bmad-gh/` 是 BMAD v7 模块记录目录，包含 `bmod.toml`、占位 `SKILL.md` 与 `help/routing.toml`；它声明模块版本、来源、成员 skill、依赖和 `modules.bmad-gh.worktree_root` 配置问题。
-- 7 个成员 skill 分别是 `bmad-gh-story-init`、`bmad-gh-story-build`、`bmad-gh-story-open-pr`、`bmad-gh-story-review`、`bmad-gh-story-sync`、`bmad-gh-story-setup-ci` 与 `bmad-gh-story-context`。
+- 9 个成员 skill 分别是 `bmad-gh-story-init`、`bmad-gh-story-build`、`bmad-gh-story-open-pr`、`bmad-gh-story-review`、`bmad-gh-story-sync`、`bmad-gh-story-setup-ci`、`bmad-gh-story-context`、`bmad-gh-autopilot` 与 `bmad-gh-story-setup-autopilot`。
 - 每个成员 skill 目录自包含 `SKILL.md` 和 `bmod.toml`；跨 skill 共用逻辑通过调用 `bmad-gh-story-context` 实现，不复制文件。
 - `skills/bmad-gh-story-sync/assets/bmad-story-sync.yml` 与 `scripts/sync-github-status.mjs` 是 Story Sync CI 与脚本的规范来源；`.github/` 下的安装文件是它们的逐字节副本。
+- `skills/bmad-gh-autopilot/` 自包含 `SKILL.md`、`bmod.toml`、`scripts/autopilot.mjs`、`assets/bmad-gh-autopilot.yml` 与 `assets/gh-autopilot.toml`；策略校验、调度、队列、租约、命令、生命周期、PR guardrails 与 Codex consume 都在单文件脚本中实现。安装 skill `bmad-gh-story-setup-autopilot` 只负责调用安装流程，不复制 Autopilot 文件。
 
 ## 宿主适配层
 
@@ -36,6 +37,7 @@
 - `_bmad/config.toml`：setup 管理的团队配置，当前包含 `core.output_folder`、`modules.method.repo_topology` 和 `modules.bmad-gh.worktree_root`。
 - `_bmad/scripts/`、`_bmad/method/scripts/`：BMAD v7 解析、配置、渲染和工单 CLI 脚本。
 - `_bmad/custom/ticketing-store-config.toml`：团队共享的 Sofia store 配置，当前为 GitHub Issues store，`repo = ""` 使用当前仓库。
+- `_bmad/custom/gh-autopilot.toml`：团队共享的一仓一策；默认 `enabled = true`、`mode = "observe"`、`auto_merge = false`，含 `Asia/Shanghai` 的 DeepSeek 空闲时段示例窗口。
 - `_bmad/custom/rules.toml`：跨 skill 的团队规则，只给支持 `persistent_facts` 的 agent/workflow surface 注入简体中文产物规则。
 - `_bmad/custom/config.user.toml`、`_bmad/custom/*.user.toml`、`_bmad/custom/bmad-state.user.toml`：个人配置和状态，不提交。
 - `_bmad/render/`：按宿主和 skill 渲染出的临时 workflow，不提交。
@@ -51,6 +53,8 @@
 - `tests/packaging.test.mjs` 验证 Codex/OpenCode/npm 打包契约、manifest 版本一致性、frontmatter 解析、宿主边界、禁用标记、上游引用隔离与仓库文档。
 - `tests/bmad-gh/skills.test.mjs` 验证 BMAD v7 skill 布局、模块记录、唯一性、路由、workflow 固定 SHA、Story Sync 安装副本以及版本一致性。
 - `tests/bmad-gh/sync-github-status.test.mjs` 验证同步计划、状态/标签映射、worktree/分支匹配、v2 issue map 接管和真实 CLI 入口；CLI 测试通过临时假 `uv`/`gh` 在隔离 PATH 上运行，不依赖网络。
+- `tests/bmad-gh/autopilot-policy.test.mjs` 验证策略解析/schema、跨午夜/DST/多时区、窗口外动作、DeepSeek 示例和 Codex profile 参数/配置。
+- `tests/bmad-gh/autopilot-engine.test.mjs` 验证选择优先级、blocked/after、hitl、assignee、并行/每日上限、租约回收、重试退避、命令授权、issue/PR 生命周期、auto_merge guardrails 与 fake `gh`/`uv`/`codex` 端到端。
 
 ## GitHub Actions 分工
 
@@ -67,6 +71,14 @@
 - 权限为 `contents: write`、`issues: write`、`pull-requests: read`。
 - 运行 `.github/scripts/bmad-story-sync.mjs --issue "$ISSUE_NUMBER" --event-repo "$GITHUB_REPOSITORY"`，只暂存报告中的 `changed_files` 并提交推送；CI 运行在 GitHub runner 中，不清理开发机 worktree。
 - 它和 `.github/workflows/ci.yml` 使用相同的 `astral-sh/setup-uv` 固定提交；与手工 Story Sync 共用同一脚本逻辑。
+
+### `.github/workflows/bmad-gh-autopilot.yml`
+
+- 由 `bmad-gh-story-setup-autopilot` 安装，触发 `issues`（opened/edited/labeled/unlabeled/reopened/closed/assigned/unassigned）、`issue_comment`、`pull_request`（closed/synchronize/reopened/ready_for_review）、每 30 分钟 `schedule` 与 `workflow_dispatch`。
+- 权限为 `contents: write`、`issues: write`、`pull-requests: write`；concurrency group 以 `github.repository` 为维度且不取消进行中运行，保证每仓库单实例调度。
+- `plan` job 调用 `.github/scripts/bmad-gh-autopilot.mjs plan` 执行同步、命令、租约回收与选择，生成 `mode`、`max_parallel`、`has_issues` 和动态 matrix 并映射为 job outputs，写 `$GITHUB_STEP_SUMMARY` 并上传 plan artifact；工单镜像只提交 `sync.changed_files` 列出的文件；`mode = observe` 时 `has_issues=false`，consume job 不运行，observe/无效策略的 plan 失败处理器不修改 issue。
+- `consume` job 按选中 issue 动态 matrix 运行，最多 `max_parallel`；checkout 关闭凭证持久化，安装固定版本 Codex CLI、BMAD v7.2.1 与固定提交的 bmad-gh 插件，只在 consume 步骤注入模型密钥与可选 `AUTOPILOT_GITHUB_TOKEN`（用于让 Autopilot push/PR 触发 CI）。`autopilot.mjs consume` 使用最小环境白名单运行 implement/review 两个 Codex 阶段（review 使用 `review_model`），由父进程校验路径 guardrails、用临时 `GIT_ASKPASS` 推送并创建 PR；可重试失败由引擎退避重试，workflow 仅对报告缺失或终态失败补充 `autopilot:failed`。
+- 与 `.github/workflows/ci.yml` 及 Story Sync 模板使用同一 `setup-uv` 固定提交；所有 actions 都固定到完整 SHA 并带 tag 注释。
 
 ## 扩展新宿主
 

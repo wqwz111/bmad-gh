@@ -21,12 +21,14 @@ const SKILLS_ROOT = join(REPO_ROOT, 'skills');
 const RECORD = 'bmod-bmad-gh';
 const EXPECTED_SKILLS = [
   'bmod-bmad-gh',
+  'bmad-gh-autopilot',
   'bmad-gh-story-build',
   'bmad-gh-story-context',
   'bmad-gh-story-init',
   'bmad-gh-story-open-pr',
   'bmad-gh-story-review',
   'bmad-gh-story-setup-ci',
+  'bmad-gh-story-setup-autopilot',
   'bmad-gh-story-sync',
 ];
 const LEGACY_HOST = ['cl', 'aude'].join('');
@@ -492,6 +494,9 @@ describe('OpenCode package packaging', () => {
     expect(packaged.has('index.js')).toBe(true);
     expect(packaged.has('skills/bmad-gh-story-sync/scripts/sync-github-status.mjs')).toBe(true);
     expect(packaged.has('skills/bmad-gh-story-sync/assets/bmad-story-sync.yml')).toBe(true);
+    expect(packaged.has('skills/bmad-gh-autopilot/scripts/autopilot.mjs')).toBe(true);
+    expect(packaged.has('skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml')).toBe(true);
+    expect(packaged.has('skills/bmad-gh-autopilot/assets/gh-autopilot.toml')).toBe(true);
     expect(packaged.has('skills/bmod-bmad-gh/help/routing.toml')).toBe(true);
     expect(packaged.has('package.json')).toBe(true);
     expect(packaged.has('README.md')).toBe(true);
@@ -607,7 +612,7 @@ describe('repository hygiene and host boundaries', () => {
       '[`uv`](https://docs.astral.sh/uv/)',
       'BMAD v7.2.1+',
       '## 调用方式',
-      '## 7 个 skill 一览',
+      '## 9 个 skill 一览',
       '## 工作流程',
       '## 配置',
       'modules.bmad-gh.worktree_root',
@@ -628,6 +633,10 @@ describe('repository hygiene and host boundaries', () => {
       'bmad-gh-story-sync',
       'bmad-gh-story-setup-ci',
       'bmad-gh-story-context',
+      'bmad-gh-autopilot',
+      'bmad-gh-story-setup-autopilot',
+      'gh-autopilot.toml',
+      'bmad-gh-autopilot.yml',
       '## GitHub 布局',
       '## 标签',
       '## 状态生命周期',
@@ -704,6 +713,8 @@ describe('repository-native documentation', () => {
         '_bmad-output/initiative-*/',
         'Sofia',
         'bmad-story-sync.yml',
+        'bmad-gh-autopilot',
+        'gh-autopilot.toml',
       ],
       'CONTRIBUTING.md': [
         'npm ci',
@@ -717,6 +728,9 @@ describe('repository-native documentation', () => {
         'package.json',
         'package-lock.json',
         'skills/bmod-bmad-gh/bmod.toml',
+        'gh-autopilot.toml',
+        'bmad-gh-story-setup-autopilot',
+        'autopilot.mjs',
         'SemVer',
         'gh release create',
       ],
@@ -731,9 +745,22 @@ describe('repository-native documentation', () => {
         'CODEX_HOME',
         'OpenCode v2',
         '--dry-run',
+        'autopilot-policy.test.mjs',
+        'autopilot-engine.test.mjs',
+        'DEEPSEEK_API_KEY',
         '真实发布',
       ],
-      'REVIEW.md': ['版本一致性', '宿主边界', '中文', '上游引用', 'Story Sync', 'review=high'],
+      'REVIEW.md': [
+        '版本一致性',
+        '宿主边界',
+        '中文',
+        '上游引用',
+        'Story Sync',
+        'BMAD Autopilot',
+        'auto_merge',
+        'CODEX_HOME',
+        'review=high',
+      ],
       'GLOSSARY.md': [
         'BMAD',
         'Sofia',
@@ -754,6 +781,11 @@ describe('repository-native documentation', () => {
         'Story Review',
         'Story Setup CI',
         'Story Context',
+        'BMAD Autopilot',
+        '一仓一策',
+        'observe',
+        'lease',
+        'model profile',
         'OpenCode v2',
         'Codex plugin',
         'bmod',
@@ -767,6 +799,9 @@ describe('repository-native documentation', () => {
         '_bmad-output/',
         '.github/workflows/ci.yml',
         '.github/workflows/bmad-story-sync.yml',
+        'bmad-gh-autopilot',
+        'bmad-gh-autopilot.yml',
+        '_bmad/custom/gh-autopilot.toml',
         '扩展新宿主',
       ],
     };

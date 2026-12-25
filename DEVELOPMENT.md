@@ -1,52 +1,58 @@
-# Development Guide
+# 开发指南
 
-## Prerequisites
+## 环境前提
 
-- [Node.js](https://nodejs.org/) v22+ (Vitest 5 requires Node 22.12+; CI runs Node 26)
-- [`uv`](https://docs.astral.sh/uv/) to run BMad's validators and to exercise the module in a BMad v7 project
+- [Node.js](https://nodejs.org/) v22+（Vitest 5 需要 Node 22.12+；CI 使用 Node 26）。
+- npm，用于 `npm ci`、`npm run check` 与 `npm test`。
+- [`uv`](https://docs.astral.sh/uv/)，用于 BMAD validators 和 v7 工单脚本。
+- `gh` CLI 2.94+；只在执行 Autopilot 真实 plan/consume 或人工 GitHub 联调时需要。
+- 可选：Codex CLI，用于 Autopilot `consume` 的非交互调用；单元测试使用 fake `codex`，不会访问真实模型。
 
-## Setup
+## 初始化
 
 ```bash
-npm install
+npm ci
 ```
 
-## Scripts
+## 脚本
 
-| Command | Description |
+| 命令 | 说明 |
 |---|---|
-| `npm test` | Run all Vitest suites once |
-| `npm run test:watch` | Run Vitest in watch mode |
-| `npm run check` | Run the Biome linter and formatter check |
+| `npm test` | 一次运行全部 Vitest 测试。 |
+| `npm run test:watch` | 监听模式运行 Vitest。 |
+| `npm run check` | 运行 Biome 检查与格式校验。 |
 
-## Testing
+## 测试
 
-Tests live in `tests/`:
+测试位于 `tests/`：
 
 ```text
 tests/
   bmad-gh/
-    skills.test.mjs             # Skill layout, self-containment, bmod.toml, routing, versions, workflow pins
-    sync-github-status.test.mjs # Sync planning, legacy v2 adoption, and CLI modes with fake uv/gh executables
-  packaging.test.mjs            # Codex/OpenCode v2/npm packaging, YAML parsing, host boundaries, docs checks
+    skills.test.mjs             # skill 布局、自包含、bmod.toml、路由、版本、workflow pin 与安装副本
+    sync-github-status.test.mjs # Story Sync 计划、旧 v2 接管与 fake uv/gh CLI 边界
+    autopilot-policy.test.mjs   # 策略解析/校验、时区、跨午夜、DST、窗口外动作与 Codex profile 构造
+    autopilot-engine.test.mjs   # 选择、租约、命令授权、生命周期、guardrails 与 fake gh/uv/codex 端到端
+  packaging.test.mjs            # Codex/OpenCode v2/npm 打包、YAML 解析、宿主边界、文档与上游隔离
 ```
 
-Run a specific file:
+运行单个文件：
 
 ```bash
+npx vitest run tests/bmad-gh/autopilot-policy.test.mjs
+npx vitest run tests/bmad-gh/autopilot-engine.test.mjs
 npx vitest run tests/bmad-gh/sync-github-status.test.mjs
+npx vitest run tests/bmad-gh/skills.test.mjs
 npx vitest run tests/packaging.test.mjs
 ```
 
-The CLI tests put temporary `uv` and `gh` executables first on `PATH`. They cover the real script entrypoint without
-network access: full dry runs, single-issue sync, event-repository matching, accepted manual closes, legacy v2 issue-map
-adoption, clear non-v7 failure, and non-GitHub store handling.
+CLI 测试把临时 fake `uv`、`gh`、`codex` 可执行文件放到 `PATH` 前面，驱动真实脚本入口而不访问网络。覆盖 Story Sync 的 dry-run、单 issue 同步、事件仓库匹配、人工接受关闭、旧 issue map 接管和非 GitHub store；也覆盖 Autopilot 的 `--check`、`plan`、`handle`、`consume`、时间窗、租约恢复、命令权限、PR 生命周期、模型密钥隔离与失败退避。
 
-### BMad v7 validators
+### BMAD v7 validators
 
-BMad v7 ships two deterministic validators. `validate_manifests.py` checks the module record, member lists, help
-routing, required skills, and retired metadata. `validate_skills.py --strict` lints each skill's frontmatter, naming,
-paths, scripts, and template expressions. CI runs both against BMad v7.2.1. Run them locally from a BMad v7 checkout:
+BMAD v7 提供两个确定性校验器。`validate_manifests.py` 校验模块记录、成员列表、帮助路由、必需 skill 和已退役元数据；
+`validate_skills.py --strict` 校验每个 skill 的 frontmatter、命名、引用路径、脚本与模板表达式。CI 针对 BMAD v7.2.1 运行两者。
+本地可从固定 v7 检出运行：
 
 ```bash
 git clone --depth 1 --branch v7.2.1 https://github.com/bmad-code-org/BMAD-METHOD.git /tmp/bmad-method
@@ -54,63 +60,80 @@ uv run /tmp/bmad-method/skills/core-tools/bmad/scripts/validate_manifests.py --p
 for skill in skills/*/; do uv run /tmp/bmad-method/tools/validate_skills.py --strict "$skill"; done
 ```
 
-The installed BMAD cache also includes `validate_manifests.py`; any equivalent BMad v7 checkout can run the same
-commands. When moving to a newer BMad v7 release, update the pin and tag comment in `.github/workflows/ci.yml`, the
-README's prerequisite version, and the `required_skills` / `recommended_skills` versions in
-`skills/bmod-bmad-gh/bmod.toml`.
+已安装的 BMAD 缓存也包含 `validate_manifests.py`；任意等价的 BMAD v7 检出都可以运行同一组命令。升级到更高 BMAD v7
+版本时，同步更新 `.github/workflows/ci.yml` 的 pin 与 tag 注释、README 的前置版本，以及
+`skills/bmod-bmad-gh/bmod.toml` 中 `required_skills` / `recommended_skills` 的版本。
+
+### 配置与自定义校验
+
+```bash
+uv run _bmad/scripts/resolve_config.py --project-root . --check
+for skill in "$HOME"/.codex/plugins/cache/bmad/*/*/skills/*; do
+  [ -f "$skill/customize.toml" ] || continue
+  uv run _bmad/scripts/resolve_customization.py --skill "$skill" --project-root . --check
+done
+```
 
 ### Workflow pins
 
-Every action in `.github/workflows/ci.yml` and `skills/bmad-gh-story-sync/assets/bmad-story-sync.yml` is pinned to a
-full 40-character commit SHA with its tag in a trailing comment. The two workflows pin the same `astral-sh/setup-uv`
-commit, and the BMad checkout is pinned to the v7.2.1 commit. A tag can move; a commit cannot. To resolve a tag:
+`.github/workflows/ci.yml`、`skills/bmad-gh-story-sync/assets/bmad-story-sync.yml` 与
+`skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml` 中的每个 action 都必须固定到完整 40 位提交 SHA，并在行尾保留
+`# vN...` tag 注释。三个 workflow 固定相同的 `astral-sh/setup-uv` 提交，BMAD 检出固定到 v7.2.1 提交。
+
+Autopilot workflow 中的 npm 包也固定版本：Codex CLI 为 `@openai/codex@0.180.0`，BMAD 为 `bmad-method@7.2.1`，
+`bmad-gh` 插件通过完整提交 `a0e9579778a1f5f4a7d0abe9f07f6e523ec0e91b # v0.1.0` 安装。tag 可能移动，提交不会。
 
 ```bash
 gh api repos/<owner>/<repo>/commits/<tag> --jq .sha
 ```
 
-`tests/bmad-gh/skills.test.mjs` rejects tags, missing tag comments, and mismatched `setup-uv` pins.
+`tests/bmad-gh/skills.test.mjs` 会拒绝 tag、缺少 tag 注释和 `setup-uv` pin 不一致。
 
-## Linting and formatting
+## 代码检查与格式化
 
-This repository uses [Biome](https://biomejs.dev/) for JavaScript. `biome.json` checks `.opencode/**/*.js`,
-`skills/**/*.mjs`, and `tests/**/*.mjs` with 2-space indentation, 100-column lines, single quotes, trailing commas,
-and semicolons.
+本仓库使用 [Biome](https://biomejs.dev/) 检查 `.opencode/**/*.js`、`skills/**/*.mjs` 与 `tests/**/*.mjs`，
+格式为 2 空格缩进、100 列、单引号、尾随逗号与分号。
 
 ```bash
 npx biome check --write .
 npm run check
 ```
 
-## Version consistency
+## Version consistency（版本一致性）
 
-One SemVer version must stay aligned across every release surface:
+当前版本 `0.1.0` 必须同时匹配以下声明：
 
-| File | Field |
+| 文件 | 字段 |
 |---|---|
 | `.codex-plugin/plugin.json` | `version` |
 | `.agents/plugins/marketplace.json` | `plugins[0].version` |
 | `package.json` | `version` |
-| `package-lock.json` | root `version` and `packages[""].version` |
+| `package-lock.json` | 根 `version` 与 `packages[""].version` |
 | `skills/bmod-bmad-gh/bmod.toml` | `[bmod]` `version` |
 
-The repository name, plugin name, npm package name, and `[bmod] code` are all `bmad-gh`. `tests/packaging.test.mjs` and
-`tests/bmad-gh/skills.test.mjs` check these values together. BMad update checks read `bmod.toml` from `main`, so users see
-a new version as soon as a release is merged.
+仓库名、插件名、npm 包名与 `[bmod] code` 都是 `bmad-gh`。`tests/packaging.test.mjs` 与
+`tests/bmad-gh/skills.test.mjs` 会一起校验这些值。BMAD 更新检查读取 `main` 上的 `bmod.toml`，因此合并新版本后用户即可看到更新。
 
-## Project structure
+## 项目结构
 
 ```text
 bmad-gh/
-├── .agents/plugins/marketplace.json       # Codex local marketplace catalog
-├── .codex-plugin/plugin.json              # Codex plugin manifest
-├── .github/workflows/ci.yml               # npm checks/tests + BMad v7 validators
-├── .opencode/plugins/bmad-gh.js            # OpenCode v2 plugin: id + setup(ctx) skill transform
-├── index.js                                # OpenCode 2 plugin-directory entrypoint
-├── package.json                            # OpenCode/npm package metadata and test scripts
-├── package-lock.json                       # Locked development dependencies and package metadata
-├── skills/                                 # Canonical BMad v7 skills for every host
-│   ├── bmod-bmad-gh/                       # Module record: bmod.toml, SKILL.md, help/routing.toml
+├── .agents/plugins/marketplace.json             # Codex 本地 marketplace
+├── .codex-plugin/plugin.json                    # Codex 插件清单
+├── .github/workflows/ci.yml                     # npm 检查/测试 + BMAD v7 validators
+├── .github/workflows/bmad-gh-autopilot.yml       # 仓库 dogfood 的 Autopilot workflow 副本
+├── .github/scripts/bmad-gh-autopilot.mjs         # 自包含 Autopilot 引擎副本
+├── .opencode/plugins/bmad-gh.js                 # OpenCode v2 插件：id + setup(ctx) skill transform
+├── index.js                                     # OpenCode 2 插件目录入口
+├── package.json                                 # npm 元数据与测试脚本
+├── package-lock.json                            # 锁定的开发依赖与包元数据
+├── skills/                                      # 所有宿主共用的唯一事实源
+│   ├── bmod-bmad-gh/                            # 模块记录：bmod.toml、SKILL.md、help/routing.toml
+│   ├── bmad-gh-autopilot/
+│   │   ├── assets/bmad-gh-autopilot.yml         # Actions 模板
+│   │   ├── assets/gh-autopilot.toml             # 默认一仓一策（observe）
+│   │   └── scripts/autopilot.mjs                # 策略/调度/计划/生命周期/consume 引擎
+│   ├── bmad-gh-story-setup-autopilot/           # 用户可调用的安装 skill
 │   ├── bmad-gh-story-init/
 │   ├── bmad-gh-story-build/
 │   ├── bmad-gh-story-open-pr/
@@ -118,34 +141,32 @@ bmad-gh/
 │   ├── bmad-gh-story-setup-ci/
 │   ├── bmad-gh-story-context/
 │   └── bmad-gh-story-sync/
-│       ├── assets/bmad-story-sync.yml       # GitHub Actions template
-│       └── scripts/sync-github-status.mjs   # GitHub -> BMad ticket tree sync
+│       ├── assets/bmad-story-sync.yml            # Story Sync Actions 模板
+│       └── scripts/sync-github-status.mjs        # GitHub → BMAD 工单树同步
 ├── tests/
 ├── README.md
 ├── DEVELOPMENT.md
 └── LICENSE
 ```
 
-Every skill directory is self-contained. Do not copy files between skills or point one skill at another skill's files.
-Shared steps belong in `bmad-gh-story-context`, which the other skills invoke by name.
+每个 skill 目录必须自包含。不得在 skill 之间复制文件，也不得让一个 skill 指向另一个 skill 的文件。共享步骤放在
+`bmad-gh-story-context`，由其他 skill 按名称调用；Autopilot 的运行和策略资产全部留在 `bmad-gh-autopilot` 内。
 
-## Extending to another host
+## Extending to another host（扩展新宿主）
 
-The `skills/` tree is the source of truth. A new host adapter should register that tree without copying it:
+`skills/` 树是唯一事实源。新宿主适配器应注册该目录而不复制内容：
 
-1. Add the host's manifest or marketplace files in a host-specific directory, using the same `bmad-gh` name and
-   synchronized version.
-2. Add a loader that discovers every directory under `skills/` containing `SKILL.md`. For a host with a transform API,
-   register `{ id, name, description, path, content }` with frontmatter removed from `content`. For other hosts, use
-   the host's own discovery interface without copying skill files.
-3. Parse YAML frontmatter with correct single-quoted apostrophe handling (`''` becomes `'`) and double-quoted escapes.
-4. Add packaging tests for the new manifest, loader, idempotent registration, and npm/package file inclusion.
-5. Update this guide and README installation instructions. Keep Codex and OpenCode installation behavior intact.
+1. 在宿主专属目录增加清单或 marketplace 文件，使用相同的 `bmad-gh` 名称与同步版本。
+2. 增加发现 `skills/` 下所有包含 `SKILL.md` 目录的加载器。对提供 transform API 的宿主，注册
+   `{ id, name, description, path, content }`，并从 `content` 去除 frontmatter；其他宿主使用自身发现接口，不复制 skill 文件。
+3. 正确解析 YAML frontmatter，包括单引号 `''` 转义、双引号转义、块标量与 BOM。
+4. 增加新清单、加载器、幂等注册与 npm/包文件包含测试。
+5. 更新本指南与 README 安装说明，保持 Codex 与 OpenCode 安装行为不变。
 
-## Trying the plugin in a BMad v7 project
+## 在 BMAD v7 项目中试用
 
-Create a disposable git repository, install BMad v7 core tools and method for your Codex or OpenCode v2 host, then
-install this plugin with the Codex marketplace, OpenCode v2 plugin command, or the BMAD module command:
+创建一次性 Git 仓库，为 Codex 或 OpenCode v2 安装 BMAD v7 core tools 与 method，再通过 Codex marketplace、
+OpenCode v2 插件命令或 BMAD 模块命令安装本插件：
 
 ```bash
 mkdir /tmp/bmad-gh-demo
@@ -155,12 +176,24 @@ npx bmad-method install -d . -m core-tools,method
 npx skills add "$OLDPWD/skills" --skill '*'
 ```
 
-For OpenCode v2, install the package from Git and restart OpenCode:
+OpenCode v2 从 Git 安装并从宿主重启：
 
 ```bash
 opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"
 ```
 
-Then ask the `bmad` agent to run `bmad setup bmad-gh`. Story Init needs a GitHub repository for Sofia's GitHub store;
-without one, you can still confirm that `bmad` lists the module and routes to its skills. Running the plugin through the
-Codex or OpenCode loader also validates skill discovery without touching GitHub.
+随后让 `bmad` agent 执行 `bmad setup bmad-gh`。Story Init 需要带 GitHub 仓库的 Sofia store；没有 GitHub 仓库时，仍可确认
+`bmad` 能列出模块并把请求路由到对应 skill。通过 Codex 或 OpenCode loader 运行插件也能验证 skill 发现而不触碰 GitHub。
+
+## Autopilot 本地验证
+
+Autopilot 的默认策略固定为 `_bmad/custom/gh-autopilot.toml`，默认 `mode = "observe"`。在提交或发 PR 前从仓库根目录执行：
+
+```bash
+node .github/scripts/bmad-gh-autopilot.mjs --check
+node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-24T19:00:00Z
+uv run _bmad/scripts/resolve_config.py --project-root . --check
+```
+
+本地 `--dry-run` 只读取策略、BMAD 工单与 GitHub Issues，不修改 issue、工单或调用 Codex；离线环境改用
+`npx vitest run tests/bmad-gh/autopilot-policy.test.mjs tests/bmad-gh/autopilot-engine.test.mjs` 中的 fake 边界。

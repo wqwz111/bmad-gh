@@ -4,12 +4,14 @@ version = "0.1.0"
 update_source = "github:wqwz111/bmad-gh/skills"
 changelog_url = "https://github.com/wqwz111/bmad-gh/blob/main/README.md"
 skills = [
+  "bmad-gh-autopilot",
   "bmad-gh-story-init",
   "bmad-gh-story-build",
   "bmad-gh-story-open-pr",
   "bmad-gh-story-review",
   "bmad-gh-story-sync",
   "bmad-gh-story-setup-ci",
+  "bmad-gh-story-setup-autopilot",
   "bmad-gh-story-context",
 ]
 required_skills = [
@@ -25,11 +27,12 @@ pre_install_message = '''
 bmad-gh requires BMad v7.2.1 or later with the Method module, Sofia's GitHub Issues store, the gh CLI (2.94+), Node.js 22+, and uv. This plugin supports BMad v7 only and is not compatible with BMad v6.
 '''
 post_install_message = '''
-bmad-gh is ready. Next: run Story Init (`bmad-gh-story-init`) from the main checkout. It connects Sofia's ticket tree to GitHub Issues and can adopt a legacy v2 issue map. Then build stories with Story Build (`bmad-gh-story-build`).
+bmad-gh is ready. Next: run Story Init (`bmad-gh-story-init`) from the main checkout. It connects Sofia's ticket tree to GitHub Issues and can adopt a legacy v2 issue map. Then build stories with Story Build (`bmad-gh-story-build`), or install optional issue automation with Story Setup Autopilot (`bmad-gh-story-setup-autopilot`).
 '''
 tour_highlights = [
   { skills = ["bmad-gh-story-build"], text = "**One Story, One Worktree, One PR** — claim a ticket's GitHub issue, build it with `bmad-build` in its own git worktree, and open a PR that closes the issue" },
   { skills = ["bmad-gh-story-sync", "bmad-gh-story-setup-ci"], text = "**Done Means Merged** — Story Sync marks a ticket `done` after a merged PR closes its issue, or records an explicit user-approved manual close, then syncs by hand or through a GitHub Actions workflow" },
+  { skills = ["bmad-gh-autopilot", "bmad-gh-story-setup-autopilot"], text = "**Optional Autopilot** — a per-repository policy plans, synchronizes, leases and consumes ready issues only inside configured windows, with model keys isolated to consume" },
 ]
 
 # Asked by `bmad setup bmad-gh`. Skills read the answer as modules.bmad-gh.worktree_root.

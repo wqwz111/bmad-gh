@@ -1,0 +1,9 @@
+[skill]
+bmod = "bmod-bmad-gh"
+source = "github:wqwz111/bmad-gh/skills"
+
+[skill.help]
+phase = "anytime"
+when = "把可选的 BMAD Autopilot workflow、脚本和策略模板安装到当前仓库"
+not_when = "只需要 Story Sync CI，或仓库没有 GitHub Actions 权限"
+writes = ".github/workflows/bmad-gh-autopilot.yml, .github/scripts/bmad-gh-autopilot.mjs, _bmad/custom/gh-autopilot.toml"

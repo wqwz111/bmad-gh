@@ -1,0 +1,9 @@
+[skill]
+bmod = "bmod-bmad-gh"
+source = "github:wqwz111/bmad-gh/skills"
+
+[skill.help]
+phase = "anytime"
+when = "运行、审计或安装 BMAD Autopilot，校验一仓一策、计划队列、管理租约与受控消费"
+not_when = "没有 GitHub Issues store，或仓库未提交 _bmad/ 与 GitHub Actions"
+writes = ".github/workflows/bmad-gh-autopilot.yml, .github/scripts/bmad-gh-autopilot.mjs, _bmad/custom/gh-autopilot.toml"
