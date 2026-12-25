@@ -75,7 +75,7 @@ npx skills add wqwz111/bmad-gh/skills --skill '*'
 - `.github/scripts/bmad-gh-autopilot.mjs`
 - `_bmad/custom/gh-autopilot.toml`
 
-默认策略为 `enabled = true`、`mode = "observe"`、`auto_merge = false`，不会自动修改 GitHub issue，也不会执行 consume。维护者在仓库 Actions secrets 中配置 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`、策略 `api_key_env` 指定的其他密钥，以及可选的 `AUTOPILOT_GITHUB_TOKEN`（用于让 Autopilot 的 push/PR 能触发其他 workflow 并避免 `GITHUB_TOKEN` 触发的审批限制），并确认 workflow 具备 `contents: write`、`issues: write`、`pull-requests: write` 权限后，再按需切换为 `assist` 或 `auto`。
+安装模板默认策略为 `enabled = true`、`mode = "observe"`、`auto_merge = false`，不会自动修改 GitHub issue，也不会执行 consume；本仓库自己的 `_bmad/custom/gh-autopilot.toml` 当前使用 `mode = "auto"`。维护者在仓库 Actions secrets 中配置 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`、策略 `api_key_env` 指定的其他密钥，以及可选的 `AUTOPILOT_GITHUB_TOKEN`（用于让 Autopilot 的 push/PR 能触发其他 workflow 并避免 `GITHUB_TOKEN` 触发的审批限制），并确认 workflow 具备 `contents: write`、`issues: write`、`pull-requests: write` 权限后，再按需切换为 `assist` 或 `auto`。
 
 ## 调用方式
 
@@ -168,11 +168,25 @@ node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run
 | `consume.command_users` | `/bmad` 评论命令权限：`maintainers`、`collaborators` 或 `any`。 |
 | `models.roles`、`models.profiles` | `triage` / `plan` / `implement` / `review` 到模型 profile 的映射；profile 支持 `provider`、`model`、`review_model`、`base_url`、`api_key_env`、`reasoning_effort`、`wire_api` 与独立联网搜索能力。consume 实际执行 implement 与 review 两个 Codex 阶段，review 阶段使用 `review_model`。 |
 | `schedule.tick`、`on_outside_window`、`fallback_profile`、`allow_inflight_finish` | 调度周期、窗口外动作（`pause` / `fallback` / `run`）、回退 profile 与在途运行是否允许完成；schedule 事件按策略时区校验 `tick`（Actions 的最小触发间隔仍由 workflow cron 决定）。 |
-| `[[schedule.windows]]` | 可重复的时间窗，包含 `name`、`timezone`、`days`、`start`、`end`、`model_profile`；支持跨午夜、IANA 时区与 DST。 |
+| `[[schedule.windows]]` | 可重复的时间窗，包含 `name`、`timezone`、`start`、`end`、`model_profile`，以及 `days` 或 `dates` 至少一个选择器；`end = "24:00"` 表示半开全天窗口，`dates = ["YYYY-MM-DD", ...]` 按 window 的 IANA 时区本地日期生效，并与周期窗口重叠时优先匹配。支持跨午夜、跨年日期列表与 DST。 |
 
-### DeepSeek 空闲时段示例
+### DeepSeek 峰谷时段规则
 
-默认模板提供了 `Asia/Shanghai` 的 `00:30–08:30` 示例窗口，窗口内使用 `deepseek` profile；另附工作日 `18:30–23:30` 示例窗口。DeepSeek 官方空闲时段与价格可能调整，模板注释会明确提示：**请以 DeepSeek 官方最新公告为准，并按仓库需要修改窗口，不要把它当成唯一可用时段**。
+按 DeepSeek 官方中文与英文定价页在 **2026-12-25** 核实的规则，模型名保持 `deepseek-flash`（当前版本 `DeepSeek-V4.1-Flash-1214`）与 `deepseek-v4-pro`（当前版本 `DeepSeek-V4-Pro-0813`），无需修改 `models.profiles.deepseek` 中的模型名。
+
+- **高峰时段**：北京时间（`Asia/Shanghai`）周一至周五（不含中国法定节假日）`09:00–12:00` 与 `14:00–18:00`。策略保留 `on_outside_window = "pause"`，因此高峰时段不选择、不消费 issue。
+- **空闲时段**：空闲价格为高峰的 5 折；工作日 `00:00–09:00`、`12:00–14:00`、`18:00–24:00`，以及周末全天和中国法定节假日全天。周末即使属于国务院调休上班日，仍按 DeepSeek 官方“周末全天”规则视为空闲。
+- **本仓与模板**：本仓库 `_bmad/custom/gh-autopilot.toml` 当前使用 `mode = "auto"`；安装模板 `skills/bmad-gh-autopilot/assets/gh-autopilot.toml` 仍默认 `mode = "observe"`。真实 consume 前必须配置 GitHub Actions secret `DEEPSEEK_API_KEY`。
+- **节假日维护**：模板与本仓策略已按国务院办公厅 2026、2027 年放假通知列出放假日（不含调休上班日），并用全天的 `dates` 窗口表达；后续年份需维护者按国务院办公厅年度通知更新。
+
+官方来源：
+
+- [DeepSeek 模型与价格（中文）](https://api-docs.deepseek.com/zh-cn/quick_start/pricing)
+- [DeepSeek Models & Pricing（英文）](https://api-docs.deepseek.com/quick_start/pricing)
+- [国务院办公厅关于 2026 年部分节假日安排的通知](https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm)
+- [国务院办公厅关于 2027 年部分节假日安排的通知](https://www.gov.cn/zhengce/content/202611/content_7085101.htm)
+
+DeepSeek 官方价格与峰谷时段可能调整，修改窗口前请核对官方最新公告，并按仓库需要维护 `[[schedule.windows]]`。
 
 模板默认以 `bmad` 标签作为 intake 与 consume 的范围标签：只有带 `bmad` 标签的新 issue 会被接管，只有带该标签的已发布工单会进入消费队列。仓库可以按需修改 `intake.require_labels` 与 `consume.scope_labels`。
 
@@ -186,11 +200,13 @@ node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run
 
 | 模式 | 计划与同步 | GitHub issue 写入 | 消费行为 |
 |---|---|---|---|
-| `observe` | 生成计划、队列与同步报告 | 不自动修改 issue | 永不执行 consume；默认 dogfood 模式。 |
+| `observe` | 生成计划、队列与同步报告 | 不自动修改 issue | 永不执行 consume；安装模板默认模式。 |
 | `assist` | 执行同步、授权命令与租约管理 | 只执行受控同步/命令动作 | 仅消费已由授权 `/bmad run` 批准的 issue。 |
 | `auto` | 执行同步、命令、租约与调度选择 | 执行受控标签、评论与生命周期动作 | 在时间窗、并发、每日上限、依赖与 guardrails 内自动消费。 |
 
 `--dry-run` 在任何模式下都不修改 GitHub issue、工单文件或调用 Codex；`mode = "observe"` 不会写 issue，也不会触发 consume。
+
+本仓库当前 `_bmad/custom/gh-autopilot.toml` 使用 `mode = "auto"`，而安装到新仓库时的默认模板仍为 `mode = "observe"`；两者除 `mode` 与说明注释外保持同一策略结构。
 
 ### 支持的全部场景
 
@@ -243,15 +259,16 @@ node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run
 
 ```bash
 node .github/scripts/bmad-gh-autopilot.mjs --check
-node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-24T19:00:00Z
+node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-28T04:30:00Z
+node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-28T02:00:00Z
 npx vitest run tests/bmad-gh/autopilot-policy.test.mjs tests/bmad-gh/autopilot-engine.test.mjs
 ```
 
 - 策略校验失败：命令会非零退出并列出字段路径与中英文原因；先修正 `_bmad/custom/gh-autopilot.toml`。
-- 时间窗外不消费：检查 `schedule.on_outside_window`、窗口 IANA 时区与 `--now`，必要时使用 `fallback`/`run` 或多窗口。
+- 时间窗外不消费：检查 `schedule.on_outside_window`、窗口 IANA 时区、`dates` 本地日期与 `--now`；北京时间工作日 10:00 属于高峰，12:30 属于空闲。必要时使用 `fallback`/`run` 或多窗口。
 - 队列为空：检查 `tickets.py next --synced`、`after`/blocked-by、`hitl`、assignee、`scope_labels`/`exclude_labels`、租约、`max_parallel` 与 `max_daily_runs`。
 - 模型调用失败：确认 consume job 已注入所选 profile 的 `api_key_env` secret；密钥值不会出现在日志、策略或配置中。
-- observe 未消费：这是预期行为；必须在审阅 dry-run 计划后由维护者切换到 `assist` 或 `auto`。
+- observe 未消费：安装模板的预期行为；必须在审阅 dry-run 计划、配置 `DEEPSEEK_API_KEY` 后由维护者切换到 `assist` 或 `auto`。本仓库策略当前已是 `auto`，高峰或 `autopilot:paused` 状态下仍不会消费。
 - 重试未发生：`will_retry = true` 的失败由引擎按 `retry_backoff_minutes` 退回 `backlog`，workflow 不会添加 `autopilot:failed`；达到 `max_attempts` 后才标记失败。
 - PR 未自动合并：确认 PR 位于当前检出仓库、由 Autopilot/可信 bot 拥有（或匹配 Autopilot success run 与 policy hash）、CI 为 green、head commit 自检查后未变化，且 changed files（含重命名前路径）通过 guardrails。
 

@@ -1,9 +1,10 @@
-# bmad-gh Autopilot 一仓一策。
-# 默认 observe：只生成可审计计划与同步，不修改 GitHub issue，也不执行 consume。
-# 配置好模型密钥并确认 guardrails 后，再将 mode 改为 assist 或 auto。
+# bmad-gh Autopilot 一仓一策模板。
+# 安装模板默认 observe：只生成可审计计划与同步，不修改 GitHub issue，也不执行 consume。
+# 真实自动消费前必须配置 GitHub Actions secret DEEPSEEK_API_KEY，并确认 guardrails 与 dry-run 计划。
 
 version = 1
 enabled = true
+# 安装模板保持 observe；仓库确认后再改为 assist 或 auto。
 mode = "observe"
 timezone = "Asia/Shanghai"
 
@@ -69,22 +70,91 @@ on_outside_window = "pause"
 fallback_profile = "deepseek"
 allow_inflight_finish = true
 
-# DeepSeek 官方空闲时段与价格会调整；以下仅为可修改的示例，
-# 请以 DeepSeek 官方最新公告与定价页面为准，不要把它当成唯一可用窗口。
-# 当前示例覆盖北京时间每日 00:30–08:30（例如多仓库夜间运行）
-# 以及工作日 18:30–23:30 晚间时段。
+# DeepSeek 峰谷定价与时段规则（2026-12-25 核实）：
+# - 官方来源：https://api-docs.deepseek.com/zh-cn/quick_start/pricing
+#   https://api-docs.deepseek.com/quick_start/pricing
+# - 空闲时段价格为高峰的一半；北京时间（Asia/Shanghai）周一至周五
+#   （不含中国法定节假日）09:00–12:00、14:00–18:00 为高峰，其余时段均为空闲。
+# - 模型名保持 deepseek-flash（DeepSeek-V4.1-Flash-1214）与 deepseek-v4-pro
+#   （DeepSeek-V4-Pro-0813）。
+# - 高峰时段不消费：on_outside_window = "pause"。
+# - 以下窗口覆盖工作日三个空闲窗口、周末全天和中国法定节假日全天；
+#   即使周末为调休上班日，DeepSeek 官方规则仍按周末全天空闲处理。
+# - 日期窗口（dates）与周期窗口重叠时优先匹配，保证节假日全天的 plan 审计名称稳定。
+#
+# 中国法定节假日来源（只列放假日，不含调休上班日）：
+# - 2026：国务院办公厅《关于2026年部分节假日安排的通知》
+#   https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm
+# - 2027：国务院办公厅《关于2027年部分节假日安排的通知》
+#   https://www.gov.cn/zhengce/content/202611/content_7085101.htm
+# 后续年份需维护者按国务院办公厅年度通知更新 dates；DeepSeek 规则调整时同步更新窗口。
 [[schedule.windows]]
 name = "deepseek-offpeak"
 timezone = "Asia/Shanghai"
-days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
-start = "00:30"
-end = "08:30"
+days = ["mon", "tue", "wed", "thu", "fri"]
+start = "00:00"
+end = "09:00"
+model_profile = "deepseek"
+
+[[schedule.windows]]
+name = "deepseek-offpeak-midday"
+timezone = "Asia/Shanghai"
+days = ["mon", "tue", "wed", "thu", "fri"]
+start = "12:00"
+end = "14:00"
 model_profile = "deepseek"
 
 [[schedule.windows]]
 name = "deepseek-offpeak-evening"
 timezone = "Asia/Shanghai"
 days = ["mon", "tue", "wed", "thu", "fri"]
-start = "18:30"
-end = "23:30"
+start = "18:00"
+end = "24:00"
+model_profile = "deepseek"
+
+[[schedule.windows]]
+name = "deepseek-weekend"
+timezone = "Asia/Shanghai"
+days = ["sat", "sun"]
+start = "00:00"
+end = "24:00"
+model_profile = "deepseek"
+
+# 2026 年放假日：元旦 01-01~01-03；春节 02-15~02-23；清明 04-04~04-06；
+# 劳动节 05-01~05-05；端午 06-19~06-21；中秋 09-25~09-27；国庆 10-01~10-07。
+[[schedule.windows]]
+name = "deepseek-holiday-2026"
+timezone = "Asia/Shanghai"
+dates = [
+  "2026-01-01", "2026-01-02", "2026-01-03",
+  "2026-02-15", "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19",
+  "2026-02-20", "2026-02-21", "2026-02-22", "2026-02-23",
+  "2026-04-04", "2026-04-05", "2026-04-06",
+  "2026-05-01", "2026-05-02", "2026-05-03", "2026-05-04", "2026-05-05",
+  "2026-06-19", "2026-06-20", "2026-06-21",
+  "2026-09-25", "2026-09-26", "2026-09-27",
+  "2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04", "2026-10-05",
+  "2026-10-06", "2026-10-07",
+]
+start = "00:00"
+end = "24:00"
+model_profile = "deepseek"
+
+# 2027 年放假日：元旦 01-01~01-03；春节 02-05~02-13；清明 04-03~04-05；
+# 劳动节 05-01~05-05；端午 06-09；中秋 09-15；国庆 10-01~10-07。
+[[schedule.windows]]
+name = "deepseek-holiday-2027"
+timezone = "Asia/Shanghai"
+dates = [
+  "2027-01-01", "2027-01-02", "2027-01-03",
+  "2027-02-05", "2027-02-06", "2027-02-07", "2027-02-08", "2027-02-09",
+  "2027-02-10", "2027-02-11", "2027-02-12", "2027-02-13",
+  "2027-04-03", "2027-04-04", "2027-04-05",
+  "2027-05-01", "2027-05-02", "2027-05-03", "2027-05-04", "2027-05-05",
+  "2027-06-09", "2027-09-15",
+  "2027-10-01", "2027-10-02", "2027-10-03", "2027-10-04", "2027-10-05",
+  "2027-10-06", "2027-10-07",
+]
+start = "00:00"
+end = "24:00"
 model_profile = "deepseek"

@@ -21,7 +21,7 @@ npm test
 | `tests/packaging.test.mjs` | Codex 清单与 marketplace、OpenCode v2 插件与包入口、YAML frontmatter 解析、npm 打包文件集合、版本一致性、宿主边界、禁用标记、上游引用隔离、中文仓库文档约束。 |
 | `tests/bmad-gh/skills.test.mjs` | skill 目录与 `bmod.toml`、自包含与去重、模块记录和路由、workflow action 固定 SHA、Story Sync 已安装文件字节一致、权限与 completed 守卫、setup-uv pin 一致、版本一致性。 |
 | `tests/bmad-gh/sync-github-status.test.mjs` | `sync-github-status.mjs` 的 store 配置解析、状态映射、标签清理、分支匹配、同步计划、旧 issue map 接管与 CLI 模式；CLI 测试用临时假 `uv`/`gh` 可执行文件驱动真实入口，不访问网络。 |
-| `tests/bmad-gh/autopilot-policy.test.mjs` | Autopilot TOML 解析、完整 schema 校验、缺失/非法字段、跨午夜、DST、多时区、窗口外 `pause|fallback|run`、DeepSeek 示例与 Codex CLI/profile 构造。 |
+| `tests/bmad-gh/autopilot-policy.test.mjs` | Autopilot TOML 解析、完整 schema 校验、缺失/非法字段、`24:00` 全天窗口、`dates` 日期窗口、跨年、跨午夜、DST、多时区、窗口外 `pause|fallback|run`、DeepSeek 峰谷/节假日规则与 Codex CLI/profile 构造。 |
 | `tests/bmad-gh/autopilot-engine.test.mjs` | 队列优先级、blocked/after、hitl、assignee、并发/每日上限、租约 TTL、重试退避、`max_attempts`、marker 防伪/字符串 comment ID、命令授权、全部 issue/PR 生命周期、auto_merge ownership/head pin、路径重命名 guardrails、workspace/schedule tick 与 fake `gh`/`uv`/`codex` 端到端。 |
 
 运行单个文件：
@@ -99,17 +99,19 @@ node .github/scripts/bmad-story-sync.mjs --dry-run
 
 ## BMAD Autopilot 本地验证
 
-Autopilot 的一仓一策固定为 `_bmad/custom/gh-autopilot.toml`，默认 `mode = "observe"`。合法性和只读计划分别验证：
+Autopilot 的一仓一策固定为 `_bmad/custom/gh-autopilot.toml`。本仓库当前为 `mode = "auto"`；安装模板仍默认 `mode = "observe"`。真实 consume 前需配置 `DEEPSEEK_API_KEY`。合法性与固定时间的只读计划分别验证：
 
 ```bash
 node .github/scripts/bmad-gh-autopilot.mjs --check
-node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-24T19:00:00Z
+node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-28T04:30:00Z
+node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-28T02:00:00Z
 ```
 
-- `--check` 校验 schema、IANA 时区、cron、跨午夜/多窗口、profile 引用与路径 guardrails；失败时非零退出并输出字段路径。
-- `plan --dry-run` 输出 `policy_hash`、当前时间/窗口判定、`queue`、`selected`、动作、同步、租约、生命周期、PR 与清理建议，不写 GitHub、不写工单、不调用 Codex。
+- `--check` 校验 schema、IANA 时区、cron、`24:00` 全天窗口、真实 `YYYY-MM-DD` 日期、跨年/跨午夜/多窗口、profile 引用与路径 guardrails；失败时非零退出并输出字段路径。
+- `plan --dry-run` 输出 `policy_hash`、当前时间/窗口判定、`queue`、`selected`、动作、同步、租约、生命周期、PR 与清理建议，不写 GitHub、不写工单、不调用 Codex。上面两个固定时间中，`2026-12-28T04:30:00Z` 是北京时间周一 `12:30`（空闲，允许选择），`2026-12-28T02:00:00Z` 是北京时间周一 `10:00`（高峰，`on_outside_window = "pause"` 下不选择）。
 - `plan` JSON 的 `sync.changed_files` 包含现有镜像、新 intake 工单文件与 `tickets.toml` 路径，workflow 只提交这些路径；`schedule` 事件会按策略时区校验 `schedule.tick`。
-- `mode = "observe"` 的正常 `plan` 也不会修改 GitHub issue，也不会触发 consume；它只生成可审计的计划与同步结果。
+- `mode = "observe"`（安装模板默认值）的正常 `plan` 也不会修改 GitHub issue，也不会触发 consume；本仓库策略的 `mode = "auto"` 仍受时间窗、并发、每日上限与 guardrails 约束。
+- 本仓策略和模板按 2026-12-25 核实的 DeepSeek 规则覆盖工作日三个空闲窗口、周末全天及国务院办公厅 2026/2027 年放假日；后续年份需维护者按年度通知更新 `dates`。周末的调休上班日仍按 DeepSeek 规则全天空闲。
 - 测试中的 fake `gh`/`uv`/`codex` 驱动真实 CLI 入口，验证 Codex 参数、临时 `CODEX_HOME/config.toml`、模型密钥隔离、路径 guardrails、租约回收、重试退避与失败恢复，不需要真实模型调用。
 - 安全回归覆盖：未授权评论伪造 marker 不生效、HTML 状态 marker 只解析前导块、`GH_TOKEN`/`GITHUB_TOKEN`/未选中模型密钥不会进入 Codex 子进程、失败租约回滚、非 Autopilot PR 不自动合并、合并前校验 head commit 与重命名前路径。
 - 本地真实 consume 需要 Codex CLI、所选 profile 的 `api_key_env` 以及 GitHub 权限；不要用真实密钥做测试，也不要在 issue 正文写入密钥。
@@ -123,5 +125,5 @@ node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-24T19:00
 - **GitHub Actions 运行时**：Story Sync workflow 只在 issue completed 关闭时触发；Autopilot workflow 覆盖 `issues`、`issue_comment`、`pull_request`、`schedule` 与 `workflow_dispatch`，并采用 per-repo 单实例 concurrency。本地测试校验静态契约和脚本行为，不触发远程 workflow。Story Sync 至少需要 `contents: write`、`issues: write` 与 `pull-requests: read`；Autopilot 需要 `contents: write`、`issues: write` 与 `pull-requests: write`。
 - **GitHub Actions 机器人推送**：Story Sync CI 使用默认 `GITHUB_TOKEN` 推送到 `main`；GitHub 不会自动为该推送触发 `ci.yml`，runner 也不会清理开发机 worktree。需要额外验证或本机清理时由维护者执行对应检查与手工 Story Sync。
 - **`gh` 网络与权限**：dry-run 未使用 fake `gh` 时会读取 GitHub Issues，需要有效 `GH_TOKEN`/`gh auth login` 和仓库只读权限。
-- **Autopilot 模型密钥**：GitHub Actions secrets 只在 consume job 注入；默认示例使用 `DEEPSEEK_API_KEY`，OpenAI profile 使用 `OPENAI_API_KEY`，其他 profile 需按 `api_key_env` 名称添加并注入。密钥为空时 consume 在调用 Codex 前失败并释放租约；不要把真实密钥写入策略、工作流或测试。
+- **Autopilot 模型密钥**：GitHub Actions secrets 只在 consume job 注入；默认 DeepSeek profile 使用 `DEEPSEEK_API_KEY`，OpenAI profile 使用 `OPENAI_API_KEY`，其他 profile 需按 `api_key_env` 名称添加并注入。密钥为空时 consume 在调用 Codex 前失败并释放租约；不要把真实密钥写入策略、工作流或测试。
 - **Autopilot PR 触发 CI**：由 `GITHUB_TOKEN` 创建的 PR/push 可能不会触发后续 workflow，或需要人工审批；需要无人值守 CI 绿灯与 auto_merge 时，配置可选的 `AUTOPILOT_GITHUB_TOKEN`（PAT 或 GitHub App token）secret，并保持 model `api_key_env` 不使用 GitHub/Actions 凭据变量名。

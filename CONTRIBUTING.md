@@ -37,7 +37,7 @@ npm test
 3. **领取与构建**：`bmad-gh-story-build` 先同步再选择指定或下一个就绪工单，领取 issue，创建或复用 `story/<ticket_key>` worktree，并调用 `bmad-build` 完成计划、实现、验证和本地提交。
 4. **PR 与评审**：Story Build 在 Phase 8 自动调用 `bmad-gh-story-open-pr` 推送分支、创建或更新 PR、写入 `Closes #N` 并同步标签；该 skill 也可手工执行。需要额外检查时运行 `bmad-gh-story-review`。`bmad-gh-story-context` 是内部解析 skill，不直接面向用户。
 5. **合并与同步**：人工审查并合并 PR 后，手工运行 `bmad-gh-story-sync`，或由 issue completed 关闭触发 Story Sync CI。手工 Story Sync 会把 GitHub 状态映射回工单并清理已合并 PR 的本地 worktree；CI 运行在 GitHub runner 中，只回写工单文件并推送提交，不清理开发机 worktree。没有已合并 PR 的人工关闭必须明确使用 `--accept-closed`。
-6. **可选自动消费**：需要自动处理 issue 队列时，使用 `bmad-gh-story-setup-autopilot` 安装 `.github/workflows/bmad-gh-autopilot.yml`、`.github/scripts/bmad-gh-autopilot.mjs` 与 `_bmad/custom/gh-autopilot.toml`。策略默认 `observe`、`auto_merge = false`；确认 dry-run 计划、模型密钥与路径 guardrails 后，再由维护者切换 `assist` 或 `auto`。
+6. **可选自动消费**：需要自动处理 issue 队列时，使用 `bmad-gh-story-setup-autopilot` 安装 `.github/workflows/bmad-gh-autopilot.yml`、`.github/scripts/bmad-gh-autopilot.mjs` 与 `_bmad/custom/gh-autopilot.toml`。安装模板默认 `observe`、`auto_merge = false`；本仓库 dogfood 策略当前为 `mode = "auto"`，真实消费前须配置 `DEEPSEEK_API_KEY`，并确认 dry-run 计划与路径 guardrails。
 
 团队共享的 GitHub Issues store 位于 `_bmad/custom/ticketing-store-config.toml`：
 
@@ -49,7 +49,7 @@ repo = ""
 
 `repo = ""` 表示使用当前检出仓库的 `origin`。个人 `_bmad/custom/config.user.toml` 用于保存 `core.active_initiative = "initiative-bmad-gh"`，该文件不提交。Story Sync CI 的安装与刷新由 `bmad-gh-story-setup-ci` 负责，安装文件必须与 `skills/bmad-gh-story-sync/` 中的模板和脚本逐字节一致。
 
-Autopilot 的一仓一策为 `_bmad/custom/gh-autopilot.toml`，属于团队共享文件。其工作流与脚本安装副本必须与 `skills/bmad-gh-autopilot/` 内的模板/脚本逐字节一致：
+Autopilot 的一仓一策为 `_bmad/custom/gh-autopilot.toml`，属于团队共享文件。`.github/workflows/bmad-gh-autopilot.yml` 与 `.github/scripts/bmad-gh-autopilot.mjs` 必须与 `skills/bmad-gh-autopilot/` 内模板/脚本逐字节一致；本仓策略与 `skills/bmad-gh-autopilot/assets/gh-autopilot.toml` 必须保持相同非注释结构，只允许 `mode` 与说明注释不同（本仓 `auto`，模板 `observe`）。策略窗口遵循 2026-12-25 核实的 DeepSeek 北京时间峰谷规则：工作日高峰 `09:00–12:00`、`14:00–18:00` 不消费，其余工作日时段、周末全天与国务院办公厅 2026/2027 年放假日全天空闲；后续年份由维护者按年度通知更新。
 
 - `.github/workflows/bmad-gh-autopilot.yml`
 - `.github/scripts/bmad-gh-autopilot.mjs`
@@ -59,7 +59,8 @@ Autopilot 的一仓一策为 `_bmad/custom/gh-autopilot.toml`，属于团队共�
 
 ```bash
 node .github/scripts/bmad-gh-autopilot.mjs --check
-node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run
+node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-28T04:30:00Z
+node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-28T02:00:00Z
 npx vitest run tests/bmad-gh/autopilot-policy.test.mjs tests/bmad-gh/autopilot-engine.test.mjs
 ```
 

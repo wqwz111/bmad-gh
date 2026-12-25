@@ -507,13 +507,34 @@ function normalizeDay(raw) {
 }
 
 function parseClock(raw) {
-  if (typeof raw !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(raw)) {
+  if (typeof raw !== 'string' || !/^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/.test(raw)) {
     throw new PolicyError(
-      `策略校验失败 / policy validation failed: time must use HH:MM (00:00-23:59), got ${JSON.stringify(raw)}`,
+      `策略校验失败 / policy validation failed: time must use HH:MM (00:00-24:00; 24:00 is valid only as end), got ${JSON.stringify(raw)}`,
     );
   }
   const [hour, minute] = raw.split(':').map(Number);
   return hour * 60 + minute;
+}
+
+function parseCalendarDate(raw) {
+  if (typeof raw !== 'string') return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1 || year > 9999) return null;
+  const date = new Date(0);
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCFullYear(year, month - 1, day);
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return raw;
 }
 
 function validateCronField(raw, min, max, names = null) {
@@ -929,7 +950,11 @@ function validatePolicy(raw) {
         add(path, 'must be a table');
         continue;
       }
-      checkKeys(windowRaw, ['name', 'timezone', 'days', 'start', 'end', 'model_profile'], path);
+      checkKeys(
+        windowRaw,
+        ['name', 'timezone', 'days', 'dates', 'start', 'end', 'model_profile'],
+        path,
+      );
       const name = windowRaw.name;
       if (typeof name !== 'string' || !name.trim()) {
         add(`${path}.name`, 'is required');
@@ -942,13 +967,37 @@ function validatePolicy(raw) {
         add(`${path}.timezone`, 'must be a valid IANA time zone');
       }
       const days = [];
-      if (!Array.isArray(windowRaw.days) || windowRaw.days.length === 0) {
-        add(`${path}.days`, 'must contain at least one weekday');
-      } else {
-        for (const day of windowRaw.days) {
-          const normalized = normalizeDay(day);
-          if (!normalized) add(`${path}.days`, `invalid weekday ${JSON.stringify(day)}`);
-          else if (!days.includes(normalized)) days.push(normalized);
+      const hasDays = windowRaw.days !== undefined;
+      const hasDates = windowRaw.dates !== undefined;
+      if (!hasDays && !hasDates) {
+        add(`${path}.days`, 'must contain at least one weekday, or provide dates');
+      }
+      if (hasDays) {
+        if (!Array.isArray(windowRaw.days) || windowRaw.days.length === 0) {
+          add(`${path}.days`, 'must contain at least one weekday');
+        } else {
+          for (const day of windowRaw.days) {
+            const normalized = normalizeDay(day);
+            if (!normalized) add(`${path}.days`, `invalid weekday ${JSON.stringify(day)}`);
+            else if (!days.includes(normalized)) days.push(normalized);
+          }
+        }
+      }
+      const dates = [];
+      if (hasDates) {
+        if (!Array.isArray(windowRaw.dates) || windowRaw.dates.length === 0) {
+          add(`${path}.dates`, 'must contain at least one YYYY-MM-DD date');
+        } else {
+          for (const date of windowRaw.dates) {
+            if (!parseCalendarDate(date)) {
+              add(
+                `${path}.dates`,
+                `invalid date ${JSON.stringify(date)}; must use YYYY-MM-DD with a real calendar date (e.g. 2026-10-02)`,
+              );
+            } else if (!dates.includes(date)) {
+              dates.push(date);
+            }
+          }
         }
       }
       let startMinutes = null;
@@ -963,6 +1012,9 @@ function validatePolicy(raw) {
       } catch (error) {
         add(`${path}.end`, error.message);
       }
+      if (startMinutes === 1440) {
+        add(`${path}.start`, 'must be between 00:00 and 23:59; 24:00 is only allowed as end');
+      }
       if (startMinutes !== null && endMinutes !== null && startMinutes === endMinutes) {
         add(`${path}.start`, 'start and end must differ (start cannot equal end)');
       }
@@ -975,11 +1027,16 @@ function validatePolicy(raw) {
           `must reference an existing profile; got ${JSON.stringify(windowRaw.model_profile)}`,
         );
       }
-      if (days.length > 0 && startMinutes !== null && endMinutes !== null) {
+      const selectorValid =
+        (days.length > 0 || dates.length > 0) &&
+        (!hasDays || days.length > 0) &&
+        (!hasDates || dates.length > 0);
+      if (selectorValid && startMinutes !== null && endMinutes !== null && startMinutes !== 1440) {
         windows.push({
           name: String(name),
           timezone: windowRaw.timezone,
-          days,
+          ...(days.length > 0 ? { days } : {}),
+          ...(dates.length > 0 ? { dates } : {}),
           start: windowRaw.start,
           end: windowRaw.end,
           model_profile: windowRaw.model_profile,
@@ -1083,13 +1140,19 @@ function parseOffsetString(offset) {
 }
 
 function formatLocalTime(parts) {
-  const date = `${String(parts.year).padStart(4, '0')}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}`;
+  const date = formatCalendarDate(parts);
   const time = `${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}:${String(parts.second).padStart(2, '0')}`;
   return `${date}T${time}${parseOffsetString(parts.offset)}`;
 }
 
+function formatCalendarDate(parts) {
+  return `${String(parts.year).padStart(4, '0')}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}`;
+}
+
 function previousCalendarDate(year, month, day) {
-  const value = new Date(Date.UTC(year, month - 1, day));
+  const value = new Date(0);
+  value.setUTCHours(0, 0, 0, 0);
+  value.setUTCFullYear(year, month - 1, day);
   value.setUTCDate(value.getUTCDate() - 1);
   return {
     year: value.getUTCFullYear(),
@@ -1103,14 +1166,24 @@ function windowMatches(parts, window) {
   const start = parseClock(window.start);
   const end = parseClock(window.end);
   const minutes = parts.hour * 60 + parts.minute;
-  const dayNames = new Set(window.days);
+  const dayNames = window.days ? new Set(window.days) : null;
+  const dates = window.dates ? new Set(window.dates) : null;
+  const matchesSelector = (candidate) =>
+    (!dayNames || dayNames.has(candidate.weekday)) &&
+    (!dates || dates.has(formatCalendarDate(candidate)));
+  if (start === end) return false;
   if (start < end) {
-    return minutes >= start && minutes < end && dayNames.has(parts.weekday);
+    return minutes >= start && minutes < end && matchesSelector(parts);
   }
-  if (minutes >= start) return dayNames.has(parts.weekday);
+  if (minutes >= start) return matchesSelector(parts);
   if (minutes < end) {
     const previous = previousCalendarDate(parts.year, parts.month, parts.day);
-    return dayNames.has(DAY_NAMES[previous.weekdayIndex]);
+    return matchesSelector({
+      year: previous.year,
+      month: previous.month,
+      day: previous.day,
+      weekday: DAY_NAMES[previous.weekdayIndex],
+    });
   }
   return false;
 }
@@ -1186,7 +1259,11 @@ function evaluateSchedule(policy, nowInput, options = {}) {
   const parts = zonedParts(date, timezone);
   let matched = null;
   let matchedParts = null;
-  for (const window of policy.schedule.windows) {
+  const orderedWindows = [
+    ...policy.schedule.windows.filter((window) => window.dates?.length),
+    ...policy.schedule.windows.filter((window) => !window.dates?.length),
+  ];
+  for (const window of orderedWindows) {
     const windowParts = zonedParts(date, window.timezone);
     if (windowMatches(windowParts, window)) {
       matched = window;
@@ -1214,7 +1291,7 @@ function evaluateSchedule(policy, nowInput, options = {}) {
     now: date.toISOString(),
     timezone,
     local_time: formatLocalTime(parts),
-    local_date: `${String(parts.year).padStart(4, '0')}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}`,
+    local_date: formatCalendarDate(parts),
     weekday: parts.weekday,
     window_local_time: matchedParts ? formatLocalTime(matchedParts) : null,
     in_window: Boolean(matched),

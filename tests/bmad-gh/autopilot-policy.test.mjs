@@ -9,6 +9,7 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const SKILL_ROOT = join(REPO_ROOT, 'skills/bmad-gh-autopilot');
 const SCRIPT = join(SKILL_ROOT, 'scripts/autopilot.mjs');
 const TEMPLATE = join(SKILL_ROOT, 'assets/gh-autopilot.toml');
+const LOCAL_POLICY = join(REPO_ROOT, '_bmad/custom/gh-autopilot.toml');
 
 const {
   buildCodexInvocation,
@@ -121,7 +122,7 @@ function expectPolicyError(raw, pattern) {
 }
 
 describe('autopilot policy schema', () => {
-  it('parses the committed template and exposes the DeepSeek idle-window example', () => {
+  it('parses the template as observe and the repository policy as auto with DeepSeek peak-valley windows', () => {
     const loaded = loadPolicy(TEMPLATE, { projectRoot: REPO_ROOT });
     expect(loaded.policy.version).toBe(1);
     expect(loaded.policy.enabled).toBe(true);
@@ -129,15 +130,158 @@ describe('autopilot policy schema', () => {
     expect(loaded.policy.consume.auto_merge).toBe(false);
     expect(loaded.policy.models.profiles.deepseek).toMatchObject({
       provider: 'deepseek',
+      model: 'deepseek-flash',
+      review_model: 'deepseek-v4-pro',
       base_url: 'https://api.deepseek.com/',
       api_key_env: 'DEEPSEEK_API_KEY',
       wire_api: 'responses',
     });
-    const window = loaded.policy.schedule.windows.find(
-      (item) => item.timezone === 'Asia/Shanghai' && item.start === '00:30' && item.end === '08:30',
+    expect(loaded.policy.schedule.on_outside_window).toBe('pause');
+    expect(loaded.policy.schedule.windows.map((item) => item.name)).toEqual(
+      expect.arrayContaining([
+        'deepseek-offpeak',
+        'deepseek-offpeak-midday',
+        'deepseek-offpeak-evening',
+        'deepseek-weekend',
+        'deepseek-holiday-2026',
+        'deepseek-holiday-2027',
+      ]),
     );
-    expect(window).toMatchObject({ model_profile: 'deepseek' });
-    expect(readFileSync(TEMPLATE, 'utf-8')).toMatch(/DeepSeek.*公告|官方.*公告/);
+    const weekdayWindows = loaded.policy.schedule.windows.filter((item) => item.days?.length === 5);
+    expect(weekdayWindows.map((item) => [item.start, item.end])).toEqual([
+      ['00:00', '09:00'],
+      ['12:00', '14:00'],
+      ['18:00', '24:00'],
+    ]);
+    expect(
+      loaded.policy.schedule.windows.find((item) => item.name === 'deepseek-weekend'),
+    ).toMatchObject({
+      timezone: 'Asia/Shanghai',
+      days: ['sat', 'sun'],
+      start: '00:00',
+      end: '24:00',
+      model_profile: 'deepseek',
+    });
+    expect(
+      loaded.policy.schedule.windows.find((item) => item.name === 'deepseek-holiday-2026'),
+    ).toMatchObject({
+      timezone: 'Asia/Shanghai',
+      start: '00:00',
+      end: '24:00',
+      model_profile: 'deepseek',
+    });
+    const holiday2026 = loaded.policy.schedule.windows.find(
+      (item) => item.name === 'deepseek-holiday-2026',
+    ).dates;
+    const holiday2027 = loaded.policy.schedule.windows.find(
+      (item) => item.name === 'deepseek-holiday-2027',
+    ).dates;
+    expect(holiday2026).toEqual([
+      '2026-01-01',
+      '2026-01-02',
+      '2026-01-03',
+      '2026-02-15',
+      '2026-02-16',
+      '2026-02-17',
+      '2026-02-18',
+      '2026-02-19',
+      '2026-02-20',
+      '2026-02-21',
+      '2026-02-22',
+      '2026-02-23',
+      '2026-04-04',
+      '2026-04-05',
+      '2026-04-06',
+      '2026-05-01',
+      '2026-05-02',
+      '2026-05-03',
+      '2026-05-04',
+      '2026-05-05',
+      '2026-06-19',
+      '2026-06-20',
+      '2026-06-21',
+      '2026-09-25',
+      '2026-09-26',
+      '2026-09-27',
+      '2026-10-01',
+      '2026-10-02',
+      '2026-10-03',
+      '2026-10-04',
+      '2026-10-05',
+      '2026-10-06',
+      '2026-10-07',
+    ]);
+    expect(holiday2027).toEqual([
+      '2027-01-01',
+      '2027-01-02',
+      '2027-01-03',
+      '2027-02-05',
+      '2027-02-06',
+      '2027-02-07',
+      '2027-02-08',
+      '2027-02-09',
+      '2027-02-10',
+      '2027-02-11',
+      '2027-02-12',
+      '2027-02-13',
+      '2027-04-03',
+      '2027-04-04',
+      '2027-04-05',
+      '2027-05-01',
+      '2027-05-02',
+      '2027-05-03',
+      '2027-05-04',
+      '2027-05-05',
+      '2027-06-09',
+      '2027-09-15',
+      '2027-10-01',
+      '2027-10-02',
+      '2027-10-03',
+      '2027-10-04',
+      '2027-10-05',
+      '2027-10-06',
+      '2027-10-07',
+    ]);
+    for (const makeupWorkday of [
+      '2026-01-04',
+      '2026-02-14',
+      '2026-02-28',
+      '2026-05-09',
+      '2026-09-20',
+      '2026-10-10',
+      '2027-01-31',
+      '2027-02-14',
+      '2027-05-08',
+      '2027-09-26',
+      '2027-10-09',
+    ]) {
+      expect(holiday2026, makeupWorkday).not.toContain(makeupWorkday);
+      expect(holiday2027, makeupWorkday).not.toContain(makeupWorkday);
+    }
+    for (const window of loaded.policy.schedule.windows) {
+      expect(window.model_profile, window.name).toBe('deepseek');
+      expect(window.timezone, window.name).toBe('Asia/Shanghai');
+    }
+
+    const localText = readFileSync(LOCAL_POLICY, 'utf-8');
+    for (const text of [readFileSync(TEMPLATE, 'utf-8'), localText]) {
+      for (const token of [
+        'https://api-docs.deepseek.com/zh-cn/quick_start/pricing',
+        'https://api-docs.deepseek.com/quick_start/pricing',
+        'https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm',
+        'https://www.gov.cn/zhengce/content/202611/content_7085101.htm',
+        '2026-12-25',
+        '国务院办公厅',
+        '调休上班',
+      ]) {
+        expect(text).toContain(token);
+      }
+      expect(text).toMatch(/后续年份.*维护|维护.*后续年份/);
+    }
+
+    const repository = loadPolicy(LOCAL_POLICY, { projectRoot: REPO_ROOT });
+    expect(repository.policy.mode).toBe('auto');
+    expect({ ...repository.policy, mode: 'observe' }).toEqual(loaded.policy);
     for (const protectedPath of [
       '.github/workflows/ci.yml',
       '.github/workflows/bmad-gh-autopilot.yml',
@@ -180,6 +324,7 @@ describe('autopilot policy schema', () => {
     const normalized = validatePolicy(basePolicy());
     expect(normalized.mode).toBe('auto');
     expect(normalized.consume.auto_merge).toBe(false);
+    expect(normalized.schedule.windows[0].dates).toBeUndefined();
 
     expectPolicyError({ ...basePolicy(), mode: 'yolo' }, /mode.*observe.*assist.*auto/i);
     expectPolicyError({ ...basePolicy(), enabled: 'yes' }, /enabled.*boolean/i);
@@ -259,6 +404,120 @@ describe('autopilot policy schema', () => {
     );
   });
 
+  it('supports all-day 24:00 windows and optional date-specific windows alongside legacy weekday windows', () => {
+    const normalized = validatePolicy(
+      basePolicy({
+        schedule: {
+          ...basePolicy().schedule,
+          windows: [
+            basePolicy().schedule.windows[0],
+            {
+              name: 'weekend',
+              timezone: 'Asia/Shanghai',
+              days: ['sat', 'sun'],
+              start: '00:00',
+              end: '24:00',
+              model_profile: 'strong',
+            },
+            {
+              name: 'holidays',
+              timezone: 'Asia/Shanghai',
+              dates: ['2026-12-31', '2027-01-01', '2027-01-01'],
+              start: '00:00',
+              end: '24:00',
+              model_profile: 'strong',
+            },
+          ],
+        },
+      }),
+    );
+    expect(normalized.schedule.windows[0]).toMatchObject({
+      name: 'day',
+      days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
+      start: '09:00',
+      end: '17:00',
+    });
+    expect(normalized.schedule.windows[0].dates).toBeUndefined();
+    expect(normalized.schedule.windows[1]).toMatchObject({ end: '24:00' });
+    expect(normalized.schedule.windows[2]).toMatchObject({
+      dates: ['2026-12-31', '2027-01-01'],
+      start: '00:00',
+      end: '24:00',
+    });
+    expect(normalized.schedule.windows[2].days).toBeUndefined();
+  });
+
+  it('rejects malformed and impossible dates, missing selectors, and 24:00 starts', () => {
+    for (const dates of [['2026-2-3'], ['2026-02-29'], ['2026-13-01'], ['not-a-date']]) {
+      expectPolicyError(
+        basePolicy({
+          schedule: {
+            ...basePolicy().schedule,
+            windows: [
+              {
+                name: 'bad-date',
+                timezone: 'Asia/Shanghai',
+                dates,
+                start: '00:00',
+                end: '24:00',
+                model_profile: 'strong',
+              },
+            ],
+          },
+        }),
+        /schedule\.windows\[0\]\.dates.*YYYY-MM-DD.*\d{4}-\d{2}-\d{2}/i,
+      );
+    }
+    expectPolicyError(
+      basePolicy({
+        schedule: {
+          ...basePolicy().schedule,
+          windows: [
+            {
+              name: 'missing-selector',
+              timezone: 'Asia/Shanghai',
+              start: '00:00',
+              end: '24:00',
+              model_profile: 'strong',
+            },
+          ],
+        },
+      }),
+      /schedule\.windows\[0\]\.days.*weekday.*dates/i,
+    );
+    expectPolicyError(
+      basePolicy({
+        schedule: {
+          ...basePolicy().schedule,
+          windows: [{ ...basePolicy().schedule.windows[0], start: '24:00', end: '24:00' }],
+        },
+      }),
+      /schedule\.windows\[0\]\.start.*00:00.*23:59/i,
+    );
+    for (const dates of [[], '2026-10-02', ['2026-10-02', '2026-02-30']]) {
+      expectPolicyError(
+        basePolicy({
+          schedule: {
+            ...basePolicy().schedule,
+            windows: [
+              {
+                name: 'bad-dates-shape',
+                timezone: 'Asia/Shanghai',
+                dates,
+                start: '00:00',
+                end: '24:00',
+                model_profile: 'strong',
+              },
+            ],
+          },
+        }),
+        Array.isArray(dates) && dates.length === 0
+          ? /schedule\.windows\[0\]\.dates.*YYYY-MM-DD/i
+          : /schedule\.windows\[0\]\.dates/i,
+      );
+    }
+  });
+
   it('rejects invalid TOML and --check exits non-zero with a readable bilingual error', () => {
     expect(() => parseToml('enabled = [true')).toThrow(/TOML/i);
     const invalid = writePolicy('enabled = true\nmode = "invalid"\n');
@@ -281,7 +540,8 @@ describe('autopilot policy schema', () => {
   it('rejects invalid clock values and accepts a valid HH:MM pair', () => {
     expect(parseClock('00:30')).toBe(30);
     expect(parseClock('23:59')).toBe(1439);
-    expect(() => parseClock('24:00')).toThrow(/HH:MM/i);
+    expect(parseClock('24:00')).toBe(1440);
+    expect(() => parseClock('24:01')).toThrow(/HH:MM/i);
     expect(() => parseClock('8:30')).toThrow(/HH:MM/i);
   });
 });
@@ -410,6 +670,145 @@ describe('autopilot schedule evaluation', () => {
     expect(result).toMatchObject({ in_window: true, action: 'run' });
     expect(result.window.name).toBe('deepseek-offpeak');
     expect(result.model_profiles.implement).toBe('deepseek');
+  });
+
+  it('matches date-specific all-day windows in the window timezone and across years', () => {
+    const policy = schedulePolicy([
+      {
+        name: 'new-year',
+        timezone: 'Asia/Shanghai',
+        dates: ['2026-12-31', '2027-01-01'],
+        start: '00:00',
+        end: '24:00',
+        model_profile: 'strong',
+      },
+    ]);
+    expect(evaluateSchedule(policy, '2026-12-30T15:59:59Z').in_window).toBe(false); // Dec 30 23:59:59
+    expect(evaluateSchedule(policy, '2026-12-30T16:00:00Z').in_window).toBe(true); // Dec 31 00:00
+    expect(evaluateSchedule(policy, '2026-12-31T15:59:59Z').in_window).toBe(true); // Dec 31 23:59:59
+    expect(evaluateSchedule(policy, '2026-12-31T16:00:00Z').in_window).toBe(true); // Jan 1 00:00
+    expect(evaluateSchedule(policy, '2027-01-01T15:59:59Z').in_window).toBe(true); // Jan 1 23:59:59
+    expect(evaluateSchedule(policy, '2027-01-01T16:00:00Z').in_window).toBe(false); // Jan 2 00:00
+  });
+
+  it('uses the start local date for cross-midnight date windows and honors both days and dates', () => {
+    const overnight = schedulePolicy([
+      {
+        name: 'new-year-overnight',
+        timezone: 'Asia/Shanghai',
+        dates: ['2026-12-31'],
+        start: '22:00',
+        end: '02:00',
+        model_profile: 'strong',
+      },
+    ]);
+    expect(evaluateSchedule(overnight, '2026-12-31T13:59:00Z').in_window).toBe(false); // Dec 31 21:59
+    expect(evaluateSchedule(overnight, '2026-12-31T14:00:00Z').in_window).toBe(true); // Dec 31 22:00
+    expect(evaluateSchedule(overnight, '2026-12-31T17:59:00Z').in_window).toBe(true); // Jan 1 01:59
+    expect(evaluateSchedule(overnight, '2026-12-31T18:00:00Z').in_window).toBe(false); // Jan 1 02:00
+    expect(evaluateSchedule(overnight, '2027-01-01T14:30:00Z').in_window).toBe(false); // Jan 1 22:30
+
+    const ancientOvernight = schedulePolicy([
+      {
+        name: 'year-0001-overnight',
+        timezone: 'UTC',
+        dates: ['0001-01-01'],
+        start: '22:00',
+        end: '02:00',
+        model_profile: 'strong',
+      },
+    ]);
+    expect(evaluateSchedule(ancientOvernight, '0001-01-02T01:00:00Z').in_window).toBe(true);
+    expect(evaluateSchedule(ancientOvernight, '0001-01-02T02:00:00Z').in_window).toBe(false);
+
+    const both = schedulePolicy([
+      {
+        name: 'friday-date',
+        timezone: 'Asia/Shanghai',
+        days: ['fri'],
+        dates: ['2026-10-01', '2026-10-02'],
+        start: '10:00',
+        end: '11:00',
+        model_profile: 'strong',
+      },
+    ]);
+    expect(evaluateSchedule(both, '2026-10-01T02:30:00Z').in_window).toBe(false); // Thursday
+    expect(evaluateSchedule(both, '2026-10-02T02:30:00Z').in_window).toBe(true); // Friday
+    expect(evaluateSchedule(both, '2026-10-09T02:30:00Z').in_window).toBe(false); // Friday outside dates
+  });
+
+  it('follows the committed DeepSeek Beijing peak, weekday off-peak, weekend, and holiday rules', () => {
+    const { policy } = loadPolicy(TEMPLATE, { projectRoot: REPO_ROOT });
+    const at = (value) => evaluateSchedule(policy, value);
+
+    // 2026-12-28 is Monday in Beijing. Peak hours do not consume.
+    for (const value of [
+      '2026-12-28T01:00:00Z', // 09:00
+      '2026-12-28T03:59:00Z', // 11:59
+      '2026-12-28T06:00:00Z', // 14:00
+      '2026-12-28T09:59:00Z', // 17:59
+    ]) {
+      expect(at(value), value).toMatchObject({
+        in_window: false,
+        action: 'pause',
+        consume_allowed: false,
+        model_profiles: null,
+      });
+    }
+
+    // Weekday off-peak windows are all consumable.
+    for (const [value, windowName] of [
+      ['2026-12-27T16:00:00Z', 'deepseek-offpeak'], // Mon 00:00
+      ['2026-12-28T00:59:00Z', 'deepseek-offpeak'], // Mon 08:59
+      ['2026-12-28T04:00:00Z', 'deepseek-offpeak-midday'], // Mon 12:00
+      ['2026-12-28T04:30:00Z', 'deepseek-offpeak-midday'], // Mon 12:30
+      ['2026-12-28T05:59:00Z', 'deepseek-offpeak-midday'], // Mon 13:59
+      ['2026-12-28T10:00:00Z', 'deepseek-offpeak-evening'], // Mon 18:00
+      ['2026-12-28T15:59:00Z', 'deepseek-offpeak-evening'], // Mon 23:59
+    ]) {
+      expect(at(value), value).toMatchObject({
+        in_window: true,
+        action: 'run',
+        consume_allowed: true,
+        window: { name: windowName },
+      });
+    }
+
+    // Weekends are all-day off-peak, including the 2026-01-04 make-up Sunday.
+    expect(at('2026-12-26T02:00:00Z').window.name).toBe('deepseek-weekend'); // Sat 10:00
+    expect(at('2026-12-27T07:00:00Z').window.name).toBe('deepseek-weekend'); // Sun 15:00
+    expect(at('2026-01-04T02:00:00Z')).toMatchObject({
+      in_window: true,
+      consume_allowed: true,
+      window: { name: 'deepseek-weekend' },
+    });
+
+    // Chinese public holidays are off-peak all day, even at weekday peak times.
+    expect(at('2026-10-02T02:00:00Z')).toMatchObject({
+      in_window: true,
+      action: 'run',
+      consume_allowed: true,
+      window: { name: 'deepseek-holiday-2026' },
+    });
+    expect(at('2026-10-01T19:00:00Z')).toMatchObject({
+      in_window: true,
+      consume_allowed: true,
+      window: { name: 'deepseek-holiday-2026' },
+    }); // Fri 03:00, overlapping the recurring weekday off-peak window
+    expect(at('2027-02-10T02:00:00Z')).toMatchObject({
+      in_window: true,
+      action: 'run',
+      consume_allowed: true,
+      window: { name: 'deepseek-holiday-2027' },
+    });
+    expect(at('2027-02-09T19:00:00Z')).toMatchObject({
+      in_window: true,
+      consume_allowed: true,
+      window: { name: 'deepseek-holiday-2027' },
+    }); // Wed 03:00, overlapping the recurring weekday off-peak window
+    expect(at('2026-09-30T02:00:00Z').in_window).toBe(false); // Wed before 2026 National Day
+    expect(at('2026-10-08T02:00:00Z').in_window).toBe(false); // Thu after 2026 National Day
+    expect(at('2027-02-15T02:00:00Z').in_window).toBe(false); // Mon after 2027 Spring Festival
   });
 
   it('expands start/step cron syntax through the field maximum', () => {

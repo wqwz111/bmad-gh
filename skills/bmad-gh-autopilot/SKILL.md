@@ -15,7 +15,7 @@ BMAD Autopilot 是 bmad-gh 的可选扩展。它把 GitHub Issues、BMAD v7 工�
 
 - BMAD v7.2.1+、Method 模块、已提交的 `_bmad/` 与 Sofia 的 GitHub Issues store。
 - Node.js 22+、`uv`、`gh` 2.94+。
-- 只有真正执行 `consume` 时才需要 Codex CLI 与对应模型密钥。
+- 只有真正执行 `consume` 时才需要 Codex CLI 与对应模型密钥；DeepSeek profile 默认需要 `DEEPSEEK_API_KEY`。
 
 ## 一仓一策
 
@@ -26,7 +26,7 @@ node .github/scripts/bmad-gh-autopilot.mjs --check \
   --policy _bmad/custom/gh-autopilot.toml
 ```
 
-校验失败时命令非零退出，并列出每条英文/中文错误。完整 schema 位于 `./assets/gh-autopilot.toml`，默认模板使用 `mode = "observe"`、`auto_merge = false` 与 `Asia/Shanghai` 的 DeepSeek 空闲时段示例。DeepSeek 官方价格与空闲时段可能调整，修改窗口前请以 DeepSeek 官方最新公告为准。
+校验失败时命令非零退出，并列出每条英文/中文错误。完整 schema 位于 `./assets/gh-autopilot.toml`。安装模板默认使用 `mode = "observe"`、`auto_merge = false` 与 `Asia/Shanghai` 的 DeepSeek 峰谷窗口；本仓库当前 `_bmad/custom/gh-autopilot.toml` 使用 `mode = "auto"`，真实消费前仍需配置 `DEEPSEEK_API_KEY`。
 
 关键字段：
 
@@ -34,15 +34,24 @@ node .github/scripts/bmad-gh-autopilot.mjs --check \
 - `intake`：`off | labeled | milestone | all`、`require_labels`、`issue_edit`（`sync | warn | pause`）。
 - `consume`：可消费状态、并行/每日上限、重试与租约 TTL、scope/exclude 标签、自动合并、CI 绿灯要求、改动文件数、路径 guardrails 与命令作者权限。
 - `models.roles` 与 `models.profiles`：`triage/plan/implement/review` 映射到 profile；profile 支持 `provider`、`model`、`review_model`、`base_url`、`api_key_env`、`reasoning_effort`、`wire_api` 与独立联网搜索。真实 consume 执行 implement 与 review 两个 Codex 阶段，review 阶段使用 `review_model`。
-- `schedule`：`tick`、`on_outside_window`（`pause | fallback | run`）、`fallback_profile`、`allow_inflight_finish` 与多个 `[[schedule.windows]]`。窗口支持跨午夜、IANA 时区与 DST；schedule 事件按策略时区校验 `tick`，workflow cron 决定最小触发间隔。
+- `schedule`：`tick`、`on_outside_window`（`pause | fallback | run`）、`fallback_profile`、`allow_inflight_finish` 与多个 `[[schedule.windows]]`。窗口使用 `days` 或 `dates = ["YYYY-MM-DD", ...]` 选择本地日期（同时提供时需同时满足），`end = "24:00"` 表示半开全天窗口；支持跨午夜、跨年日期列表、IANA 时区与 DST。日期按 window 的 IANA 时区本地日历求值，跨午夜窗口按开始本地日期匹配；日期窗口与周期窗口重叠时，带 `dates` 的窗口优先匹配。schedule 事件按策略时区校验 `tick`，workflow cron 决定最小触发间隔。
+
+### DeepSeek 峰谷规则与节假日维护
+
+2026-12-25 核实的 DeepSeek 官方规则如下（来源：<https://api-docs.deepseek.com/zh-cn/quick_start/pricing>、<https://api-docs.deepseek.com/quick_start/pricing>）：
+
+- 模型名仍为 `deepseek-flash`（`DeepSeek-V4.1-Flash-1214`）与 `deepseek-v4-pro`（`DeepSeek-V4-Pro-0813`）。
+- 北京时间（`Asia/Shanghai`）周一至周五（不含中国法定节假日）`09:00–12:00`、`14:00–18:00` 为高峰；其余时段为空闲，空闲价格为高峰的一半。
+- 工作日空闲窗口为 `00:00–09:00`、`12:00–14:00`、`18:00–24:00`；周末全天与中国法定节假日全天均为空闲。策略保留 `on_outside_window = "pause"`，高峰不消费。
+- 本仓策略和模板已按国务院办公厅 2026、2027 年放假通知列出放假日，不把调休上班日加入节假日列表；周末即使为调休上班日也仍按 DeepSeek 规则全天空闲。后续年份需维护者按国务院办公厅年度通知更新 `dates`，并复查 DeepSeek 是否调整规则。
 
 ## 模式差异
 
 | 模式 | 计划/同步 | GitHub issue 写入 | 消费 |
 |---|---|---|---|
-| `observe` | 生成计划与同步报告 | 不自动修改 issue | 永不执行 consume |
+| `observe` | 生成计划与同步报告 | 不自动修改 issue | 永不执行 consume；安装模板默认模式 |
 | `assist` | 执行同步、命令与租约管理 | 执行安全同步与授权命令 | 仅消费已由授权 `/bmad run` 批准的 issue |
-| `auto` | 执行同步、命令、租约与调度 | 执行受控标签、评论和生命周期动作 | 在时间窗、并发、每日上限与 guardrails 内自动消费 |
+| `auto` | 执行同步、命令、租约与调度 | 执行受控标签、评论和生命周期动作 | 在时间窗、并发、每日上限与 guardrails 内自动消费；本仓库当前模式 |
 
 `--dry-run` 在任何模式下都不修改 GitHub issue、工单文件或执行 Codex。`observe` 与 workflow 默认策略不会自动改 issue，也不会触发 consume。
 
@@ -52,7 +61,9 @@ node .github/scripts/bmad-gh-autopilot.mjs --check \
 
 ```bash
 # 只读预演：输出 policy_hash、时间窗、队列、选中 issue 与动作
-node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-24T19:00:00Z
+node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-28T04:30:00Z
+# 高峰对照：北京时间周一 10:00，不应选中 issue
+node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-28T02:00:00Z
 
 # 计划并执行同步、命令、租约与选择（observe 模式仍不修改 issue）
 node .github/scripts/bmad-gh-autopilot.mjs plan
@@ -115,13 +126,13 @@ node .github/scripts/bmad-gh-autopilot.mjs summary --report /path/to/plan.json
 安装规则：
 
 - 目标不存在：复制 `./assets/bmad-gh-autopilot.yml`、`./scripts/autopilot.mjs` 与 `./assets/gh-autopilot.toml`。
-- 目标已存在且字节一致：不覆盖，报告 `unchanged`。
-- 目标已存在但内容不同：必须向维护者展示差异并等待明确覆盖确认；策略文件默认不得覆盖已有仓库配置。用户拒绝时保留原文件并报告。
+- workflow 与脚本安装副本必须与模板逐字节一致；已存在且字节一致时报告 `unchanged`，内容不同时必须展示差异并等待明确覆盖确认。
+- 策略模板默认 `mode = "observe"`；仓库可自定义 `mode`、说明注释、窗口、模型与 guardrails。已有 `_bmad/custom/gh-autopilot.toml` 默认保留并报告 `kept`，不按字节差异判定漂移，也不自动覆盖；只有维护者明确要求从模板刷新时才展示差异并等待确认。
 - 检查 `_bmad/scripts/resolve_config.py`、`_bmad/method/scripts/tickets.py` 与 `_bmad/custom/ticketing-store-config.toml` 已提交。
-- 说明权限与密钥：workflow 需要 `contents: write`、`issues: write`、`pull-requests: write`；模型密钥配置为 GitHub Actions secret，如 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`；若 profile 使用其他 `api_key_env`，同时把该 secret 注入 consume 步骤 env。
+- 说明权限与密钥：workflow 需要 `contents: write`、`issues: write`、`pull-requests: write`；模型密钥配置为 GitHub Actions secret，默认 DeepSeek 规则需要 `DEEPSEEK_API_KEY`，OpenAI profile 使用 `OPENAI_API_KEY`；若 profile 使用其他 `api_key_env`，同时把该 secret 注入 consume 步骤 env。
 - 报告安装文件、是否覆盖、仍需维护者配置的权限与密钥，并提醒先在校验通过后保持 `observe`，确认计划后再切到 `assist` 或 `auto`。
 
-复制前可逐项检测；这个脚本不会覆盖已有文件，只报告 `installed` / `unchanged` / `needs-confirmation`：
+复制前可逐项检测；workflow 与脚本报告 `installed` / `unchanged` / `needs-confirmation`，已有策略只报告 `kept`：
 
 ```bash
 mkdir -p .github/workflows .github/scripts _bmad/custom
@@ -138,10 +149,16 @@ install_or_compare() {
 }
 install_or_compare "{skill-root}/assets/bmad-gh-autopilot.yml" .github/workflows/bmad-gh-autopilot.yml
 install_or_compare "{skill-root}/scripts/autopilot.mjs" .github/scripts/bmad-gh-autopilot.mjs
-install_or_compare "{skill-root}/assets/gh-autopilot.toml" _bmad/custom/gh-autopilot.toml
+
+if [ ! -e _bmad/custom/gh-autopilot.toml ]; then
+  cp "{skill-root}/assets/gh-autopilot.toml" _bmad/custom/gh-autopilot.toml
+  echo "installed: _bmad/custom/gh-autopilot.toml"
+else
+  echo "kept: _bmad/custom/gh-autopilot.toml"
+fi
 ```
 
-任何 `needs-confirmation` 都必须先展示差异并等待维护者明确确认后再单独覆盖；`_bmad/custom/gh-autopilot.toml` 已存在时默认保留原文件，除非维护者明确批准替换。
+任何 `needs-confirmation` 都必须先展示差异并等待维护者明确确认后再单独覆盖。已有 `_bmad/custom/gh-autopilot.toml` 默认保留，不做自动替换；本仓库策略使用 `mode = "auto"`，而安装模板保持 `mode = "observe"`，这类差异应通过 `--check` 校验并保留。
 
 安装后复核：
 

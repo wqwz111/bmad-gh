@@ -36,7 +36,9 @@
 | `observe` / `assist` / `auto` | Autopilot 三种模式：`observe` 不自动改 issue/不消费；`assist` 仅在授权 `/bmad run` 后消费；`auto` 在时间窗、并发与 guardrails 内自动消费。 |
 | lease（租约） | 领取 issue 时写入的带 `run_id`、时间戳、TTL、策略 hash 与模型 profile 的审计评论；活跃租约防止重复消费，过期租约自动回收。 |
 | model profile | `models.profiles` 中的模型配置（provider、model、review_model、base_url、api_key_env、reasoning_effort、wire_api 等），由 `models.roles` 映射到 triage/plan/implement/review。 |
-| schedule window | `[[schedule.windows]]` 定义的带 IANA 时区、星期、起止时间与 model profile 的时间窗；支持跨午夜、多窗口与 DST。 |
+| schedule window | `[[schedule.windows]]` 定义的带 IANA 时区、`days` 或 `dates` 选择器、起止时间与 model profile 的时间窗；`end = "24:00"` 可表达半开全天窗口，`dates` 按 window 的本地日历日期生效并在重叠时优先于周期窗口，支持跨年、跨午夜、多窗口与 DST。 |
+| DeepSeek 峰谷时段 | DeepSeek 官方按北京时间计价的时段：周一至周五（不含中国法定节假日）`09:00–12:00`、`14:00–18:00` 为高峰，其余时段、周末全天与中国法定节假日全天为空闲，空闲价格为高峰的一半。 |
+| 法定节假日窗口 | 按国务院办公厅年度放假通知列出的 `dates` 全天窗口；只列放假日，不含调休上班日。即使周末被安排为调休上班日，也按 DeepSeek 规则仍属于周末空闲。 |
 | `/bmad` 命令 | 受 `command_users` 授权约束的 issue 评论命令：`status|run|pause|resume|retry|drop|accept|model <profile>`。 |
 | auto_merge guardrails | `auto_merge = true` 时必须同时满足 CI 绿灯、非 draft、无冲突及 `allowed_paths`/`forbid_paths`/`max_changed_files` 检查的边界。 |
 | 临时 `CODEX_HOME` | consume 为选定 profile 生成的隔离 Codex 配置目录；只记录 `api_key_env` 名称，不写入密钥值，并在运行后清理。 |

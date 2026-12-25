@@ -26,7 +26,7 @@ afterEach(() => {
   while (cleanup.length > 0) rmSync(cleanup.pop(), { recursive: true, force: true });
 });
 
-const NOW = '2026-12-24T19:00:00Z'; // 03:00 Asia/Shanghai, inside the template idle window
+const NOW = '2026-12-24T19:00:00Z'; // 03:00 Asia/Shanghai, inside the weekday off-peak window
 
 function policy(overrides = {}) {
   return validatePolicy({
@@ -76,9 +76,49 @@ function policy(overrides = {}) {
         {
           name: 'deepseek-offpeak',
           timezone: 'Asia/Shanghai',
-          days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
-          start: '00:30',
-          end: '08:30',
+          days: ['mon', 'tue', 'wed', 'thu', 'fri'],
+          start: '00:00',
+          end: '09:00',
+          model_profile: 'deepseek',
+        },
+        {
+          name: 'deepseek-offpeak-midday',
+          timezone: 'Asia/Shanghai',
+          days: ['mon', 'tue', 'wed', 'thu', 'fri'],
+          start: '12:00',
+          end: '14:00',
+          model_profile: 'deepseek',
+        },
+        {
+          name: 'deepseek-offpeak-evening',
+          timezone: 'Asia/Shanghai',
+          days: ['mon', 'tue', 'wed', 'thu', 'fri'],
+          start: '18:00',
+          end: '24:00',
+          model_profile: 'deepseek',
+        },
+        {
+          name: 'deepseek-weekend',
+          timezone: 'Asia/Shanghai',
+          days: ['sat', 'sun'],
+          start: '00:00',
+          end: '24:00',
+          model_profile: 'deepseek',
+        },
+        {
+          name: 'deepseek-holiday-2026',
+          timezone: 'Asia/Shanghai',
+          dates: ['2026-10-01', '2026-10-02', '2026-10-03'],
+          start: '00:00',
+          end: '24:00',
+          model_profile: 'deepseek',
+        },
+        {
+          name: 'deepseek-holiday-2027',
+          timezone: 'Asia/Shanghai',
+          dates: ['2027-02-09', '2027-02-10', '2027-02-11'],
+          start: '00:00',
+          end: '24:00',
           model_profile: 'deepseek',
         },
       ],
@@ -2841,6 +2881,69 @@ describe('review-driven regression coverage', () => {
     expect(due.status, due.stderr).toBe(0);
     expect(due.json.schedule.tick_due).toBe(true);
     expect(due.json.selected).toHaveLength(1);
+  });
+
+  it('gates dry-run plan consumption by Beijing peak, off-peak, weekend, and holiday windows', () => {
+    const fixture = makeFixture({
+      policyOverrides: { mode: 'auto' },
+      issues: [openIssue(3, { createdAt: '2026-01-01T00:00:00Z' })],
+    });
+
+    const peak = fixture.run(['plan', '--now', '2026-12-28T02:00:00Z', '--dry-run']);
+    expect(peak.status, peak.stderr).toBe(0);
+    expect(peak.json.schedule).toMatchObject({
+      in_window: false,
+      action: 'pause',
+      consume_allowed: false,
+      model_profiles: null,
+    });
+    expect(peak.json.selected).toEqual([]);
+
+    const offPeak = fixture.run(['plan', '--now', '2026-12-28T04:30:00Z', '--dry-run']);
+    expect(offPeak.status, offPeak.stderr).toBe(0);
+    expect(offPeak.json.schedule).toMatchObject({
+      in_window: true,
+      action: 'run',
+      consume_allowed: true,
+      window: { name: 'deepseek-offpeak-midday' },
+    });
+    expect(offPeak.json.selected.map((item) => item.issue)).toEqual([3]);
+
+    const weekend = fixture.run(['plan', '--now', '2026-01-04T02:00:00Z', '--dry-run']);
+    expect(weekend.status, weekend.stderr).toBe(0);
+    expect(weekend.json.schedule).toMatchObject({
+      in_window: true,
+      consume_allowed: true,
+      window: { name: 'deepseek-weekend' },
+    });
+    expect(weekend.json.selected.map((item) => item.issue)).toEqual([3]);
+
+    const holidayOffPeak = fixture.run(['plan', '--now', '2026-10-01T19:00:00Z', '--dry-run']);
+    expect(holidayOffPeak.status, holidayOffPeak.stderr).toBe(0);
+    expect(holidayOffPeak.json.schedule).toMatchObject({
+      in_window: true,
+      consume_allowed: true,
+      window: {
+        name: 'deepseek-holiday-2026',
+        dates: ['2026-10-01', '2026-10-02', '2026-10-03'],
+      },
+    });
+    expect(holidayOffPeak.json.selected.map((item) => item.issue)).toEqual([3]);
+
+    for (const [now, windowName, expectedDates] of [
+      ['2026-10-02T02:00:00Z', 'deepseek-holiday-2026', ['2026-10-01', '2026-10-02', '2026-10-03']],
+      ['2027-02-10T02:00:00Z', 'deepseek-holiday-2027', ['2027-02-09', '2027-02-10', '2027-02-11']],
+    ]) {
+      const holiday = fixture.run(['plan', '--now', now, '--dry-run']);
+      expect(holiday.status, holiday.stderr).toBe(0);
+      expect(holiday.json.schedule).toMatchObject({
+        in_window: true,
+        consume_allowed: true,
+        window: { name: windowName, start: '00:00', end: '24:00' },
+      });
+      expect(holiday.json.schedule.window.dates).toEqual(expectedDates);
+      expect(holiday.json.selected.map((item) => item.issue)).toEqual([3]);
+    }
   });
 
   it('ignores cross-repository close references that target another repository', () => {

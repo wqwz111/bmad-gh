@@ -31,7 +31,7 @@ tests/
   bmad-gh/
     skills.test.mjs             # skill 布局、自包含、bmod.toml、路由、版本、workflow pin 与安装副本
     sync-github-status.test.mjs # Story Sync 计划、旧 v2 接管与 fake uv/gh CLI 边界
-    autopilot-policy.test.mjs   # 策略解析/校验、时区、跨午夜、DST、窗口外动作与 Codex profile 构造
+    autopilot-policy.test.mjs   # 策略解析/校验、全天/日期窗口、时区、跨年、跨午夜、DST、窗口外动作与 Codex profile 构造
     autopilot-engine.test.mjs   # 选择、租约、命令授权、生命周期、guardrails 与 fake gh/uv/codex 端到端
   packaging.test.mjs            # Codex/OpenCode v2/npm 打包、YAML 解析、宿主边界、文档与上游隔离
 ```
@@ -46,7 +46,7 @@ npx vitest run tests/bmad-gh/skills.test.mjs
 npx vitest run tests/packaging.test.mjs
 ```
 
-CLI 测试把临时 fake `uv`、`gh`、`codex` 可执行文件放到 `PATH` 前面，驱动真实脚本入口而不访问网络。覆盖 Story Sync 的 dry-run、单 issue 同步、事件仓库匹配、人工接受关闭、旧 issue map 接管和非 GitHub store；也覆盖 Autopilot 的 `--check`、`plan`、`handle`、`consume`、时间窗、租约恢复、命令权限、PR 生命周期、模型密钥隔离与失败退避。
+CLI 测试把临时 fake `uv`、`gh`、`codex` 可执行文件放到 `PATH` 前面，驱动真实脚本入口而不访问网络。覆盖 Story Sync 的 dry-run、单 issue 同步、事件仓库匹配、人工接受关闭、旧 issue map 接管和非 GitHub store；也覆盖 Autopilot 的 `--check`、固定 `--now` 的峰谷/周末/节假日 `plan --dry-run`、`handle`、`consume`、租约恢复、命令权限、PR 生命周期、模型密钥隔离与失败退避。
 
 ### BMAD v7 validators
 
@@ -187,13 +187,14 @@ opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"
 
 ## Autopilot 本地验证
 
-Autopilot 的默认策略固定为 `_bmad/custom/gh-autopilot.toml`，默认 `mode = "observe"`。在提交或发 PR 前从仓库根目录执行：
+Autopilot 的一仓一策固定为 `_bmad/custom/gh-autopilot.toml`；本仓库当前策略为 `mode = "auto"`，安装模板 `skills/bmad-gh-autopilot/assets/gh-autopilot.toml` 仍默认 `mode = "observe"`。本仓真实 consume 需要配置 `DEEPSEEK_API_KEY`。在提交或发 PR 前从仓库根目录执行：
 
 ```bash
 node .github/scripts/bmad-gh-autopilot.mjs --check
-node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-24T19:00:00Z
+node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-28T04:30:00Z
+node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-28T02:00:00Z
 uv run _bmad/scripts/resolve_config.py --project-root . --check
 ```
 
-本地 `--dry-run` 只读取策略、BMAD 工单与 GitHub Issues，不修改 issue、工单或调用 Codex；离线环境改用
+上述两个 `--now` 分别对应北京时间周一 `12:30`（空闲，可消费）与 `10:00`（高峰，不消费）。本地 `--dry-run` 只读取策略、BMAD 工单与 GitHub Issues，不修改 issue、工单或调用 Codex；离线环境改用
 `npx vitest run tests/bmad-gh/autopilot-policy.test.mjs tests/bmad-gh/autopilot-engine.test.mjs` 中的 fake 边界。
