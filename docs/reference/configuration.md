@@ -26,7 +26,7 @@ bmad-gh 复用 Sofia 的 GitHub Issues store，不另外维护 issue 映射表�
 | 键 | 用途 |
 |---|---|
 | `[tickets] store` | 必须是 `github`；否则同步脚本会要求先运行 Story Init。 |
-| `[tickets] repo` | Issues 位于另一个仓库时，填写该仓库并在 `gh issue` 调用中传入 `-R`。分支和 PR 始终留在当前检出仓库。 |
+| `[tickets] repo` | 留空时不传 `-R`，由 `gh` 解析当前/默认仓库（通常为 `origin`）；设置 `GH_REPO` 或使用非 `origin` 默认仓库时应显式填写，跨仓库时 `gh issue` 调用会传入 `-R`。分支和 PR 始终留在当前检出仓库。 |
 | `[tickets.status]` 的 `backlog`、`in-progress`、`review` | 可自定义状态标签名称；同步脚本和 CI 会读取同一配置。 |
 | `[tickets.types]` 的 `story` | 接管旧 issue map 时用于识别或补齐 story 类型标签。 |
 

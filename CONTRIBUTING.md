@@ -7,7 +7,7 @@
 - Node.js v22+；CI 使用 Node.js 26。
 - npm，用于 `npm ci`、`npm run check` 与 `npm test`。
 - `uv`，用于 BMAD 脚本、配置解析和 validators。
-- `gh` CLI 2.94+，并已执行 `gh auth login`；本机当前验证版本为 2.108.0。
+- `gh` CLI 2.94+，并已执行 `gh auth login`。
 - BMAD v7.2.1+ 与 Codex CLI 或 OpenCode v2，按实际宿主选用。
 
 从主检出安装依赖并执行基础验证：
@@ -49,7 +49,7 @@ store = "github"
 repo = ""
 ```
 
-`repo = ""` 表示使用当前检出仓库的 `origin`。个人 `_bmad/custom/config.user.toml` 用于保存 `core.active_initiative = "initiative-bmad-gh"`，该文件不提交。Story Sync CI 的安装与刷新由 `bmad-gh-story-setup-ci` 负责，安装文件必须与 `skills/bmad-gh-story-sync/` 中的模板和脚本逐字节一致。
+`repo = ""` 时同步脚本不传 `-R`，由 `gh` 解析当前/默认仓库（通常为 `origin`）；若设置了 `GH_REPO` 或使用非 `origin` 默认仓库，请显式配置 `repo`。个人 `_bmad/custom/config.user.toml` 用于保存 `core.active_initiative = "initiative-bmad-gh"`，该文件不提交。Story Sync CI 的安装与刷新由 `bmad-gh-story-setup-ci` 负责，安装文件必须与 `skills/bmad-gh-story-sync/` 中的模板和脚本逐字节一致。
 
 Autopilot 的一仓一策为 `_bmad/custom/gh-autopilot.toml`，属于团队共享文件。`.github/workflows/bmad-gh-autopilot.yml` 与 `.github/scripts/bmad-gh-autopilot.mjs` 必须与 `skills/bmad-gh-autopilot/` 内模板/脚本逐字节一致；本仓策略与 `skills/bmad-gh-autopilot/assets/gh-autopilot.toml` 必须保持相同非注释结构，只允许 `mode` 与说明注释不同（本仓 `auto`，模板 `observe`）。两者以 `intake.require_labels = ["story"]` 接纳新 issue、`consume.scope_labels = []` 消费已映射工单，不依赖自定义 `bmad` 标签，并将 `execution_timeout_minutes` 设为小于 `lease_ttl_minutes` 的正整数。策略窗口遵循 2026-12-25 核实的 DeepSeek 北京时间峰谷规则：工作日高峰 `09:00–12:00`、`14:00–18:00` 不消费，其余工作日时段、周末全天与国务院办公厅 2026/2027 年放假日全天空闲；后续年份由维护者按年度通知更新。
 
@@ -68,14 +68,15 @@ npx vitest run tests/bmad-gh/autopilot-policy.test.mjs tests/bmad-gh/autopilot-e
 
 ## 版本号一致性与 0.x 语义化
 
-当前版本是 `0.1.0`。仓库内有四处版本声明文件，必须保持同一版本：
+当前版本是 `0.1.0`。仓库内五处版本声明文件必须保持同一版本：
 
 - `.codex-plugin/plugin.json` 的 `version`
 - `.agents/plugins/marketplace.json` 中 `plugins[0].version`
 - `package.json` 的 `version`
+- `package-lock.json` 的根 `version` 与 `packages[""].version`
 - `skills/bmod-bmad-gh/bmod.toml` 的 `[bmod] version`
 
-`package-lock.json` 的根 `version` 与 `packages[""].version` 也必须同步。`tests/packaging.test.mjs` 与 `tests/bmad-gh/skills.test.mjs` 会检查这些值。
+`tests/packaging.test.mjs` 与 `tests/bmad-gh/skills.test.mjs` 会检查这些值。
 
 仓库采用 `0.x` 语义化版本（SemVer）：版本形如 `0.MINOR.PATCH`；兼容的新能力提升 `MINOR`，兼容修复提升 `PATCH`，影响公开契约的变更提升 `MINOR` 并在 release note 中明确说明。公开 API 在 `0.x` 阶段仍可能调整，不得复用已发布版本号。
 
@@ -84,7 +85,7 @@ npx vitest run tests/bmad-gh/autopilot-policy.test.mjs tests/bmad-gh/autopilot-e
 只有维护者在明确安排发布时执行以下流程：
 
 1. 确认目标分支工作树干净，`npm ci`、`npm run check`、`npm test`、BMAD validators 与配置校验全部通过。
-2. 同步更新四处版本声明文件（含 `skills/bmod-bmad-gh/bmod.toml` 的版本与所需 BMAD skill 版本）、`package-lock.json` 的两处值，以及文档中记录的当前版本。
+2. 同步更新五处版本声明文件（`package-lock.json` 含两处值），并同步 `skills/bmod-bmad-gh/bmod.toml` 中所需 BMAD skill 版本与文档记录的当前版本。
 3. 提交版本变更，例如 `chore(release): 0.2.0`，并创建带 `v` 前缀的 SemVer tag，例如 `v0.2.0`。
 4. 推送提交与 tag 后创建 GitHub Release：
 
@@ -100,6 +101,7 @@ npx vitest run tests/bmad-gh/autopilot-policy.test.mjs tests/bmad-gh/autopilot-e
 
 - 所有 BMAD 产物默认使用简体中文：GitHub issues/tickets、spec、plan、review 记录、result 文档、repo-native docs 与 README/docs 更新。
 - 代码、命令、标识符、路径、分支名、标签名与提交类型前缀保持英文。
-- 修改命令、配置键、工作流、目录边界、版本流程或测试入口时，同步更新 [AGENTS.md](AGENTS.md)、[测试与验证指南](docs/development/testing.md)、[评审指南](docs/development/review.md)、[术语表](docs/glossary.md)、[仓库架构](docs/architecture.md)、[开发指南](docs/development/development.md) 或 [本地工单树与 GitHub Issues](docs/guides/ticket-tree.md) 中受影响的文档。
+- 修改命令、配置键、工作流、目录边界、版本流程或测试入口时，同步更新 [AGENTS.md](AGENTS.md)、[测试与验证指南](docs/development/testing.md)、[评审指南](docs/development/review.md)、[术语表](docs/glossary.md)、[仓库架构](docs/architecture.md)、[开发指南](docs/development/development.md)、[配置参考](docs/reference/configuration.md) 或 [本地工单树与 GitHub Issues](docs/guides/ticket-tree.md) 中受影响的文档。
 - Autopilot 的策略字段、时间窗、模型 profile、`/bmad` 命令、PR 生命周期、安全边界或安装步骤变化时，同步更新 [README.md](README.md)、[仓库架构](docs/architecture.md)、[测试与验证指南](docs/development/testing.md)、[评审指南](docs/development/review.md)、[术语表](docs/glossary.md) 与 [BMAD Autopilot 参考](docs/reference/autopilot.md)。
+- 新增、移动或重命名仓库文档时，同步更新 [文档索引](docs/README.md) 与所有相对链接。
 - 文档中的路径和命令必须可在本仓库验证；不得引入已废弃的宿主标记、原始上游引用或通用占位符。

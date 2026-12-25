@@ -212,7 +212,7 @@ Story Build 会先调用 `bmad-build`，而 `bmad-build` 已包含独立评审�
 
 - **OpenCode 仅支持 v2。** `package.json` 和 `package-lock.json` 都要求 `engines.opencode >=2.0.0`。请使用 `opencode plugin add` 安装并重启；低于 v2 的 OpenCode 不在支持范围内。
 - **BMAD 仅支持 v7。** 需要 BMAD v7.2.1+、Method 模块和 v7 工单树；不支持 BMAD v6。缺少 `_bmad/method/scripts/tickets.py` 或 `resolve_config.py` 失败时，skill 会直接停止并提示升级。
-- **`gh` 版本或登录异常。** 确认 `gh --version` 不低于 2.94，并执行 `gh auth login`。CI 需要 `contents: write`、`issues: write` 和 `pull-requests: read` 权限。
+- **`gh` 版本或登录异常。** 确认 `gh --version` 不低于 2.94，并执行 `gh auth login`。Story Sync CI 需要 `contents: write`、`issues: write` 与 `pull-requests: read`；Autopilot workflow 需要 `contents: write`、`issues: write` 与 `pull-requests: write`。
 - **缺少 `uv` 或配置无法解析。** 安装 `uv` 后重试；自定义 `worktree_root` 应写入 `_bmad/custom/` 配置层，不要直接编辑 setup 管理的 `_bmad/config.toml`。
 - **store 不是 `github`。** 先运行 `bmad-gh-story-init`，让 Sofia 配置 GitHub Issues store；同步脚本遇到其他 store 会停止。
 - **Issues 位于其他仓库。** 合并 PR 后手工运行 `bmad-gh-story-sync`；当前仓库的 GitHub Actions 无法接收另一个仓库的 issue 关闭事件。

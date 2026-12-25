@@ -55,6 +55,62 @@ function filesUnder(dir) {
     .filter((path) => statSync(path).isFile());
 }
 
+function repositoryDocumentationFiles() {
+  const outputRoot = join(REPO_ROOT, '_bmad-output');
+  const initiativeDocs = existsSync(outputRoot)
+    ? readdirSync(outputRoot, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && entry.name.startsWith('initiative-'))
+        .flatMap((entry) =>
+          filesUnder(join(outputRoot, entry.name)).filter((file) => file.endsWith('.md')),
+        )
+    : [];
+  return [
+    join(REPO_ROOT, 'README.md'),
+    join(REPO_ROOT, 'AGENTS.md'),
+    join(REPO_ROOT, 'CONTRIBUTING.md'),
+    ...filesUnder(join(REPO_ROOT, 'docs')).filter((file) => file.endsWith('.md')),
+    ...filesUnder(join(REPO_ROOT, 'skills')).filter((file) => file.endsWith('.md')),
+    ...initiativeDocs,
+  ];
+}
+
+function githubHeadingAnchors(content) {
+  const anchors = new Set();
+  const seen = new Map();
+  const lines = content.split(/\r?\n/);
+  let cursor = 0;
+  if (lines[0] === '---') {
+    const frontmatterEnd = lines.indexOf('---', 1);
+    if (frontmatterEnd > 0) cursor = frontmatterEnd + 1;
+  }
+  let fence = null;
+  for (const line of lines.slice(cursor)) {
+    const fenceMatch = line.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      if (!fence) fence = { character: marker[0], length: marker.length };
+      else if (marker[0] === fence.character && marker.length >= fence.length) fence = null;
+      continue;
+    }
+    if (fence) continue;
+    const heading = line.match(/^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/);
+    if (!heading) continue;
+    const base = heading[1]
+      .replace(/<[^>]*>/g, '')
+      .replace(/`([^`]*)`/g, '$1')
+      .replace(/`/g, '')
+      .replace(/[*~]/g, '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^\p{L}\p{M}\p{N}\p{Pc}\- ]/gu, '')
+      .replace(/ /g, '-');
+    const count = seen.get(base) ?? 0;
+    seen.set(base, count + 1);
+    anchors.add(count === 0 ? base : `${base}-${count}`);
+  }
+  return anchors;
+}
+
 function productionFiles() {
   const excludedRoots = new Set([
     '.git',
@@ -732,16 +788,18 @@ describe('repository-native documentation', () => {
     'docs/reference/configuration.md',
     'docs/guides/ticket-tree.md',
   ];
-  const detailedGuides = [
-    'CONTRIBUTING.md',
-    'docs/README.md',
-    'docs/architecture.md',
-    'docs/glossary.md',
-    'docs/development/development.md',
-    'docs/development/testing.md',
-    'docs/development/review.md',
-    'docs/guides/ticket-tree.md',
-  ];
+  const agentPointers = {
+    'docs/README.md': '文档总览',
+    'CONTRIBUTING.md': '首次配置环境',
+    'docs/development/development.md': '项目结构',
+    'docs/development/testing.md': '运行测试',
+    'docs/development/review.md': '提交评审',
+    'docs/glossary.md': '领域名词',
+    'docs/architecture.md': '宿主适配器',
+    'docs/guides/ticket-tree.md': '本地工单树',
+    'docs/reference/autopilot.md': 'Autopilot 策略',
+    'docs/reference/configuration.md': 'worktree',
+  };
 
   it('ships every Chinese repository guide without generic owner placeholders', () => {
     for (const name of docs) {
@@ -779,21 +837,23 @@ describe('repository-native documentation', () => {
     }
   });
 
+  it('contains no stale references to retired root documentation paths', () => {
+    const retired = /\b(?:ARCHITECTURE|DEVELOPMENT|GLOSSARY|REVIEW|TESTING)\.md\b/;
+    for (const file of repositoryDocumentationFiles()) {
+      expect(readText(file), relative(REPO_ROOT, file)).not.toMatch(retired);
+    }
+  });
+
   it('indexes every repository guide from docs/README.md', () => {
-    const index = readText(join(REPO_ROOT, 'docs/README.md'));
-    for (const target of [
-      '../README.md',
-      '../AGENTS.md',
-      '../CONTRIBUTING.md',
-      'architecture.md',
-      'glossary.md',
-      'development/development.md',
-      'development/testing.md',
-      'development/review.md',
-      'reference/autopilot.md',
-      'reference/configuration.md',
-      'guides/ticket-tree.md',
-    ]) {
+    const docsRoot = join(REPO_ROOT, 'docs');
+    const index = readText(join(docsRoot, 'README.md'));
+    for (const target of ['../README.md', '../AGENTS.md', '../CONTRIBUTING.md']) {
+      expect(index, target).toContain(`](${target})`);
+    }
+    for (const file of filesUnder(docsRoot).filter(
+      (file) => file.endsWith('.md') && file !== join(docsRoot, 'README.md'),
+    )) {
+      const target = relative(docsRoot, file).split(/[\\/]/).join('/');
       expect(index, target).toContain(`](${target})`);
     }
   });
@@ -857,38 +917,65 @@ describe('repository-native documentation', () => {
   });
 
   it('keeps relative Markdown links in repository documentation resolvable', () => {
-    const files = [
-      join(REPO_ROOT, 'README.md'),
-      join(REPO_ROOT, 'AGENTS.md'),
-      join(REPO_ROOT, 'CONTRIBUTING.md'),
-      ...filesUnder(join(REPO_ROOT, 'docs')).filter((file) => file.endsWith('.md')),
-      ...filesUnder(join(REPO_ROOT, '_bmad-output/initiative-bmad-gh')).filter((file) =>
-        file.endsWith('.md'),
-      ),
-    ];
-    for (const file of files) {
+    for (const file of repositoryDocumentationFiles()) {
       const content = readText(file);
       for (const match of content.matchAll(/\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
         const target = match[1].replace(/^<|>$/g, '');
-        if (/^(?:https?:|mailto:|#)/.test(target)) continue;
-        const targetPath = target.split(/[?#]/, 1)[0];
-        if (!targetPath) continue;
+        if (/^(?:https?:|mailto:)/.test(target)) continue;
+        const [targetPath, fragment] = target.split(/[?#]/, 2);
+        const targetFile = targetPath ? join(dirname(file), targetPath) : file;
+        if (!existsSync(targetFile)) {
+          expect.fail(`${relative(REPO_ROOT, file)} -> ${target}: target file does not exist`);
+        }
+        if (!fragment || !targetFile.endsWith('.md')) continue;
         expect(
-          existsSync(join(dirname(file), targetPath)),
-          `${relative(REPO_ROOT, file)} -> ${target}`,
+          githubHeadingAnchors(readText(targetFile)).has(
+            decodeURIComponent(fragment).toLowerCase(),
+          ),
+          `${relative(REPO_ROOT, file)} -> ${target}: missing Markdown heading anchor`,
         ).toBe(true);
       }
     }
+  });
+
+  it('normalizes GitHub-style Markdown heading anchors', () => {
+    const markdown = [
+      '---',
+      '# frontmatter comment',
+      '---',
+      '```toml',
+      '# _bmad/custom/config.toml',
+      '```',
+      '## observe / assist / auto 差异',
+      '### `_bmad/`',
+      '## Duplicate',
+      '## Duplicate',
+    ].join('\n');
+    expect([...githubHeadingAnchors(markdown)]).toEqual([
+      'observe--assist--auto-差异',
+      '_bmad',
+      'duplicate',
+      'duplicate-1',
+    ]);
   });
 
   it('keeps AGENTS.md concise and links to the detailed repository guides', () => {
     const agents = readText(join(REPO_ROOT, 'AGENTS.md'));
     const lines = agents.trimEnd().split('\n').length;
     expect(lines).toBeGreaterThanOrEqual(50);
-    expect(lines).toBeLessThanOrEqual(130);
-    for (const target of detailedGuides) {
-      expect(agents, target).toContain(`](${target})`);
+    expect(lines).toBeLessThanOrEqual(120);
+    const pointerSection = agents.split(/^## 按需阅读$/m)[1]?.split(/^## /m)[0] ?? '';
+    for (const [target, trigger] of Object.entries(agentPointers)) {
+      const line = pointerSection.split('\n').find((item) => item.includes(`](${target})`));
+      expect(line, target).toBeDefined();
+      expect(line, target).toContain(trigger);
+      expect(line, target).toMatch(/^- .+：读 \[.+\]\(.+\)。$/);
     }
+    expect(agents).not.toMatch(/^#{1,6}[ \t]+.*(?:目录结构|项目结构|目录布局|项目布局)[ \t]*$/m);
+    expect(agents).not.toMatch(/[├└]──/);
+    expect(agents).not.toMatch(
+      /^- `(?:\.agents|\.codex-plugin|\.github|\.opencode|_bmad|_bmad-output|docs|skills|tests)\/?`：/m,
+    );
   });
 
   it('documents the verified delivery workflow, commands, policies and architecture', () => {
@@ -1000,6 +1087,21 @@ describe('repository-native documentation', () => {
       }
     }
     const packageVersion = JSON.parse(readText(join(REPO_ROOT, 'package.json'))).version;
-    expect(content['CONTRIBUTING.md']).toContain(packageVersion);
+    const contributing = content['CONTRIBUTING.md'];
+    const configuration = content['docs/reference/configuration.md'];
+    const readme = readText(join(REPO_ROOT, 'README.md'));
+    expect(contributing).toContain(packageVersion);
+    expect(contributing).toContain('五处版本声明文件');
+    expect(contributing).not.toContain('四处版本声明文件');
+    expect(contributing).not.toContain('2.108.0');
+    expect(contributing).toContain('`package-lock.json` 的根 `version` 与 `packages[""].version`');
+    expect(contributing).toContain('由 `gh` 解析当前/默认仓库');
+    expect(configuration).toContain('由 `gh` 解析当前/默认仓库');
+    expect(readme).toContain(
+      'Story Sync CI 需要 `contents: write`、`issues: write` 与 `pull-requests: read`',
+    );
+    expect(readme).toContain(
+      'Autopilot workflow 需要 `contents: write`、`issues: write` 与 `pull-requests: write`',
+    );
   });
 });
