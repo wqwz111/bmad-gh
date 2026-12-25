@@ -75,7 +75,7 @@ npx skills add wqwz111/bmad-gh/skills --skill '*'
 - `.github/scripts/bmad-gh-autopilot.mjs`
 - `_bmad/custom/gh-autopilot.toml`
 
-安装模板默认策略为 `enabled = true`、`mode = "observe"`、`auto_merge = false`，不会自动修改 GitHub issue，也不会执行 consume；本仓库自己的 `_bmad/custom/gh-autopilot.toml` 当前使用 `mode = "auto"`。维护者在仓库 Actions secrets 中配置 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`、策略 `api_key_env` 指定的其他密钥，以及可选的 `AUTOPILOT_GITHUB_TOKEN`（用于让 Autopilot 的 push/PR 能触发其他 workflow 并避免 `GITHUB_TOKEN` 触发的审批限制），并确认 workflow 具备 `contents: write`、`issues: write`、`pull-requests: write` 权限后，再按需切换为 `assist` 或 `auto`。
+安装模板默认策略为 `enabled = true`、`mode = "observe"`、`auto_merge = false`，不会自动修改 GitHub issue，也不会执行 consume；本仓库自己的 `_bmad/custom/gh-autopilot.toml` 当前使用 `mode = "auto"` 且 `auto_merge = true`。自动合并只在 CI 绿灯、同仓库/可信作者（Autopilot、可信 bot，或匹配 Autopilot success run；记录 `policy_hash` 时须与当前策略一致）、非 draft、无冲突、路径 guardrails 均通过，且合并前重新确认 head commit 未变化时执行；`gh pr merge` 使用 `--match-head-commit`。维护者在仓库 Actions secrets 中配置 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`、策略 `api_key_env` 指定的其他密钥，以及可选的 `AUTOPILOT_GITHUB_TOKEN`（用于让 Autopilot 的 push/PR 能触发其他 workflow 并避免 `GITHUB_TOKEN` 触发的审批限制），并确认 workflow 具备 `contents: write`、`issues: write`、`pull-requests: write` 权限后，再按需切换为 `assist` 或 `auto`。
 
 ## 调用方式
 

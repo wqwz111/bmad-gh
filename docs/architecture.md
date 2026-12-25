@@ -37,7 +37,7 @@
 - `_bmad/config.toml`：setup 管理的团队配置，当前包含 `core.output_folder`、`modules.method.repo_topology` 和 `modules.bmad-gh.worktree_root`。
 - `_bmad/scripts/`、`_bmad/method/scripts/`：BMAD v7 解析、配置、渲染和工单 CLI 脚本。
 - `_bmad/custom/ticketing-store-config.toml`：团队共享的 Sofia store 配置，当前为 GitHub Issues store，`repo = ""` 使用当前仓库。
-- `_bmad/custom/gh-autopilot.toml`：团队共享的一仓一策；本仓库当前为 `enabled = true`、`mode = "auto"`、`auto_merge = false`、`intake.require_labels = ["story"]`、`consume.scope_labels = []`、`execution_timeout_minutes = 45`，含 `Asia/Shanghai` 的 DeepSeek 工作日空闲窗口、周末全天与国务院办公厅 2026/2027 年放假日窗口；安装模板保持 `mode = "observe"`，结构相同但 `mode` 与说明注释不同。
+- `_bmad/custom/gh-autopilot.toml`：团队共享的一仓一策；本仓库当前为 `enabled = true`、`mode = "auto"`、`auto_merge = true`、`intake.require_labels = ["story"]`、`consume.scope_labels = []`、`execution_timeout_minutes = 45`，含 `Asia/Shanghai` 的 DeepSeek 工作日空闲窗口、周末全天与国务院办公厅 2026/2027 年放假日窗口。自动合并仅在 CI 绿灯、同仓库/可信作者（Autopilot、可信 bot，或匹配 Autopilot success run；记录 `policy_hash` 时须与当前策略一致）、非 draft、无冲突、路径 guardrails 均通过且合并前重新确认 head commit 未变化时执行，`gh pr merge` 使用 `--match-head-commit`。安装模板保持 `mode = "observe"`、`auto_merge = false`，结构相同但 `mode`、`auto_merge` 与说明注释不同。
 - `_bmad/custom/rules.toml`：跨 skill 的团队规则，只给支持 `persistent_facts` 的 agent/workflow surface 注入简体中文产物规则。
 - `_bmad/custom/config.user.toml`、`_bmad/custom/*.user.toml`、`_bmad/custom/bmad-state.user.toml`：个人配置和状态，不提交。
 - `_bmad/render/`：按宿主和 skill 渲染出的临时 workflow，不提交。
@@ -54,7 +54,7 @@
 - `tests/packaging.test.mjs` 验证 Codex/OpenCode/npm 打包契约、manifest 版本一致性、frontmatter 解析、宿主边界、禁用标记、上游引用隔离与仓库文档。
 - `tests/bmad-gh/skills.test.mjs` 验证 BMAD v7 skill 布局、模块记录、唯一性、路由、workflow 固定 SHA、Story Sync 安装副本以及版本一致性。
 - `tests/bmad-gh/sync-github-status.test.mjs` 验证同步计划、状态/标签映射、worktree/分支匹配、v2 issue map 接管和真实 CLI 入口；CLI 测试通过临时假 `uv`/`gh` 在隔离 PATH 上运行，不依赖网络。
-- `tests/bmad-gh/autopilot-policy.test.mjs` 验证策略解析/schema、`story` intake 与空 scope、`execution_timeout_minutes` 校验、`24:00` 全天与 `dates` 日期窗口、跨年/跨午夜/DST/多时区、窗口外动作、DeepSeek 峰谷与节假日规则、本仓 `auto`/模板 `observe` 和 Codex profile 参数/配置。
+- `tests/bmad-gh/autopilot-policy.test.mjs` 验证策略解析/schema、`story` intake 与空 scope、`execution_timeout_minutes` 校验、`24:00` 全天与 `dates` 日期窗口、跨年/跨午夜/DST/多时区、窗口外动作、DeepSeek 峰谷与节假日规则、本仓 `auto`/`auto_merge = true` 与模板 `observe`/`auto_merge = false` 和 Codex profile 参数/配置。
 - `tests/bmad-gh/autopilot-engine.test.mjs` 验证选择优先级、blocked/after、hitl、assignee、无 scope 标签消费、并行/每日上限、租约回收、自然中文评论与静默 meta 去重、重试退避、命令授权、issue/PR 生命周期、auto_merge guardrails、Codex 超时进程组终止与 fake `gh`/`uv`/`codex` 端到端。
 
 ## GitHub Actions 分工

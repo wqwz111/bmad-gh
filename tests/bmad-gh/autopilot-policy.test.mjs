@@ -122,7 +122,7 @@ function expectPolicyError(raw, pattern) {
 }
 
 describe('autopilot policy schema', () => {
-  it('parses the template as observe and the repository policy as auto with DeepSeek peak-valley windows', () => {
+  it('parses the template as observe without auto-merge and the repository policy as auto with auto-merge and DeepSeek peak-valley windows', () => {
     const loaded = loadPolicy(TEMPLATE, { projectRoot: REPO_ROOT });
     expect(loaded.policy.version).toBe(1);
     expect(loaded.policy.enabled).toBe(true);
@@ -284,10 +284,15 @@ describe('autopilot policy schema', () => {
 
     const repository = loadPolicy(LOCAL_POLICY, { projectRoot: REPO_ROOT });
     expect(repository.policy.mode).toBe('auto');
+    expect(repository.policy.consume.auto_merge).toBe(true);
     expect(repository.policy.intake.require_labels).toEqual(['story']);
     expect(repository.policy.consume.scope_labels).toEqual([]);
     expect(repository.policy.consume.execution_timeout_minutes).toBe(45);
-    expect({ ...repository.policy, mode: 'observe' }).toEqual(loaded.policy);
+    expect({
+      ...repository.policy,
+      mode: 'observe',
+      consume: { ...repository.policy.consume, auto_merge: false },
+    }).toEqual(loaded.policy);
     for (const protectedPath of [
       '.github/workflows/ci.yml',
       '.github/workflows/bmad-gh-autopilot.yml',

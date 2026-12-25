@@ -436,7 +436,7 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     expect(setupText).toMatch(/密钥|secret/i);
   });
 
-  it('installs the autopilot workflow and script byte-for-byte while keeping policy mode distinct', () => {
+  it('installs the autopilot workflow and script byte-for-byte while keeping policy mode and auto_merge distinct', () => {
     expect(
       Buffer.compare(
         readFileSync(join(REPO_ROOT, '.github/scripts/bmad-gh-autopilot.mjs')),
@@ -459,11 +459,17 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
         .split(/\r?\n/)
         .filter((line) => !/^\s*#/.test(line))
         .join('\n');
-    expect(installedPolicy).toContain('mode = "auto"');
-    expect(templatePolicy).toContain('mode = "observe"');
-    expect(withoutCommentLines(installedPolicy).replace('mode = "auto"', 'mode = "observe"')).toBe(
-      withoutCommentLines(templatePolicy),
-    );
+    const installedConfig = withoutCommentLines(installedPolicy);
+    const templateConfig = withoutCommentLines(templatePolicy);
+    expect(installedConfig).toContain('mode = "auto"');
+    expect(installedConfig).toContain('auto_merge = true');
+    expect(templateConfig).toContain('mode = "observe"');
+    expect(templateConfig).toContain('auto_merge = false');
+    expect(
+      installedConfig
+        .replace('mode = "auto"', 'mode = "observe"')
+        .replace('auto_merge = true', 'auto_merge = false'),
+    ).toBe(templateConfig);
     expect(installedWorkflow).toBe(template);
   });
 

@@ -1,10 +1,10 @@
 # bmad-gh Autopilot 一仓一策。
-# 默认模板保持 observe；本仓库 dogfood 策略当前使用 auto。
+# 安装模板默认 observe 且 auto_merge = false；本仓库 dogfood 策略使用 auto 且 auto_merge = true。
 # 真实自动消费前必须配置 GitHub Actions secret DEEPSEEK_API_KEY，并确认 guardrails 与 dry-run 计划。
 
 version = 1
 enabled = true
-# 本仓库已确认使用 auto；实际 consume 仍需配置 DEEPSEEK_API_KEY。
+# 本仓库已确认使用 auto 并开启自动合并；实际 consume 仍需配置 DEEPSEEK_API_KEY。
 mode = "auto"
 timezone = "Asia/Shanghai"
 
@@ -28,8 +28,8 @@ retry_backoff_minutes = 30
 # 已映射工单无需额外范围标签；exclude_labels、状态、assignee 与 hitl 仍生效。
 scope_labels = []
 exclude_labels = ["needs-human", "autopilot:paused", "autopilot:failed"]
-# 默认关闭自动合并；仅在 require_ci_green、无冲突与路径 guardrails 均通过时才会合并。
-auto_merge = false
+# 本仓开启自动合并；仅在 require_ci_green、同仓库/可信作者、非 draft/无冲突与路径 guardrails 均通过，并在合并前重新确认 head commit 未变化时才会执行 --match-head-commit。
+auto_merge = true
 require_ci_green = true
 max_changed_files = 40
 allowed_paths = []
