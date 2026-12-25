@@ -1,7 +1,7 @@
 {
   "name": "bmad-gh",
-  "version": "1.0.0",
-  "description": "BMad v7 GitHub story workflows for Codex CLI and OpenCode: worktrees, issues, labels, PRs, and status sync.",
+  "version": "0.1.0",
+  "description": "BMad v7 GitHub story workflows for Codex CLI and OpenCode v2: worktrees, issues, labels, PRs, and status sync.",
   "author": {
     "name": "bmad-gh contributors"
   },
@@ -24,7 +24,7 @@
   "interface": {
     "displayName": "bmad-gh",
     "shortDescription": "BMad v7 GitHub workflows",
-    "longDescription": "Run BMad v7's GitHub delivery loop from Codex CLI or OpenCode: one git worktree per ticket, a PR that closes the issue, shared labels, and status sync back into BMad's ticket tree.",
+    "longDescription": "Run BMad v7's GitHub delivery loop from Codex CLI or OpenCode v2: one git worktree per ticket, a PR that closes the issue, shared labels, and status sync back into BMad's ticket tree.",
     "developerName": "bmad-gh contributors",
     "category": "Developer Tools",
     "capabilities": [

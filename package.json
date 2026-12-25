@@ -1,7 +1,7 @@
 {
   "name": "bmad-gh",
-  "version": "1.0.0",
-  "description": "BMad v7 GitHub story workflows for Codex CLI and OpenCode: worktrees, issues, labels, PRs, and status sync.",
+  "version": "0.1.0",
+  "description": "BMad v7 GitHub story workflows for Codex CLI and OpenCode v2: worktrees, issues, labels, PRs, and status sync.",
   "type": "module",
   "main": "./.opencode/plugins/bmad-gh.js",
   "exports": {
@@ -18,7 +18,7 @@
   ],
   "engines": {
     "node": ">=22.0.0",
-    "opencode": ">=1.18.7"
+    "opencode": ">=2.0.0"
   },
   "scripts": {
     "check": "biome check .",

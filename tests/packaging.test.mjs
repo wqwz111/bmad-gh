@@ -11,7 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import plugin, { loadSkills, parseSkill } from '../.opencode/plugins/bmad-gh.js';
 import rootPlugin from '../index.js';
@@ -34,8 +34,9 @@ const LEGACY_MARKET = ['.', 'cl', 'aude-plugin'].join('');
 const LEGACY_PLUGIN_ROOT = ['CL', 'AUDE_', 'PLUGIN_ROOT'].join('');
 const LEGACY_SLASH_RE =
   /(?:^|[\s`"'(])\/story-(?:init|build|open-pr|review|sync|setup-ci|context)\b/m;
-const UPSTREAM_PROJECT = ['bmad', 'github'].join('-');
-const UPSTREAM_OWNER = ['choucri', 'fahed'].join('');
+const ORIGINAL_PROJECT = ['bmad', 'github'].join('-');
+const REFERENCE_OWNER = ['choucri', 'fahed'].join('');
+const REFERENCE_URL = `https://github.com/${REFERENCE_OWNER}/agent-plugins`;
 const PLUGIN_REPO_PLACEHOLDER = ['OWNER', 'bmad-gh'].join('/');
 
 function readText(path) {
@@ -91,11 +92,12 @@ describe('Codex plugin packaging', () => {
   const pluginJson = readJson(join(REPO_ROOT, '.codex-plugin/plugin.json'));
   const marketplace = readJson(join(REPO_ROOT, '.agents/plugins/marketplace.json'));
   const pkg = readJson(join(REPO_ROOT, 'package.json'));
+  const lock = readJson(join(REPO_ROOT, 'package-lock.json'));
   const bmod = readText(join(SKILLS_ROOT, RECORD, 'bmod.toml'));
 
   it('declares the Codex compatibility manifest and complete interface metadata', () => {
     expect(pluginJson.name).toBe('bmad-gh');
-    expect(pluginJson.version).toBe('1.0.0');
+    expect(pluginJson.version).toBe('0.1.0');
     expect(pluginJson.skills).toBe('./skills/');
     expect(pluginJson.description).toMatch(/BMad v7/i);
     expect(pluginJson.homepage).toBe('https://github.com/wqwz111/bmad-gh');
@@ -130,7 +132,7 @@ describe('Codex plugin packaging', () => {
     expect(marketplace.plugins).toHaveLength(1);
     const [entry] = marketplace.plugins;
     expect(entry.name).toBe('bmad-gh');
-    expect(entry.version).toBe('1.0.0');
+    expect(entry.version).toBe('0.1.0');
     expect(entry.source).toEqual({ source: 'local', path: './' });
     expect(entry.policy).toEqual({
       installation: 'AVAILABLE',
@@ -146,20 +148,23 @@ describe('Codex plugin packaging', () => {
     expect(manifestEntry.name).toBe('bmad-gh');
     expect(pkg.name).toBe('bmad-gh');
     expect(tomlString(bmod, 'bmod', 'code')).toBe('bmad-gh');
-    expect(pluginJson.version).toBe('1.0.0');
-    expect(manifestEntry.version).toBe('1.0.0');
-    expect(pkg.version).toBe('1.0.0');
-    expect(tomlString(bmod, 'bmod', 'version')).toBe('1.0.0');
+    expect(pluginJson.version).toBe('0.1.0');
+    expect(manifestEntry.version).toBe('0.1.0');
+    expect(pkg.version).toBe('0.1.0');
+    expect(lock.version).toBe('0.1.0');
+    expect(lock.packages[''].version).toBe('0.1.0');
+    expect(tomlString(bmod, 'bmod', 'version')).toBe('0.1.0');
   });
 });
 
 describe('OpenCode package packaging', () => {
   const pkg = readJson(join(REPO_ROOT, 'package.json'));
+  const lock = readJson(join(REPO_ROOT, 'package-lock.json'));
   const skillsDir = join(REPO_ROOT, 'skills');
 
   it('exposes the plugin through package main and exports with the expected metadata', () => {
     expect(pkg.name).toBe('bmad-gh');
-    expect(pkg.version).toBe('1.0.0');
+    expect(pkg.version).toBe('0.1.0');
     expect(pkg.type).toBe('module');
     expect(pkg.main).toBe('./.opencode/plugins/bmad-gh.js');
     expect(pkg.exports).toEqual({ '.': './.opencode/plugins/bmad-gh.js' });
@@ -170,7 +175,8 @@ describe('OpenCode package packaging', () => {
       url: 'git+https://github.com/wqwz111/bmad-gh.git',
     });
     expect(pkg.engines.node).toBe('>=22.0.0');
-    expect(pkg.engines.opencode).toBe('>=1.18.7');
+    expect(pkg.engines.opencode).toBe('>=2.0.0');
+    expect(lock.packages[''].engines.opencode).toBe('>=2.0.0');
     expect(pkg.keywords).toEqual(
       expect.arrayContaining(['bmad', 'codex', 'opencode', 'github', 'worktrees']),
     );
@@ -184,6 +190,7 @@ describe('OpenCode package packaging', () => {
 
   it('registers every bundled skill through the OpenCode 2 setup transform', async () => {
     const editor = fakeEditor();
+    expect(Object.keys(plugin).sort()).toEqual(['id', 'setup']);
     expect(plugin.id).toBe('bmad-gh');
     expect(typeof plugin.setup).toBe('function');
     await plugin.setup({
@@ -209,6 +216,67 @@ describe('OpenCode package packaging', () => {
     }
     expect(editor.get('bmad-gh-story-init').description).toContain("BMad's");
     expect(editor.get(RECORD).description).toBe('Required bmod metadata. Never invoke this skill.');
+  });
+
+  it('waits for an asynchronous OpenCode 2 transform before setup resolves', async () => {
+    let release;
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    const editor = fakeEditor();
+    let setupResolved = false;
+    const setup = plugin
+      .setup({
+        skill: {
+          transform: async (callback) => {
+            await gate;
+            callback(editor);
+          },
+        },
+      })
+      .then(() => {
+        setupResolved = true;
+      });
+
+    await Promise.resolve();
+    expect(setupResolved).toBe(false);
+    expect(editor.list()).toEqual([]);
+
+    release();
+    await setup;
+    expect(setupResolved).toBe(true);
+    expect(
+      editor
+        .list()
+        .map(({ id }) => id)
+        .sort(),
+    ).toEqual([...EXPECTED_SKILLS].sort());
+  });
+
+  it('resolves every bundled skill when imported from another working directory', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'bmad-gh-cwd-'));
+    try {
+      const pluginUrl = pathToFileURL(join(REPO_ROOT, '.opencode/plugins/bmad-gh.js')).href;
+      const source = `
+        import plugin from ${JSON.stringify(pluginUrl)};
+        const entries = [];
+        const editor = { add(entry) { entries.push({ id: entry.id, path: entry.path }); } };
+        await plugin.setup({ skill: { transform: async (callback) => callback(editor) } });
+        process.stdout.write(JSON.stringify(entries));
+      `;
+      const result = spawnSync(process.execPath, ['--input-type=module', '--eval', source], {
+        cwd,
+        encoding: 'utf-8',
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const entries = JSON.parse(result.stdout);
+      expect(entries.map(({ id }) => id).sort()).toEqual([...EXPECTED_SKILLS].sort());
+      for (const entry of entries) {
+        expect(entry.path).toBe(join(skillsDir, entry.id, 'SKILL.md'));
+      }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 
   it('parses single-quoted and double-quoted escaped YAML descriptions', () => {
@@ -385,22 +453,6 @@ describe('OpenCode package packaging', () => {
     }
   });
 
-  it('supports the OpenCode 1 server config hook without duplicating paths', async () => {
-    const server = await plugin.server();
-    expect(typeof server.config).toBe('function');
-
-    const target = { skills: { paths: ['/existing/skills'] }, model: 'test-model' };
-    await server.config(target);
-    expect(target.model).toBe('test-model');
-    expect(target.skills.paths).toEqual(['/existing/skills', skillsDir]);
-    await server.config(target);
-    expect(target.skills.paths).toEqual(['/existing/skills', skillsDir]);
-
-    const empty = {};
-    await server.config(empty);
-    expect(empty.skills.paths).toEqual([skillsDir]);
-  });
-
   it('keeps registering other skills when one skill is rejected by the host', async () => {
     const editor = fakeEditor();
     const add = editor.add;
@@ -463,27 +515,43 @@ describe('repository hygiene and host boundaries', () => {
     }
   });
 
-  it('rebrands the module and repository away from the upstream project', () => {
+  it('keeps the original project reference confined to README and LICENSE', () => {
+    const readmePath = join(REPO_ROOT, 'README.md');
+    const readme = readText(readmePath);
+    expect(readme.match(/^## .+$/gm)?.at(-1)).toBe('## 参考工程');
+    expect(readme.split(REFERENCE_URL)).toHaveLength(2);
+    const referenceSection = readme.split('## 参考工程')[1] ?? '';
+    expect(referenceSection).toContain(REFERENCE_URL);
+    const beforeReference = readme.split('## 参考工程')[0];
+    expect(beforeReference).not.toContain(ORIGINAL_PROJECT);
+    expect(beforeReference).not.toContain(REFERENCE_OWNER);
+
     for (const file of productionFiles()) {
-      const content = readText(file);
       const rel = relative(REPO_ROOT, file);
-      expect(content, rel).not.toContain(UPSTREAM_PROJECT);
-      expect(content, rel).not.toContain(UPSTREAM_OWNER);
+      if (file === readmePath) continue;
+      const content = readText(file);
+      expect(content, rel).not.toContain(ORIGINAL_PROJECT);
+      expect(content, rel).not.toContain(REFERENCE_OWNER);
+    }
+  });
+
+  it('contains no stale 1.0.0 version references outside dependencies', () => {
+    for (const file of productionFiles()) {
+      expect(readText(file), relative(REPO_ROOT, file)).not.toContain('1.0.0');
     }
   });
 
   it('uses the canonical repository owner for every plugin self-reference', () => {
+    const readme = readText(join(REPO_ROOT, 'README.md'));
+    expect(readme).not.toMatch(/\bOWNER\b/);
     for (const file of productionFiles()) {
       expect(readText(file), relative(REPO_ROOT, file)).not.toContain(PLUGIN_REPO_PLACEHOLDER);
     }
-    expect(readText(join(REPO_ROOT, 'README.md'))).not.toContain(
-      '`OWNER` is the repository-owner placeholder',
-    );
   });
 
   it('preserves generic OWNER/REPO examples for arbitrary target repositories', () => {
     const examples = [
-      ['README.md', '`Closes OWNER/REPO#N`'],
+      ['README.md', '`Closes <owner>/<repo>#N`'],
       ['skills/bmad-gh-story-context/SKILL.md', '(`OWNER/REPO`)'],
       ['skills/bmad-gh-story-init/SKILL.md', '`OWNER/REPO`'],
       ['skills/bmad-gh-story-sync/scripts/sync-github-status.mjs', '[HOST/]OWNER/REPO'],
@@ -495,8 +563,8 @@ describe('repository hygiene and host boundaries', () => {
 
   it('states BMad v7-only support and makes no BMad v6 compatibility claim', () => {
     const readme = readText(join(REPO_ROOT, 'README.md'));
-    expect(readme).toMatch(/only (?:BMad|BMAD) v7/i);
-    expect(readme).toMatch(/not compatible with (?:BMad|BMAD) v6/i);
+    expect(readme).toMatch(/仅支持\s*\*{0,2}BMAD\s*v7/i);
+    expect(readme).toMatch(/不支持\s*\*{0,2}BMAD\s*v6/i);
 
     const positiveSupport = /\b(?:supports?|supporting|requires?)\s+(?:BMad|BMAD)\s+v6\b/i;
     const positiveCompat = /(?<!not )\bcompatible with\s+(?:BMad|BMAD)\s+v6\b/i;
@@ -527,16 +595,32 @@ describe('repository hygiene and host boundaries', () => {
     const development = readText(join(REPO_ROOT, 'DEVELOPMENT.md'));
 
     for (const token of [
+      '## 项目定位',
+      '## 前置条件',
       'codex plugin marketplace add wqwz111/bmad-gh',
       'codex plugin add bmad-gh@bmad-gh',
       'opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"',
-      'opencode plugin --global "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"',
       "npx skills add wqwz111/bmad-gh/skills --skill '*'",
       'bmad setup bmad-gh',
       'gh` CLI](https://cli.github.com/) **2.94+**',
       'Node.js](https://nodejs.org/) v22+',
-      'BMad v7.2.1+',
+      '[`uv`](https://docs.astral.sh/uv/)',
+      'BMAD v7.2.1+',
+      '## 调用方式',
+      '## 7 个 skill 一览',
+      '## 工作流程',
+      '## 配置',
       'modules.bmad-gh.worktree_root',
+      'ticketing-store-config.toml',
+      'story/<ticket_key>',
+      '--dry-run',
+      '--issue',
+      '--event-repo',
+      '--accept-closed',
+      '--adopt-v2',
+      '`--adopt-v2 <path> --dry-run`',
+      '与 `--issue` 同用时',
+      '`package.json` 的 `main`/`exports`',
       'bmad-gh-story-init',
       'bmad-gh-story-build',
       'bmad-gh-story-open-pr',
@@ -544,14 +628,23 @@ describe('repository hygiene and host boundaries', () => {
       'bmad-gh-story-sync',
       'bmad-gh-story-setup-ci',
       'bmad-gh-story-context',
-      'Status Lifecycle',
-      'GitHub Layout',
-      'Parallel Development',
-      'License',
-      'invoke',
+      '## GitHub 布局',
+      '## 标签',
+      '## 状态生命周期',
+      '## 并行 worktree 开发',
+      '## 故障排查与边界',
+      'OpenCode 仅支持 v2',
+      'BMAD 仅支持 v7',
+      '## 许可证',
+      '## 参考工程',
+      REFERENCE_URL,
     ]) {
       expect(readme, token).toContain(token);
     }
+    const opencodeInstall =
+      'opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"';
+    expect(readme.match(/^opencode plugin .+$/gm)).toEqual([opencodeInstall]);
+    expect(development.match(/^opencode plugin .+$/gm)).toEqual([opencodeInstall]);
     for (const token of [
       'validate_manifests.py',
       'validate_skills.py',
@@ -563,6 +656,7 @@ describe('repository hygiene and host boundaries', () => {
       '.codex-plugin/plugin.json',
       '.agents/plugins/marketplace.json',
       '.opencode/plugins/bmad-gh.js',
+      'package-lock.json',
     ]) {
       expect(development, token).toContain(token);
     }

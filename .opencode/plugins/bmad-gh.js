@@ -262,14 +262,4 @@ export default {
       }
     });
   },
-
-  async server() {
-    return {
-      config: async (config) => {
-        config.skills = config.skills || {};
-        config.skills.paths = config.skills.paths || [];
-        if (!config.skills.paths.includes(skillsDir)) config.skills.paths.push(skillsDir);
-      },
-    };
-  },
 };

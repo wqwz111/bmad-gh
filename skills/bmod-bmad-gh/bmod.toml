@@ -1,6 +1,6 @@
 [bmod]
 code = "bmad-gh"
-version = "1.0.0"
+version = "0.1.0"
 update_source = "github:wqwz111/bmad-gh/skills"
 changelog_url = "https://github.com/wqwz111/bmad-gh/blob/main/README.md"
 skills = [

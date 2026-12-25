@@ -263,7 +263,7 @@ describe('BMad v7 module record (bmod.toml)', () => {
 
   it('is the bmad-gh module, updated from the canonical repository', () => {
     expect(tomlString(record, 'bmod', 'code')).toBe('bmad-gh');
-    expect(tomlString(record, 'bmod', 'version')).toBe('1.0.0');
+    expect(tomlString(record, 'bmod', 'version')).toBe('0.1.0');
     expect(source).toBe('github:wqwz111/bmad-gh/skills');
     expect(tomlString(record, 'bmod', 'changelog_url')).toBe(
       'https://github.com/wqwz111/bmad-gh/blob/main/README.md',
@@ -327,12 +327,14 @@ describe('repository identity and versions', () => {
     plugin: join(REPO_ROOT, '.codex-plugin/plugin.json'),
     marketplace: join(REPO_ROOT, '.agents/plugins/marketplace.json'),
     pkg: join(REPO_ROOT, 'package.json'),
+    lock: join(REPO_ROOT, 'package-lock.json'),
   };
 
-  it('matches across the Codex manifest, marketplace, npm package and bmod.toml', () => {
+  it('matches across the Codex manifest, marketplace, npm package, lockfile and bmod.toml', () => {
     const plugin = JSON.parse(readFileSync(files.plugin, 'utf-8'));
     const marketplace = JSON.parse(readFileSync(files.marketplace, 'utf-8'));
     const pkg = JSON.parse(readFileSync(files.pkg, 'utf-8'));
+    const lock = JSON.parse(readFileSync(files.lock, 'utf-8'));
     const bmod = readToml(RECORD, 'bmod.toml');
     const manifestEntry = marketplace.plugins[0];
 
@@ -347,7 +349,9 @@ describe('repository identity and versions', () => {
       plugin.version,
       manifestEntry.version,
       pkg.version,
+      lock.version,
+      lock.packages[''].version,
       tomlString(bmod, 'bmod', 'version'),
-    ]).toEqual(['1.0.0', '1.0.0', '1.0.0', '1.0.0']);
+    ]).toEqual(['0.1.0', '0.1.0', '0.1.0', '0.1.0', '0.1.0', '0.1.0']);
   });
 });

@@ -28,7 +28,7 @@ tests/
   bmad-gh/
     skills.test.mjs             # Skill layout, self-containment, bmod.toml, routing, versions, workflow pins
     sync-github-status.test.mjs # Sync planning, legacy v2 adoption, and CLI modes with fake uv/gh executables
-  packaging.test.mjs            # Codex/OpenCode/npm packaging, YAML parsing, host boundaries, docs checks
+  packaging.test.mjs            # Codex/OpenCode v2/npm packaging, YAML parsing, host boundaries, docs checks
 ```
 
 Run a specific file:
@@ -91,6 +91,7 @@ One SemVer version must stay aligned across every release surface:
 | `.codex-plugin/plugin.json` | `version` |
 | `.agents/plugins/marketplace.json` | `plugins[0].version` |
 | `package.json` | `version` |
+| `package-lock.json` | root `version` and `packages[""].version` |
 | `skills/bmod-bmad-gh/bmod.toml` | `[bmod]` `version` |
 
 The repository name, plugin name, npm package name, and `[bmod] code` are all `bmad-gh`. `tests/packaging.test.mjs` and
@@ -104,9 +105,10 @@ bmad-gh/
 ├── .agents/plugins/marketplace.json       # Codex local marketplace catalog
 ├── .codex-plugin/plugin.json              # Codex plugin manifest
 ├── .github/workflows/ci.yml               # npm checks/tests + BMad v7 validators
-├── .opencode/plugins/bmad-gh.js            # OpenCode 2 setup + OpenCode 1 config hook
+├── .opencode/plugins/bmad-gh.js            # OpenCode v2 plugin: id + setup(ctx) skill transform
 ├── index.js                                # OpenCode 2 plugin-directory entrypoint
 ├── package.json                            # OpenCode/npm package metadata and test scripts
+├── package-lock.json                       # Locked development dependencies and package metadata
 ├── skills/                                 # Canonical BMad v7 skills for every host
 │   ├── bmod-bmad-gh/                       # Module record: bmod.toml, SKILL.md, help/routing.toml
 │   ├── bmad-gh-story-init/
@@ -134,16 +136,16 @@ The `skills/` tree is the source of truth. A new host adapter should register th
 1. Add the host's manifest or marketplace files in a host-specific directory, using the same `bmad-gh` name and
    synchronized version.
 2. Add a loader that discovers every directory under `skills/` containing `SKILL.md`. For a host with a transform API,
-   register `{ id, name, description, path, content }` with frontmatter removed from `content`. For a host with path
-   discovery, add the absolute `skills/` directory to its skill search path and avoid duplicates.
+   register `{ id, name, description, path, content }` with frontmatter removed from `content`. For other hosts, use
+   the host's own discovery interface without copying skill files.
 3. Parse YAML frontmatter with correct single-quoted apostrophe handling (`''` becomes `'`) and double-quoted escapes.
 4. Add packaging tests for the new manifest, loader, idempotent registration, and npm/package file inclusion.
 5. Update this guide and README installation instructions. Keep Codex and OpenCode installation behavior intact.
 
 ## Trying the plugin in a BMad v7 project
 
-Create a disposable git repository, install BMad v7 core tools and method for your Codex or OpenCode host, then install
-this plugin with the Codex marketplace, OpenCode plugin command, or the BMAD module command:
+Create a disposable git repository, install BMad v7 core tools and method for your Codex or OpenCode v2 host, then
+install this plugin with the Codex marketplace, OpenCode v2 plugin command, or the BMAD module command:
 
 ```bash
 mkdir /tmp/bmad-gh-demo
@@ -151,6 +153,12 @@ cd /tmp/bmad-gh-demo
 git init
 npx bmad-method install -d . -m core-tools,method
 npx skills add "$OLDPWD/skills" --skill '*'
+```
+
+For OpenCode v2, install the package from Git and restart OpenCode:
+
+```bash
+opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"
 ```
 
 Then ask the `bmad` agent to run `bmad setup bmad-gh`. Story Init needs a GitHub repository for Sofia's GitHub store;
