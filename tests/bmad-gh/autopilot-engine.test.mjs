@@ -20,6 +20,7 @@ const SCRIPT = join(REPO_ROOT, 'skills/bmad-gh-autopilot/scripts/autopilot.mjs')
 
 const {
   canAutoMerge,
+  computePolicyHash,
   consumeIssue,
   evaluateCi,
   guardChangedFiles,
@@ -3152,13 +3153,20 @@ describe('review-driven regression coverage', () => {
     );
   });
 
-  it('only auto-merges owned same-repository PRs and pins the reviewed head commit', () => {
-    const makeAuto = (author, head = 'sha-green') => {
+  it('only auto-merges owned same-repository PRs with a matching policy hash and pins the head commit', () => {
+    const mergePolicy = policy({ consume: { ...policy().consume, auto_merge: true } });
+    const policyHash = computePolicyHash(mergePolicy);
+    const makeAuto = (author, { head = 'sha-green', prOverrides = {}, comments = [] } = {}) => {
       const fixture = makeFixture({
         policyOverrides: {
           consume: { ...policy().consume, auto_merge: true },
         },
-        issues: [openIssue(3, { labels: [{ name: 'review' }, { name: 'story' }] })],
+        issues: [
+          openIssue(3, {
+            labels: [{ name: 'review' }, { name: 'story' }],
+            comments,
+          }),
+        ],
         tickets: [
           {
             ref: '1.1',
@@ -3192,35 +3200,60 @@ describe('review-driven regression coverage', () => {
             { __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'SUCCESS' },
           ],
           files: [],
+          ...prOverrides,
         },
       ];
       cfg.prFiles = { 96: ['src/feature.js'] };
       writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
       return fixture;
     };
-
-    const foreign = makeAuto('outsider');
-    const foreignResult = foreign.run(['plan', '--now', NOW]);
-    expect(foreignResult.status, foreignResult.stderr).toBe(0);
-    expect(
-      foreign
+    const mergeCalls = (fixture) =>
+      fixture
         .readConfig()
-        .calls.some(
+        .calls.filter(
           (call) => call.cmd === 'gh' && call.args[0] === 'pr' && call.args[1] === 'merge',
-        ),
-    ).toBe(false);
-    expect(foreignResult.json.prs).toEqual(
-      expect.arrayContaining([expect.objectContaining({ number: 96, action: 'skip' })]),
-    );
+        );
+    const expectSkipped = (fixture) => {
+      const result = fixture.run(['plan', '--now', NOW]);
+      expect(result.status, result.stderr).toBe(0);
+      expect(mergeCalls(fixture)).toEqual([]);
+      expect(result.json.prs).toEqual(
+        expect.arrayContaining([expect.objectContaining({ number: 96, action: 'skip' })]),
+      );
+    };
+    const successMarker = (hash) =>
+      botComment(
+        'IC_success_run',
+        marker('run', {
+          version: 1,
+          run_id: 'autopilot-3-1-succeeded',
+          status: 'succeeded',
+          attempt: 1,
+          pr: 96,
+          policy_hash: hash,
+        }),
+      );
 
-    const owned = makeAuto('github-actions[bot]');
-    const ownedResult = owned.run(['plan', '--now', NOW]);
-    expect(ownedResult.status, ownedResult.stderr).toBe(0);
-    const mergeCall = owned
-      .readConfig()
-      .calls.find((call) => call.cmd === 'gh' && call.args[0] === 'pr' && call.args[1] === 'merge');
-    expect(mergeCall.args).toEqual(expect.arrayContaining(['--match-head-commit', 'sha-green']));
-  });
+    expectSkipped(makeAuto('outsider'));
+    expectSkipped(makeAuto('github-actions[bot]', { prOverrides: { isCrossRepository: true } }));
+    expectSkipped(
+      makeAuto('github-actions[bot]', {
+        prOverrides: { headRepositoryOwner: { login: 'other-owner' } },
+      }),
+    );
+    expectSkipped(makeAuto('app-user', { comments: [successMarker('0'.repeat(64))] }));
+
+    for (const fixture of [
+      makeAuto('github-actions[bot]'),
+      makeAuto('app-user', { comments: [successMarker(policyHash)] }),
+    ]) {
+      const result = fixture.run(['plan', '--now', NOW]);
+      expect(result.status, result.stderr).toBe(0);
+      const calls = mergeCalls(fixture);
+      expect(calls).toHaveLength(1);
+      expect(calls[0].args).toEqual(expect.arrayContaining(['--match-head-commit', 'sha-green']));
+    }
+  }, 15000);
 
   it('records real ticket leaf paths and direct-mirror changed files', () => {
     const fixture = makeFixture({

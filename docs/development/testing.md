@@ -21,7 +21,7 @@ npm test
 | `tests/packaging.test.mjs` | Codex 清单与 marketplace、OpenCode v2 插件与包入口、YAML frontmatter 解析、npm 打包文件集合、版本一致性、宿主边界、禁用标记、上游引用隔离、中文仓库文档约束。 |
 | `tests/bmad-gh/skills.test.mjs` | skill 目录与 `bmod.toml`、自包含与去重、模块记录和路由、workflow action 固定 SHA、Story Sync 已安装文件字节一致、权限与 completed 守卫、setup-uv pin 一致、版本一致性。 |
 | `tests/bmad-gh/sync-github-status.test.mjs` | `sync-github-status.mjs` 的 store 配置解析、状态映射、标签清理、分支匹配、同步计划、旧 issue map 接管与 CLI 模式；CLI 测试用临时假 `uv`/`gh` 可执行文件驱动真实入口，不访问网络。 |
-| `tests/bmad-gh/autopilot-policy.test.mjs` | Autopilot TOML 解析、完整 schema 校验、缺失/非法字段、`story` intake/空 scope 策略、`execution_timeout_minutes` 默认值/正整数/严格小于租约 TTL 校验、`24:00` 全天窗口、`dates` 日期窗口、跨年、跨午夜、DST、多时区、窗口外 `pause|fallback|run`、DeepSeek 峰谷/节假日规则与 Codex CLI/profile 构造。 |
+| `tests/bmad-gh/autopilot-policy.test.mjs` | Autopilot TOML 解析、完整 schema 校验、缺失/非法字段、`story` intake/空 scope 策略、`execution_timeout_minutes` 默认值/正整数/严格小于租约 TTL 校验、`24:00` 全天窗口、`dates` 日期窗口、跨年、跨午夜、DST、多时区、窗口外 `pause|fallback|run`、DeepSeek 峰谷/节假日规则、本仓 `auto`/`auto_merge = true` 与模板 `observe`/`auto_merge = false` 和 Codex CLI/profile 构造。 |
 | `tests/bmad-gh/autopilot-engine.test.mjs` | 队列优先级、blocked/after、hitl、assignee、无 scope 标签消费、并发/每日上限、租约 TTL、重试退避、`max_attempts`、自然中文评论与 marker 解析、meta 静默去重、marker 防伪/字符串 comment ID、命令授权、全部 issue/PR 生命周期、auto_merge ownership/head pin、路径重命名 guardrails、workspace/schedule tick、fake Codex 超时进程组终止与 fake `gh`/`uv`/`codex` 端到端。 |
 
 运行单个文件：
@@ -99,7 +99,7 @@ node .github/scripts/bmad-story-sync.mjs --dry-run
 
 ## BMAD Autopilot 本地验证
 
-Autopilot 的一仓一策固定为 `_bmad/custom/gh-autopilot.toml`。本仓库当前为 `mode = "auto"`；安装模板仍默认 `mode = "observe"`。真实 consume 前需配置 `DEEPSEEK_API_KEY`。合法性与固定时间的只读计划分别验证：
+Autopilot 的一仓一策固定为 `_bmad/custom/gh-autopilot.toml`。本仓库当前为 `mode = "auto"` 且 `auto_merge = true`；安装模板仍默认 `mode = "observe"` 且 `auto_merge = false`。真实 consume 前需配置 `DEEPSEEK_API_KEY`。合法性与固定时间的只读计划分别验证：
 
 ```bash
 node .github/scripts/bmad-gh-autopilot.mjs --check
@@ -110,7 +110,7 @@ node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-28T02:00
 - `--check` 校验 schema、`execution_timeout_minutes`、IANA 时区、cron、`24:00` 全天窗口、真实 `YYYY-MM-DD` 日期、跨年/跨午夜/多窗口、profile 引用与路径 guardrails；失败时非零退出并输出字段路径。
 - `plan --dry-run` 输出 `policy_hash`、当前时间/窗口判定、`queue`、`selected`、动作、同步、租约、生命周期、PR 与清理建议，不写 GitHub、不写工单、不调用 Codex。上面两个固定时间中，`2026-12-28T04:30:00Z` 是北京时间周一 `12:30`（空闲，允许选择），`2026-12-28T02:00:00Z` 是北京时间周一 `10:00`（高峰，`on_outside_window = "pause"` 下不选择）。
 - `plan` JSON 的 `sync.changed_files` 包含现有镜像、新 intake 工单文件与 `tickets.toml` 路径，workflow 只提交这些路径；发送给 `tickets.py mirror` 的载荷只含 BMAD 接受的字段且不含内部 `container`；`schedule` 事件会按策略时区校验 `schedule.tick`。
-- `mode = "observe"`（安装模板默认值）的正常 `plan` 也不会修改 GitHub issue，也不会触发 consume；本仓库策略的 `mode = "auto"` 仍受时间窗、并发、每日上限与 guardrails 约束。
+- `mode = "observe"`、`auto_merge = false`（安装模板默认值）的正常 `plan` 不会修改 GitHub issue，也不会触发 consume；本仓库策略的 `mode = "auto"`、`auto_merge = true` 仍受时间窗、并发、每日上限与 guardrails 约束，且自动合并仅在 CI 绿灯、同仓库/可信作者（Autopilot、可信 bot，或匹配 Autopilot success run；记录 `policy_hash` 时须与当前策略一致）、非 draft、无冲突、路径 guardrails 均通过及合并前重新确认 head commit 未变化时执行（`--match-head-commit`）。
 - 本仓策略和模板按 2026-12-25 核实的 DeepSeek 规则覆盖工作日三个空闲窗口、周末全天及国务院办公厅 2026/2027 年放假日；后续年份需维护者按年度通知更新 `dates`。周末的调休上班日仍按 DeepSeek 规则全天空闲。
 - 测试中的 fake `gh`/`uv`/`codex` 驱动真实 CLI 入口，验证 Codex 参数、临时 `CODEX_HOME/config.toml`、模型密钥隔离、路径 guardrails、租约回收、重试退避与失败恢复，不需要真实模型调用。fake `gh` 可模拟真实 `author.login = "github-actions"`、`authorAssociation = "CONTRIBUTOR"` 的跨进程 plan/consume 评论结构，以及不同 token 对应的 viewer/comment/PR 身份；fake `codex` 可推进失败时间、启动子进程、忽略 `SIGTERM` 并向 stdout/stderr 输出测试文本；超时用例覆盖 SIGTERM 后 SIGKILL 升级、父进程收到 `SIGTERM` 时清理 detached 进程组、租约剩余时间上限、不稳定子进程不再写文件、report 为 `failed`/`will_retry` 且标签、租约和评论已恢复；fake `uv mirror` 按真实 `tickets.py` 键集合拒绝未知字段。
 - 安全回归覆盖：未授权评论、普通 contributor、`command_users = "any"` 与缺失作者伪造 marker 不生效、GitHub Actions 真实评论作者可识别、HTML 状态 marker 只解析前导块并允许 `-->`/花括号转义数据、评论可见正文为自然中文且不裸露 `run_id`/`policy_hash`/`retry_after`、同一 `source_hash` 不重复评论且 marker 仍可解析、`AUTOPILOT_GITHUB_TOKEN` 只用于 PR 创建而 issue marker 保持 Actions/本地 `gh` 身份、`GH_TOKEN`/`GITHUB_TOKEN`/未选中模型密钥不会进入 Codex 子进程且不会出现在 report/评论、输出先脱敏再截断（覆盖无固定前缀的不透明密钥与 64 KiB 边界）、HTML/comment 注入被转义、Child stderr 中的 `execution timeout`/`CI failed` 不能伪造结构化失败原因、超时与子进程崩溃终止进程组并恢复租约、失败租约回滚与恢复、refresh 失败或出现任意其他（更新或更旧）活跃租约时 fail-closed、复测失败完成时刻计算退避、终态 `run_id` 重跑被拒绝、部分恢复不误报 `will_retry`、人工 assignee 保留、内部标签大小写检查不重建且不使用 `--force`、非 Autopilot PR 不自动合并、合并前校验 head commit 与重命名前路径；workflow 消费失败步骤用可执行 fake `gh`/`jq` 验证损坏报告回退、`audit` marker 与跨运行去重。

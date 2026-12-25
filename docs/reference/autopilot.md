@@ -23,7 +23,7 @@ node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run
 | `consume.max_parallel`、`max_daily_runs` | 并发消费上限与按策略时区计算的每日运行上限。 |
 | `consume.max_attempts`、`lease_ttl_minutes`、`execution_timeout_minutes`、`retry_backoff_minutes` | 最大尝试次数、租约 TTL、Codex implement/review 共享执行预算与失败退避；执行超时必须为正整数且严格小于租约 TTL（升级使用 `lease_ttl_minutes <= 45` 的旧策略时需显式配置更小值）。 |
 | `consume.scope_labels`、`exclude_labels` | 可选的额外范围标签与排除标签。默认 `scope_labels = []`，已映射到工单树的 issue 无需 `bmad` 标签即可消费，但仍遵守排除标签、状态、assignee、`hitl` 与 blocked 约束。 |
-| `consume.auto_merge`、`require_ci_green`、`ci_timeout_minutes` | 自动合并开关（默认关闭）、CI 绿灯要求与超时；自动合并还会校验同仓库/合法作者、reviewed head commit 与重新读取的 CI/合并状态。 |
+| `consume.auto_merge`、`require_ci_green`、`ci_timeout_minutes` | 自动合并开关（安装模板默认关闭，本仓策略开启）、CI 绿灯要求与超时；自动合并还会校验同仓库/可信作者（Autopilot、可信 bot，或匹配 Autopilot success run；记录 `policy_hash` 时须与当前策略一致）、非 draft、无冲突、合并前重新读取的 head commit、路径 guardrails 与重新读取的 CI/合并状态。 |
 | `consume.max_changed_files`、`allowed_paths`、`forbid_paths` | 改动规模与路径 guardrails。 |
 | `consume.command_users` | `/bmad` 评论命令权限：`maintainers`、`collaborators` 或 `any`。 |
 | `models.roles`、`models.profiles` | `triage` / `plan` / `implement` / `review` 到模型 profile 的映射；profile 支持 `provider`、`model`、`review_model`、`base_url`、`api_key_env`、`reasoning_effort`、`wire_api` 与独立联网搜索能力。consume 实际执行 implement 与 review 两个 Codex 阶段，review 阶段使用 `review_model`。 |
@@ -36,7 +36,7 @@ node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run
 
 - **高峰时段**：北京时间（`Asia/Shanghai`）周一至周五（不含中国法定节假日）`09:00–12:00` 与 `14:00–18:00`。策略保留 `on_outside_window = "pause"`，因此高峰时段不选择、不消费 issue。
 - **空闲时段**：空闲价格为高峰的 5 折；工作日 `00:00–09:00`、`12:00–14:00`、`18:00–24:00`，以及周末全天和中国法定节假日全天。周末即使属于国务院调休上班日，仍按 DeepSeek 官方“周末全天”规则视为空闲。
-- **本仓与模板**：本仓库 `_bmad/custom/gh-autopilot.toml` 当前使用 `mode = "auto"`；安装模板 `skills/bmad-gh-autopilot/assets/gh-autopilot.toml` 仍默认 `mode = "observe"`。真实 consume 前必须配置 GitHub Actions secret `DEEPSEEK_API_KEY`。
+- **本仓与模板**：本仓库 `_bmad/custom/gh-autopilot.toml` 当前使用 `mode = "auto"` 且 `auto_merge = true`；安装模板 `skills/bmad-gh-autopilot/assets/gh-autopilot.toml` 仍默认 `mode = "observe"` 且 `auto_merge = false`。真实 consume 前必须配置 GitHub Actions secret `DEEPSEEK_API_KEY`。
 - **节假日维护**：模板与本仓策略已按国务院办公厅 2026、2027 年放假通知列出放假日（不含调休上班日），并用全天的 `dates` 窗口表达；后续年份需维护者按国务院办公厅年度通知更新。
 
 官方来源：
@@ -66,7 +66,7 @@ DeepSeek 官方价格与峰谷时段可能调整，修改窗口前请核对官�
 
 `--dry-run` 在任何模式下都不修改 GitHub issue、工单文件或调用 Codex；`mode = "observe"` 不会写 issue，也不会触发 consume。
 
-本仓库当前 `_bmad/custom/gh-autopilot.toml` 使用 `mode = "auto"`，而安装到新仓库时的默认模板仍为 `mode = "observe"`；两者除 `mode` 与说明注释外保持同一策略结构。
+本仓库当前 `_bmad/custom/gh-autopilot.toml` 使用 `mode = "auto"` 且 `auto_merge = true`，而安装到新仓库时的默认模板仍为 `mode = "observe"` 且 `auto_merge = false`；两者除 `mode`、`consume.auto_merge` 与说明注释外保持同一策略结构。
 
 ## 支持的全部场景
 
@@ -82,7 +82,7 @@ DeepSeek 官方价格与峰谷时段可能调整，修改窗口前请核对官�
 | PR 合并 | 对应 issue 以 completed 关闭后按 Story Sync 相同字段回写 `done`，生成 epic 完成报告与清理建议。 |
 | PR 关闭未合并 | 工单退回 `backlog`、移除 `review`/`in-progress`、记录失败与退避，并输出 worktree/分支清理建议。 |
 | CI 失败/超时 | 记录失败并按剩余尝试次数重试或暂停/标记失败。 |
-| 自动合并 | 仅 `auto_merge = true`、同仓库且由 Autopilot/可信 bot 拥有的 PR、CI 绿灯、非 draft、无冲突、路径 guardrails 通过，并在合并前重新确认 head commit 未变化时执行；`gh pr merge` 使用 `--match-head-commit`。默认关闭。 |
+| 自动合并 | 仅 `auto_merge = true`、同仓库/可信作者（Autopilot、可信 bot，或匹配 Autopilot success run；记录 `policy_hash` 时须与当前策略一致）的 PR、CI 绿灯、非 draft、无冲突、路径 guardrails 通过，并在合并前重新确认 head commit 未变化时执行；`gh pr merge` 使用 `--match-head-commit`。安装模板默认关闭，本仓库已开启。 |
 | completed 无 merged PR | 默认发出警告并暂停；可用策略 `accept_unmerged_close` 或授权 `/bmad accept` 处理。 |
 | not planned / 非工单关闭 | not planned 镜像为 `dropped` 并清理标签；非工单关闭 issue 清理状态/内部标签。 |
 | issue reopen | 恢复 `backlog` 并同步工单状态，清除暂停/失败标记后重新入队。 |
@@ -128,6 +128,6 @@ npx vitest run tests/bmad-gh/autopilot-policy.test.mjs tests/bmad-gh/autopilot-e
 - 时间窗外不消费：检查 `schedule.on_outside_window`、窗口 IANA 时区、`dates` 本地日期与 `--now`；北京时间工作日 10:00 属于高峰，12:30 属于空闲。必要时使用 `fallback`/`run` 或多窗口。
 - 队列为空：检查 `tickets.py next --synced`、`after`/blocked-by、`hitl`、assignee、`exclude_labels`（默认 `scope_labels` 为空）、租约、`max_parallel` 与 `max_daily_runs`；新 issue 还需带标准 `story` 标签才会进入 intake。
 - 模型调用失败或耗时过长：确认 consume job 已注入所选 profile 的 `api_key_env` secret，检查 `execution_timeout_minutes` 是否小于 `lease_ttl_minutes`，并从 consume artifact 的 `execution.stages` 查看失败阶段与脱敏输出摘要；密钥值不会出现在日志、策略、评论或配置中。
-- observe 未消费：安装模板的预期行为；必须在审阅 dry-run 计划、配置 `DEEPSEEK_API_KEY` 后由维护者切换到 `assist` 或 `auto`。本仓库策略当前已是 `auto`，高峰或 `autopilot:paused` 状态下仍不会消费。
+- observe 未消费：安装模板的预期行为；必须在审阅 dry-run 计划、配置 `DEEPSEEK_API_KEY` 后由维护者切换到 `assist` 或 `auto`。本仓库策略当前已是 `mode = "auto"` 且 `auto_merge = true`，高峰或 `autopilot:paused` 状态下仍不会消费。
 - 重试未发生：`will_retry = true` 的失败由引擎按 `retry_backoff_minutes` 退回 `backlog`，workflow 不会添加 `autopilot:failed`；达到 `max_attempts` 后才标记失败。
-- PR 未自动合并：确认 PR 位于当前检出仓库、由 Autopilot/可信 bot 拥有（或匹配 Autopilot success run 与 policy hash）、CI 为 green、head commit 自检查后未变化，且 changed files（含重命名前路径）通过 guardrails。
+- PR 未自动合并：确认 PR 位于当前检出仓库、由 Autopilot/可信 bot 拥有（或匹配 Autopilot success run；记录 `policy_hash` 时须与当前策略一致）、CI 为 green、非 draft、无冲突、head commit 自检查后未变化，且 changed files（含重命名前路径）通过 guardrails；合并命令固定使用 `--match-head-commit`。

@@ -55,6 +55,6 @@ node .github/scripts/bmad-gh-autopilot.mjs --check
 
 - 团队共享文件 `_bmad/config.toml`、`_bmad/scripts/**`、`_bmad/method/scripts/**`、`_bmad/custom/ticketing-store-config.toml`、`_bmad/custom/rules.toml`、`_bmad/custom/gh-autopilot.toml` 与 `_bmad-output/initiative-*/` 需要提交；个人配置 `_bmad/custom/*.user.toml`、`_bmad/custom/bmad-state.user.toml` 与 `_bmad/render/` 不提交。
 - `skills/` 是 Codex、OpenCode v2 与 BMAD 模块共用的唯一事实源；Story Sync 与 Autopilot 的 `.github/` 安装副本必须与对应 skill 模板/脚本逐字节一致。
-- `_bmad/custom/gh-autopilot.toml` 与安装模板保持相同非注释结构，仅允许 `mode` 与说明注释不同：模板默认 `observe`、`auto_merge = false`，本仓当前为 `mode = "auto"`；真实消费密钥 `DEEPSEEK_API_KEY` 只注入 consume，issue 正文按不可信数据处理。
+- `_bmad/custom/gh-autopilot.toml` 与安装模板保持相同非注释结构，仅允许 `mode`、`consume.auto_merge` 与说明注释不同：模板默认 `mode = "observe"`、`auto_merge = false`，本仓当前为 `mode = "auto"`、`auto_merge = true`；自动合并仍须满足 CI 绿灯、同仓库/可信作者（Autopilot、可信 bot，或匹配 Autopilot success run；记录 `policy_hash` 时须与当前策略一致）、非 draft、无冲突、路径 guardrails，并在合并前重新确认 head commit 未变化且使用 `--match-head-commit`；真实消费密钥 `DEEPSEEK_API_KEY` 只注入 consume，issue 正文按不可信数据处理。
 - `.github/workflows/bmad-story-sync.yml` 只在 issue completed 关闭时自动回写 `done`，且仍要求已合并 PR；本地 worktree 与分支由开发者在主检出中运行 Story Sync 清理。
 - 不得在未获授权时创建 Issue、运行 workflow、推送或创建 tag/release。
