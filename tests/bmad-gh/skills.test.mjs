@@ -199,6 +199,9 @@ describe('workflows pin every action to a full commit SHA with a tag comment', (
 
 describe('CI and Story Sync workflow behavior', () => {
   const ci = readFileSync(join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf-8');
+  const installedSyncWorkflow = join(REPO_ROOT, '.github/workflows/bmad-story-sync.yml');
+  const installedSyncScript = join(REPO_ROOT, '.github/scripts/bmad-story-sync.mjs');
+  const syncSkillRoot = join(SKILLS_ROOT, 'bmad-gh-story-sync');
   const template = readFileSync(
     join(SKILLS_ROOT, 'bmad-gh-story-sync/assets/bmad-story-sync.yml'),
     'utf-8',
@@ -228,6 +231,45 @@ describe('CI and Story Sync workflow behavior', () => {
     ]) {
       expect(template, token).toContain(token);
     }
+  });
+
+  it('installs the Story Sync workflow and runner byte-for-byte from the skill', () => {
+    expect(
+      Buffer.compare(
+        readFileSync(installedSyncWorkflow),
+        readFileSync(join(syncSkillRoot, 'assets/bmad-story-sync.yml')),
+      ),
+    ).toBe(0);
+    expect(
+      Buffer.compare(
+        readFileSync(installedSyncScript),
+        readFileSync(join(syncSkillRoot, 'scripts/sync-github-status.mjs')),
+      ),
+    ).toBe(0);
+  });
+
+  it('installed Story Sync CI runs only for a completed issue close with minimal permissions', () => {
+    const installed = readFileSync(installedSyncWorkflow, 'utf-8');
+    expect(installed).toMatch(/^on:\n[ ]{2}issues:\n[ ]{4}types: \[closed\]$/m);
+    expect(installed).toContain("if: github.event.issue.state_reason == 'completed'");
+    const permissions = installed.match(
+      /^permissions:\n((?:[ ]{2}[a-z-]+: (?:read|write|none)\n)+)/m,
+    )?.[1];
+    expect(
+      permissions
+        ?.trim()
+        .split('\n')
+        .map((line) => line.trim()),
+    ).toEqual(['contents: write', 'issues: write', 'pull-requests: read']);
+  });
+
+  it('the installed Story Sync workflow, template and CI pin the same setup-uv commit', () => {
+    const pin = (text) =>
+      text.match(/^\s*-?\s*uses:\s*astral-sh\/setup-uv@([0-9a-f]{40})\s+#\s*v/m)?.[1];
+    const installed = readFileSync(installedSyncWorkflow, 'utf-8');
+    expect(pin(installed)).toMatch(/^[0-9a-f]{40}$/);
+    expect(pin(installed)).toBe(pin(template));
+    expect(pin(installed)).toBe(pin(ci));
   });
 });
 

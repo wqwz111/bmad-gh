@@ -662,3 +662,120 @@ describe('repository hygiene and host boundaries', () => {
     }
   });
 });
+
+describe('repository-native documentation', () => {
+  const docs = [
+    'AGENTS.md',
+    'CONTRIBUTING.md',
+    'TESTING.md',
+    'REVIEW.md',
+    'GLOSSARY.md',
+    'ARCHITECTURE.md',
+  ];
+
+  it('ships every Chinese repository guide without generic owner placeholders', () => {
+    for (const name of docs) {
+      const path = join(REPO_ROOT, name);
+      expect(existsSync(path), name).toBe(true);
+      const content = readText(path);
+      expect(content, name).toMatch(/[\u4e00-\u9fff]/);
+      expect(content, name).not.toMatch(/\bOWNER\b/);
+    }
+  });
+
+  it('keeps AGENTS.md concise and links to the detailed repository guides', () => {
+    const agents = readText(join(REPO_ROOT, 'AGENTS.md'));
+    const lines = agents.trimEnd().split('\n').length;
+    expect(lines).toBeGreaterThanOrEqual(50);
+    expect(lines).toBeLessThanOrEqual(130);
+    for (const target of docs.filter((name) => name !== 'AGENTS.md')) {
+      expect(agents, target).toContain(`](${target})`);
+    }
+  });
+
+  it('documents the verified delivery workflow, commands, policies and architecture', () => {
+    const content = Object.fromEntries(docs.map((name) => [name, readText(join(REPO_ROOT, name))]));
+    const required = {
+      'AGENTS.md': [
+        'npm ci',
+        'npm run check',
+        'npm test',
+        '_bmad/scripts/resolve_config.py',
+        '_bmad-output/initiative-*/',
+        'Sofia',
+        'bmad-story-sync.yml',
+      ],
+      'CONTRIBUTING.md': [
+        'npm ci',
+        'npm run check',
+        'npm test',
+        'Sofia',
+        'bmad-gh-story-build',
+        'bmad-gh-story-sync',
+        '.codex-plugin/plugin.json',
+        '.agents/plugins/marketplace.json',
+        'package.json',
+        'package-lock.json',
+        'skills/bmod-bmad-gh/bmod.toml',
+        'SemVer',
+        'gh release create',
+      ],
+      'TESTING.md': [
+        'tests/packaging.test.mjs',
+        'tests/bmad-gh/skills.test.mjs',
+        'tests/bmad-gh/sync-github-status.test.mjs',
+        'npm test',
+        'npm run check',
+        'validate_manifests.py',
+        'validate_skills.py --strict',
+        'CODEX_HOME',
+        'OpenCode v2',
+        '--dry-run',
+        '真实发布',
+      ],
+      'REVIEW.md': ['版本一致性', '宿主边界', '中文', '上游引用', 'Story Sync', 'review=high'],
+      'GLOSSARY.md': [
+        'BMAD',
+        'Sofia',
+        'Initiative',
+        'Epic',
+        'Story',
+        'Spike',
+        'Bug',
+        'ticket tree',
+        'tickets.toml',
+        'tracker_id',
+        'remote',
+        'worktree_root',
+        'GitHub Issues store',
+        'Story Sync',
+        'Story Build',
+        'Story Open PR',
+        'Story Review',
+        'Story Setup CI',
+        'Story Context',
+        'OpenCode v2',
+        'Codex plugin',
+        'bmod',
+      ],
+      'ARCHITECTURE.md': [
+        'skills/',
+        '.codex-plugin/plugin.json',
+        '.agents/plugins/marketplace.json',
+        '.opencode/plugins/bmad-gh.js',
+        '_bmad/',
+        '_bmad-output/',
+        '.github/workflows/ci.yml',
+        '.github/workflows/bmad-story-sync.yml',
+        '扩展新宿主',
+      ],
+    };
+    for (const [name, tokens] of Object.entries(required)) {
+      for (const token of tokens) {
+        expect(content[name], `${name}: ${token}`).toContain(token);
+      }
+    }
+    const packageVersion = JSON.parse(readText(join(REPO_ROOT, 'package.json'))).version;
+    expect(content['CONTRIBUTING.md']).toContain(packageVersion);
+  });
+});

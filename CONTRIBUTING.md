@@ -1,0 +1,86 @@
+# 贡献指南
+
+本指南覆盖本地开发、分支与提交、BMAD 工单交付、版本发布和中文产物要求。代码与命令相关说明均对应本仓库当前结构。
+
+## 本地开发环境
+
+- Node.js v22+；CI 使用 Node.js 26。
+- npm，用于 `npm ci`、`npm run check` 与 `npm test`。
+- `uv`，用于 BMAD 脚本、配置解析和 validators。
+- `gh` CLI 2.94+，并已执行 `gh auth login`；本机当前验证版本为 2.108.0。
+- BMAD v7.2.1+ 与 Codex CLI 或 OpenCode v2，按实际宿主选用。
+
+从主检出安装依赖并执行基础验证：
+
+```bash
+npm ci
+npm run check
+npm test
+```
+
+修改测试、BMAD validators 或宿主 smoke 时，按 [TESTING.md](TESTING.md) 执行完整验证。
+
+## 分支与提交约定
+
+- 从最新目标分支创建英文功能分支，例如 `feat/github-sync-guard`、`fix/worktree-cleanup`、`chore/bmad-governance` 或 `docs/chinese-guides`。
+- 提交类型前缀使用英文 Conventional Commits：`feat:`、`fix:`、`docs:`、`test:`、`refactor:`、`chore:`、`ci:`。
+- 分支名、tag、代码、命令、标识符、路径与标签名保持英文原名；仓库文档与 BMAD 产物正文默认使用简体中文。
+- 一次提交聚焦一个任务，只暂存任务文件。禁止提交 `node_modules/`、`coverage/`、`_bmad/render/`、`_bmad/custom/*.user.toml`、`_bmad/custom/bmad-state.user.toml` 或 `_bmad-output/` 下的非 initiative 草稿。
+- 默认只做本地提交；只有用户明确要求时才推送或创建 PR。
+
+## BMAD 工单流程
+
+本仓库把 `_bmad-output/initiative-*/` 作为可提交的工单树，并通过 Sofia 的 GitHub Issues store 交付：
+
+1. **规划与拆分**：Sofia（`bmad-agent-po`）在 `_bmad-output/initiative-*/` 创建 initiative、epic、story、spike 或 bug，并维护容器内的 `tickets.toml`、前置依赖和验收内容。
+2. **连接与发布**：`bmad-gh-story-init` 连接工单树与 GitHub Issues，必要时发布 initiative milestone、epic 父 issue、子 issue、标签和 blocked-by 关系；已有 `tracker_id` 的工单不得重复创建。
+3. **领取与构建**：`bmad-gh-story-build` 先同步再选择指定或下一个就绪工单，领取 issue，创建或复用 `story/<ticket_key>` worktree，并调用 `bmad-build` 完成计划、实现、验证和本地提交。
+4. **PR 与评审**：Story Build 在 Phase 8 自动调用 `bmad-gh-story-open-pr` 推送分支、创建或更新 PR、写入 `Closes #N` 并同步标签；该 skill 也可手工执行。需要额外检查时运行 `bmad-gh-story-review`。`bmad-gh-story-context` 是内部解析 skill，不直接面向用户。
+5. **合并与同步**：人工审查并合并 PR 后，手工运行 `bmad-gh-story-sync`，或由 issue completed 关闭触发 Story Sync CI。手工 Story Sync 会把 GitHub 状态映射回工单并清理已合并 PR 的本地 worktree；CI 运行在 GitHub runner 中，只回写工单文件并推送提交，不清理开发机 worktree。没有已合并 PR 的人工关闭必须明确使用 `--accept-closed`。
+
+团队共享的 GitHub Issues store 位于 `_bmad/custom/ticketing-store-config.toml`：
+
+```toml
+[tickets]
+store = "github"
+repo = ""
+```
+
+`repo = ""` 表示使用当前检出仓库的 `origin`。个人 `_bmad/custom/config.user.toml` 用于保存 `core.active_initiative = "initiative-bmad-gh"`，该文件不提交。Story Sync CI 的安装与刷新由 `bmad-gh-story-setup-ci` 负责，安装文件必须与 `skills/bmad-gh-story-sync/` 中的模板和脚本逐字节一致。
+
+## 版本号一致性与 0.x 语义化
+
+当前版本是 `0.1.0`。仓库内有四处版本声明文件，必须保持同一版本：
+
+- `.codex-plugin/plugin.json` 的 `version`
+- `.agents/plugins/marketplace.json` 中 `plugins[0].version`
+- `package.json` 的 `version`
+- `skills/bmod-bmad-gh/bmod.toml` 的 `[bmod] version`
+
+`package-lock.json` 的根 `version` 与 `packages[""].version` 也必须同步。`tests/packaging.test.mjs` 与 `tests/bmad-gh/skills.test.mjs` 会检查这些值。
+
+仓库采用 `0.x` 语义化版本（SemVer）：版本形如 `0.MINOR.PATCH`；兼容的新能力提升 `MINOR`，兼容修复提升 `PATCH`，影响公开契约的变更提升 `MINOR` 并在 release note 中明确说明。公开 API 在 `0.x` 阶段仍可能调整，不得复用已发布版本号。
+
+## 发布 tag 与 release 流程
+
+只有维护者在明确安排发布时执行以下流程：
+
+1. 确认目标分支工作树干净，`npm ci`、`npm run check`、`npm test`、BMAD validators 与配置校验全部通过。
+2. 同步更新四处版本声明文件（含 `skills/bmod-bmad-gh/bmod.toml` 的版本与所需 BMAD skill 版本）、`package-lock.json` 的两处值，以及文档中记录的当前版本。
+3. 提交版本变更，例如 `chore(release): 0.2.0`，并创建带 `v` 前缀的 SemVer tag，例如 `v0.2.0`。
+4. 推送提交与 tag 后创建 GitHub Release：
+
+   ```bash
+   gh release create v0.2.0 --generate-notes
+   ```
+
+5. 在 release 发布后验证远程安装：Codex marketplace、OpenCode v2 git/npm 安装和 BMAD 模块更新源均能解析到同一版本。
+
+本仓库的常规开发任务不得自行 bump 版本、创建 tag 或发布 release。
+
+## 中文产物与文档更新
+
+- 所有 BMAD 产物默认使用简体中文：GitHub issues/tickets、spec、plan、review 记录、result 文档、repo-native docs 与 README/docs 更新。
+- 代码、命令、标识符、路径、分支名、标签名与提交类型前缀保持英文。
+- 修改命令、配置键、工作流、目录边界、版本流程或测试入口时，同步更新 [AGENTS.md](AGENTS.md)、[TESTING.md](TESTING.md)、[REVIEW.md](REVIEW.md)、[GLOSSARY.md](GLOSSARY.md) 或 [ARCHITECTURE.md](ARCHITECTURE.md) 中受影响的文档。
+- 文档中的路径和命令必须可在本仓库验证；不得引入已废弃的宿主标记、原始上游引用或通用占位符。

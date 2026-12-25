@@ -1,7 +1,15 @@
 node_modules/
-_bmad/
-_bmad-output/
+coverage/
 .bmad-help-setup-modules.toml
 .DS_Store
 .idea/
 *.tgz
+
+# BMAD 团队运行配置与脚本纳入版本控制；渲染缓存和个人配置留在本机。
+_bmad/render/
+_bmad/custom/*.user.toml
+_bmad/custom/bmad-state.user.toml
+
+# 仅跟踪 BMAD v7 initiative 工单树；其余开发草稿与临时产物保持在仓库外。
+_bmad-output/*
+!_bmad-output/initiative-*/

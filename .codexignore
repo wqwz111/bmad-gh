@@ -1,10 +1,14 @@
-# Development-only files and local state that are not part of the installed plugin.
+# 保留源码、测试、CI、BMAD 运行时与 initiative 工单树供 Codex/BMAD 读取。
 node_modules/
-_bmad/
-_bmad-output/
-tests/
-.github/
 coverage/
+.bmad-help-setup-modules.toml
 .DS_Store
 .idea/
 *.tgz
+
+# 个人配置、渲染缓存与非 initiative 草稿留在本机。
+_bmad/render/
+_bmad/custom/*.user.toml
+_bmad/custom/bmad-state.user.toml
+_bmad-output/*
+!_bmad-output/initiative-*/

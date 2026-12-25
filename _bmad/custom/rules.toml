@@ -1,0 +1,56 @@
+# 团队级跨 skill 规则：只匹配实际暴露 persistent_facts 的 agent 与 workflow surface。
+[[rules]]
+id = "simplified-chinese-workflows"
+match = [
+  "bmad-advanced-elicitation",
+  "bmad-brainstorming",
+  "bmad-deep-recon",
+  "bmad-distill",
+  "bmad-facilitate",
+  "bmad-forge-idea",
+  "bmad-party-mode",
+  "bmad-review",
+  "bmad-tea-automate",
+  "bmad-tea-evaluate",
+  "bmad-tea-framework",
+  "bmad-tea-nfr",
+  "bmad-tea-teach-me-testing",
+  "bmad-tea-test-design",
+  "bmad-tea-test-review",
+  "bmad-tea-trace",
+  "bmad-build",
+  "bmad-build-auto",
+  "bmad-code-review",
+  "bmad-project-context",
+  "bmad-retrospective",
+  "bmad-walkthrough",
+]
+surface = "workflow"
+
+[rules.workflow]
+persistent_facts = [
+  "所有 BMAD 产物（tickets/GitHub issues、spec、plan、review 记录、result 文档、repo-native docs、README/docs 更新）默认使用简体中文；仓库级规则可覆盖。",
+  "简体中文 BMAD 产物中的代码、命令、标识符、路径、分支名、标签名与提交类型前缀保持英文或仓库原有写法。",
+]
+
+[[rules]]
+id = "simplified-chinese-agents"
+match = [
+  "bmad-agent-analyst",
+  "bmad-agent-architect",
+  "bmad-agent-dev",
+  "bmad-agent-pm",
+  "bmad-agent-po",
+  "bmad-agent-ux-designer",
+  "bmad-creative-agent-director",
+  "bmad-founder-agent-advisor",
+  "bmad-tea",
+  "bmad-toolsmith",
+]
+surface = "agent"
+
+[rules.agent]
+persistent_facts = [
+  "所有 BMAD 产物（tickets/GitHub issues、spec、plan、review 记录、result 文档、repo-native docs、README/docs 更新）默认使用简体中文；仓库级规则可覆盖。",
+  "简体中文 BMAD 产物中的代码、命令、标识符、路径、分支名、标签名与提交类型前缀保持英文或仓库原有写法。",
+]
