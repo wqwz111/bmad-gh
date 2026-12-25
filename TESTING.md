@@ -109,11 +109,11 @@ node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-28T02:00
 
 - `--check` 校验 schema、IANA 时区、cron、`24:00` 全天窗口、真实 `YYYY-MM-DD` 日期、跨年/跨午夜/多窗口、profile 引用与路径 guardrails；失败时非零退出并输出字段路径。
 - `plan --dry-run` 输出 `policy_hash`、当前时间/窗口判定、`queue`、`selected`、动作、同步、租约、生命周期、PR 与清理建议，不写 GitHub、不写工单、不调用 Codex。上面两个固定时间中，`2026-12-28T04:30:00Z` 是北京时间周一 `12:30`（空闲，允许选择），`2026-12-28T02:00:00Z` 是北京时间周一 `10:00`（高峰，`on_outside_window = "pause"` 下不选择）。
-- `plan` JSON 的 `sync.changed_files` 包含现有镜像、新 intake 工单文件与 `tickets.toml` 路径，workflow 只提交这些路径；`schedule` 事件会按策略时区校验 `schedule.tick`。
+- `plan` JSON 的 `sync.changed_files` 包含现有镜像、新 intake 工单文件与 `tickets.toml` 路径，workflow 只提交这些路径；发送给 `tickets.py mirror` 的载荷只含 BMAD 接受的字段且不含内部 `container`；`schedule` 事件会按策略时区校验 `schedule.tick`。
 - `mode = "observe"`（安装模板默认值）的正常 `plan` 也不会修改 GitHub issue，也不会触发 consume；本仓库策略的 `mode = "auto"` 仍受时间窗、并发、每日上限与 guardrails 约束。
 - 本仓策略和模板按 2026-12-25 核实的 DeepSeek 规则覆盖工作日三个空闲窗口、周末全天及国务院办公厅 2026/2027 年放假日；后续年份需维护者按年度通知更新 `dates`。周末的调休上班日仍按 DeepSeek 规则全天空闲。
-- 测试中的 fake `gh`/`uv`/`codex` 驱动真实 CLI 入口，验证 Codex 参数、临时 `CODEX_HOME/config.toml`、模型密钥隔离、路径 guardrails、租约回收、重试退避与失败恢复，不需要真实模型调用。
-- 安全回归覆盖：未授权评论伪造 marker 不生效、HTML 状态 marker 只解析前导块、`GH_TOKEN`/`GITHUB_TOKEN`/未选中模型密钥不会进入 Codex 子进程、失败租约回滚、非 Autopilot PR 不自动合并、合并前校验 head commit 与重命名前路径。
+- 测试中的 fake `gh`/`uv`/`codex` 驱动真实 CLI 入口，验证 Codex 参数、临时 `CODEX_HOME/config.toml`、模型密钥隔离、路径 guardrails、租约回收、重试退避与失败恢复，不需要真实模型调用。fake `gh` 可模拟真实 `author.login = "github-actions"`、`authorAssociation = "CONTRIBUTOR"` 的跨进程 plan/consume 评论结构，以及不同 token 对应的 viewer/comment/PR 身份；fake `codex` 可推进失败时间；fake `uv mirror` 按真实 `tickets.py` 键集合拒绝未知字段。
+- 安全回归覆盖：未授权评论、普通 contributor、`command_users = "any"` 与缺失作者伪造 marker 不生效、GitHub Actions 真实评论作者可识别、HTML 状态 marker 只解析前导块、`AUTOPILOT_GITHUB_TOKEN` 只用于 PR 创建而 issue marker 保持 Actions/本地 `gh` 身份、`GH_TOKEN`/`GITHUB_TOKEN`/未选中模型密钥不会进入 Codex 子进程、失败租约回滚与恢复、refresh 失败或出现任意其他（更新或更旧）活跃租约时 fail-closed、复测失败完成时刻计算退避、终态 `run_id` 重跑被拒绝、部分恢复不误报 `will_retry`、人工 assignee 保留、内部标签大小写检查不重建且不使用 `--force`、非 Autopilot PR 不自动合并、合并前校验 head commit 与重命名前路径。
 - 本地真实 consume 需要 Codex CLI、所选 profile 的 `api_key_env` 以及 GitHub 权限；不要用真实密钥做测试，也不要在 issue 正文写入密钥。
 
 排障顺序：先运行 `--check`；再核对 `tickets.py next --synced` 的 `ready_to_start`/`blocked`、`after`、`hitl`、assignee 与标签；最后检查 `schedule` 窗口、`lease_ttl_minutes`、`max_parallel`、`max_daily_runs`、`max_attempts` 和 changed files guardrails。

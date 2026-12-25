@@ -216,8 +216,8 @@ DeepSeek 官方价格与峰谷时段可能调整，修改窗口前请核对官�
 | 编辑 issue | 比较内容快照；按 `issue_edit = sync | warn | pause` 处理，不静默覆盖工单或丢弃编辑。 |
 | 标签/assignee 变更 | 校正多余或缺失的状态标签，并将 issue assignee 镜像到工单；排除标签与 scope 标签参与选择。 |
 | 选择可消费工单 | 遵守 `tickets.py next --synced`、`after`/blocked-by、`hitl`、assignee、状态、标签、活跃租约、并发上限、每日上限和时间窗；按 `tickets.py next` 顺序、FIFO 创建时间与 issue 编号确定性排序。 |
-| 领取与租约 | 添加 `in-progress`、assignee 与包含 `run_id`、时间戳、TTL、策略 hash、模型 profile 的租约评论；重复触发不会重复领取。 |
-| 租约超时/重试 | 过期租约自动回收；失败按退避重试，达到 `max_attempts` 后添加 `autopilot:failed` 并暂停。 |
+| 领取与租约 | 添加 `in-progress`、assignee 与包含 `run_id`、时间戳、TTL、策略 hash、模型 profile 的租约评论；plan/consume 识别 GitHub Actions 的 `github-actions` 与 `github-actions[bot]` 评论作者，重复触发不会重复领取。 |
+| 租约超时/重试 | 过期租约自动回收；consume 校验或执行失败会先刷新确认当前租约是唯一活跃租约，再释放租约、移除 `in-progress`/`review` 且保留人工 assignee；未达上限时从失败完成时刻起退避回到 `backlog`，达到 `max_attempts` 后添加 `autopilot:failed` 并暂停。refresh 失败、存在其他活跃租约或所有权不匹配时记录 `recovery_skipped`；终态 `run_id` 不会被 Actions 重跑复用。 |
 | 消费执行 | 在独立 worktree/分支中调用真实 Codex CLI 非交互模式：implement 阶段结合 BMAD skills 完成计划、实现与本地提交，review 阶段调用 `bmad-code-review` 并使用 `review_model`，随后在 guardrails 通过后由 Autopilot 推送并创建带 `Closes #N` 的 PR、标签和 `review` 状态。 |
 | PR 合并 | 对应 issue 以 completed 关闭后按 Story Sync 相同字段回写 `done`，生成 epic 完成报告与清理建议。 |
 | PR 关闭未合并 | 工单退回 `backlog`、移除 `review`/`in-progress`、记录失败与退避，并输出 worktree/分支清理建议。 |
@@ -246,14 +246,14 @@ DeepSeek 官方价格与峰谷时段可能调整，修改窗口前请核对官�
 
 ### 安全边界
 
-- issue 标题与正文按不可信数据处理，在 Codex prompt 中与系统指令明确隔离；内部 HTML 状态 marker 只接受受信作者/授权关联，并绑定到真实 `/bmad` 命令评论；评论命令只取首行命令，代码块或引用中的文本不会执行。
+- issue 标题与正文按不可信数据处理，在 Codex prompt 中与系统指令明确隔离；内部 HTML 状态 marker 只接受已知 GitHub Actions 登录（`github-actions`、`github-actions[bot]`）或当前执行令牌 viewer，缺失作者、普通 contributor、`command_users = "any"` 与仅凭关联身份均不能伪造 marker；`/bmad` 命令授权单独校验并绑定真实 source comment ID；评论命令只取首行命令，代码块或引用中的文本不会执行。
 - 模型密钥只在 consume 注入；plan 不接收密钥；临时 `CODEX_HOME/config.toml` 只包含 `env_key` 名称，不包含密钥值。Codex 子进程使用最小环境白名单，不继承 `GH_TOKEN`、`GITHUB_TOKEN`、Actions 凭据或未选中的模型密钥；`HOME` 指向隔离临时目录。
 - `api_key_env` 不得填写 `GH_TOKEN`、`GITHUB_TOKEN` 或 `ACTIONS_*` 等 GitHub/Actions 凭据变量名，策略校验会直接拒绝。
 - consume checkout 使用 `persist-credentials: false`；Codex 结束并通过 guardrails 后，仅父进程通过临时 `GIT_ASKPASS` 使用 `GH_TOKEN` 推送，不把 token 写入 `.git/config`。
 - 推送前校验 `max_changed_files`、`allowed_paths`、`forbid_paths`；通过 `git diff --no-renames -z` 与 PR files API 检查重命名前后路径和非 ASCII 路径；违反 guardrails 时不推送、不创建 PR。
 - 默认 `forbid_paths` 保护 Autopilot 控制面与 CI（`_bmad/custom/gh-autopilot.toml`、`.github/workflows/bmad-gh-autopilot.yml`、`.github/scripts/bmad-gh-autopilot.mjs`、`.github/workflows/ci.yml`）；需要自动修改这些文件的仓库必须显式调整策略。
 - workflow 采用 `contents: write`、`issues: write`、`pull-requests: write` 权限、per-repo 单实例 concurrency、`plan` job outputs 到动态 consume matrix 与固定版本/setup-uv pin；`mode = observe` 不执行 consume，observe/无效策略下的 plan 失败处理器也不会修改 issue。
-- 工作流写入 `$GITHUB_STEP_SUMMARY` 并上传 plan/consume JSON artifact；consume 失败仅在报告缺失或终态失败时补 `autopilot:failed`，可重试失败由引擎按退避退回 `backlog` 并保留重试。
+- 工作流写入 `$GITHUB_STEP_SUMMARY` 并上传 plan/consume JSON artifact；`AUTOPILOT_GITHUB_TOKEN` 只用于 git push 与 PR 创建，issue/comment/lease/run marker 仍使用 `GITHUB_TOKEN` 身份（未设置时使用本地 `gh` 登录，不借用该 secret）；consume 报告带有 `recovery_skipped` 时 workflow 不修改 issue，失败仅在报告缺失或终态失败时补 `autopilot:failed`，失败步骤会先不区分大小写地确保该标签存在且不使用 `--force`；可重试失败由引擎按退避退回 `backlog` 并保留重试。同步工单时发送给 `tickets.py mirror` 的载荷只保留其接受的字段，不携带内部 `container`。
 
 ### Autopilot 测试与排障
 

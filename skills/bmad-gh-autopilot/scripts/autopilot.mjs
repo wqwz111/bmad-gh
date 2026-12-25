@@ -56,13 +56,37 @@ const INTERNAL_LABELS = new Set([
   'autopilot:approved',
   'autopilot:retry',
 ]);
-const KNOWN_AUTOPILOT_LOGINS = new Set(['github-actions[bot]']);
+const KNOWN_AUTOPILOT_LOGINS = new Set(['github-actions', 'github-actions[bot]']);
+const TICKETS_MIRROR_KEYS = new Set([
+  'ref',
+  'tracker_id',
+  'remote',
+  'tracker_status',
+  'assignee',
+  'after',
+]);
 const RESERVED_GITHUB_ENV_RE = /^(?:GH_TOKEN|GITHUB_TOKEN|GITHUB_ENTERPRISE_TOKEN|ACTIONS_)/i;
 
-function automationGitHubToken() {
-  return (
-    process.env.AUTOPILOT_GITHUB_TOKEN || process.env.GH_TOKEN || process.env.GITHUB_TOKEN || ''
+function normalizeLogin(login) {
+  return String(login ?? '').toLowerCase();
+}
+
+function isKnownAutopilotLogin(login) {
+  return KNOWN_AUTOPILOT_LOGINS.has(normalizeLogin(login));
+}
+
+function ticketsMirrorPayload(items = []) {
+  return items.map((item) =>
+    Object.fromEntries(Object.entries(item ?? {}).filter(([key]) => TICKETS_MIRROR_KEYS.has(key))),
   );
+}
+
+function workflowGitHubToken() {
+  return process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '';
+}
+
+function automationGitHubToken() {
+  return process.env.AUTOPILOT_GITHUB_TOKEN || workflowGitHubToken();
 }
 const DAY_NAMES = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const DAY_ALIASES = new Map([
@@ -1491,7 +1515,11 @@ function isCommandAuthorized(association, commandUsers) {
 
 function readAutopilotMarkers(comments = [], options = {}) {
   const commandUsers = options.commandUsers ?? 'maintainers';
-  const trustedLogins = new Set([...KNOWN_AUTOPILOT_LOGINS, ...(options.trustedLogins ?? [])]);
+  const trustedLogins = new Set(
+    [...KNOWN_AUTOPILOT_LOGINS, ...(options.trustedLogins ?? [])]
+      .filter(Boolean)
+      .map(normalizeLogin),
+  );
   const commentsById = new Map(
     (comments ?? [])
       .filter((comment) => comment?.id !== undefined && comment?.id !== null)
@@ -1511,11 +1539,8 @@ function readAutopilotMarkers(comments = [], options = {}) {
   };
   for (const comment of comments ?? []) {
     const body = typeof comment?.body === 'string' ? comment.body : '';
-    const login = comment?.author?.login ?? '';
-    const trustedAuthor =
-      !login ||
-      trustedLogins.has(login) ||
-      isCommandAuthorized(comment?.authorAssociation ?? 'NONE', commandUsers);
+    const login = String(comment?.author?.login ?? '');
+    const trustedAuthor = Boolean(login) && trustedLogins.has(normalizeLogin(login));
     if (!trustedAuthor) continue;
     for (const { kind, data } of leadingAutopilotMarkers(body)) {
       const sourceCommentId = data.comment_id ?? null;
@@ -1818,13 +1843,14 @@ function issueRunSummary(issue, nowMs, markerOptions = {}) {
   const terminalRunIds = new Set(
     markers.runs
       .filter((run) => ['failed', 'succeeded'].includes(String(run.status).toLowerCase()))
-      .map((run) => run.run_id)
+      .map((run) => String(run.run_id ?? ''))
       .filter(Boolean),
   );
   const openLeases = markers.leases
-    .filter((lease) => !terminalRunIds.has(lease.run_id))
+    .filter((lease) => !terminalRunIds.has(String(lease.run_id ?? '')))
     .sort((a, b) => new Date(b.created_at ?? 0) - new Date(a.created_at ?? 0));
-  const activeLease = openLeases.find((lease) => leaseIsActive(lease, nowMs)) ?? null;
+  const activeLeases = openLeases.filter((lease) => leaseIsActive(lease, nowMs));
+  const activeLease = activeLeases[0] ?? null;
   const latestOpenLease = openLeases[0] ?? null;
   const lastLeaseAssignee =
     [...markers.leases].sort((a, b) => new Date(b.created_at ?? 0) - new Date(a.created_at ?? 0))[0]
@@ -1867,6 +1893,8 @@ function issueRunSummary(issue, nowMs, markerOptions = {}) {
   return {
     markers,
     maxAttempt,
+    terminalRunIds,
+    activeLeases,
     activeLease,
     latestOpenLease,
     lastLeaseAssignee,
@@ -1882,10 +1910,12 @@ function issueRunSummary(issue, nowMs, markerOptions = {}) {
 }
 
 function botAssigneesToRemove(issue, extraLogins = []) {
-  const owned = new Set([...KNOWN_AUTOPILOT_LOGINS, ...extraLogins.filter(Boolean)]);
+  const owned = new Set(
+    [...KNOWN_AUTOPILOT_LOGINS, ...extraLogins.filter(Boolean)].map(normalizeLogin),
+  );
   return (issue?.assignees ?? [])
     .map((assignee) => (typeof assignee === 'string' ? assignee : assignee.login))
-    .filter((login) => owned.has(login));
+    .filter((login) => owned.has(normalizeLogin(login)));
 }
 
 function selectConsumable({
@@ -1969,11 +1999,10 @@ function selectConsumable({
       !approvedRun &&
       ((issueData.assignees ?? []).filter(
         (assignee) =>
-          !KNOWN_AUTOPILOT_LOGINS.has(assignee.login) &&
-          assignee.login !== summary.lastLeaseAssignee,
+          !isKnownAutopilotLogin(assignee.login) && assignee.login !== summary.lastLeaseAssignee,
       ).length > 0 ||
         (row.assignee &&
-          !KNOWN_AUTOPILOT_LOGINS.has(row.assignee) &&
+          !isKnownAutopilotLogin(row.assignee) &&
           row.assignee !== summary.lastLeaseAssignee))
     ) {
       whyNot('assigned');
@@ -2289,7 +2318,7 @@ function createBmad(root) {
       return call(['next', '--synced']);
     },
     mirror(container, items) {
-      return call(['mirror', container], JSON.stringify(items));
+      return call(['mirror', container], JSON.stringify(ticketsMirrorPayload(items)));
     },
     add(container, item) {
       return call(['add', container], JSON.stringify(item));
@@ -2307,7 +2336,7 @@ function createGitHub({ repo = '', checkoutRepo = '' }) {
   const prFields =
     'number,state,isDraft,mergeable,mergeStateStatus,mergedAt,closedAt,updatedAt,createdAt,headRefName,headRefOid,isCrossRepository,headRepositoryOwner,author,baseRefName,statusCheckRollup,title,body,url,closingIssuesReferences';
   const gh = (args, options = {}) => {
-    const token = automationGitHubToken();
+    const token = options.useAutomationToken ? automationGitHubToken() : workflowGitHubToken();
     const env = token
       ? { ...(options.env ?? process.env), GH_TOKEN: token, GITHUB_TOKEN: token }
       : options.env;
@@ -2377,8 +2406,8 @@ function createGitHub({ repo = '', checkoutRepo = '' }) {
       for (const issue of allIssues) issuesCache.set(Number(issue.number), issue);
       return allIssues;
     },
-    issue(number) {
-      if (issuesCache.has(Number(number))) return issuesCache.get(Number(number));
+    issue(number, { refresh = false } = {}) {
+      if (!refresh && issuesCache.has(Number(number))) return issuesCache.get(Number(number));
       const out = gh(['issue', 'view', String(number), ...repoArgs, '--json', issueFields]);
       const issue = normalizeIssue(parseJson(out, 'gh issue view'));
       issuesCache.set(Number(number), issue);
@@ -2567,7 +2596,7 @@ function createGitHub({ repo = '', checkoutRepo = '' }) {
       ];
       if (labels.length) this.ensureLabels(labels, { issueRepo: false });
       for (const label of [...new Set(labels)]) args.push('--label', label);
-      const url = gh(args).trim().split(/\r?\n/).at(-1);
+      const url = gh(args, { useAutomationToken: true }).trim().split(/\r?\n/).at(-1);
       const match = String(url).match(/\/(\d+)$/);
       return { number: match ? Number(match[1]) : null, url };
     },
@@ -2685,7 +2714,7 @@ function isAutopilotOwnedPr(pr, checkoutRepo, summary, policyHash) {
   if (checkout && headOwner && checkout.owner.toLowerCase() !== String(headOwner).toLowerCase()) {
     return false;
   }
-  if (KNOWN_AUTOPILOT_LOGINS.has(String(pr?.author?.login ?? ''))) return true;
+  if (isKnownAutopilotLogin(pr?.author?.login)) return true;
   return Boolean(
     summary?.markers.runs.some(
       (run) =>
@@ -2816,6 +2845,7 @@ function runFailureComment({
   run_id,
   attempt,
   now,
+  finished_at = now,
   retry_after,
   error,
   max_attempts,
@@ -2828,7 +2858,7 @@ function runFailureComment({
     status: 'failed',
     attempt,
     started_at: now,
-    finished_at: now,
+    finished_at,
     retry_after,
     max_attempts,
     pr,
@@ -4750,6 +4780,65 @@ function runCodexPhase(invocation, cwd) {
   }
 }
 
+function recoverConsumeFailure({
+  github,
+  issue,
+  issueNumber,
+  statusLabels,
+  policy,
+  attempt,
+  runId,
+  startedAt,
+  failedAt,
+  failedAtMs,
+  error,
+  leaseAssignees,
+}) {
+  const retryAfter = new Date(
+    failedAtMs + policy.consume.retry_backoff_minutes * Math.max(1, attempt) * 60_000,
+  ).toISOString();
+  const willRetry = attempt < policy.consume.max_attempts;
+  const issueOpen = String(issue.state).toUpperCase() === 'OPEN';
+  const addLabels = willRetry ? (issueOpen ? [statusLabels.backlog] : []) : [INTERNAL_FAILED_LABEL];
+  const removeLabels = [
+    statusLabels['in-progress'],
+    statusLabels.review,
+    ...(willRetry ? [] : [statusLabels.backlog]),
+  ];
+  const errors = [];
+  try {
+    github.editIssue(issueNumber, {
+      addLabels,
+      removeLabels,
+      removeAssignees: botAssigneesToRemove(issue, leaseAssignees),
+    });
+  } catch (recoveryError) {
+    errors.push(recoveryError.message);
+  }
+  try {
+    github.comment(
+      issueNumber,
+      runFailureComment({
+        run_id: runId,
+        attempt,
+        now: startedAt,
+        finished_at: failedAt,
+        retry_after: retryAfter,
+        error,
+        max_attempts: policy.consume.max_attempts,
+      }),
+    );
+  } catch (recoveryError) {
+    errors.push(recoveryError.message);
+  }
+  const recoveryComplete = errors.length === 0;
+  return {
+    retry_after: retryAfter,
+    will_retry: recoveryComplete ? willRetry : false,
+    ...(recoveryComplete ? {} : { recovery_error: errors.join('; ') }),
+  };
+}
+
 function consumeIssue(options = {}) {
   const projectRoot = resolve(options.projectRoot ?? process.cwd());
   const policyPath = options.policyPath ?? DEFAULT_POLICY_PATH;
@@ -4762,6 +4851,8 @@ function consumeIssue(options = {}) {
   const nowDate = parseNow(options.now);
   const nowIso = nowDate.toISOString();
   const nowMs = nowDate.getTime();
+  const clock = options.clock ?? Date.now;
+  const clockStartedAt = clock();
   const schedule = evaluateSchedule(policy, nowDate);
   const dryRun = Boolean(options.dryRun);
   const report = {
@@ -4795,18 +4886,6 @@ function consumeIssue(options = {}) {
   const bmad = options.bmad ?? createBmad(projectRoot);
   const github = options.github ?? createGitHub({ repo: storeConfig.repo });
   const issue = github.issue(issueNumber);
-  if (String(issue.state).toUpperCase() !== 'OPEN') {
-    throw new Error(`Issue #${issueNumber} is not open.`);
-  }
-  const { nextView, rows } = loadBmadRows(bmad);
-  const ticketsByTracker = linkIssueToTickets(rows);
-  const ticket =
-    ticketsByTracker.get(issueNumber) ??
-    rows.find((row) => String(row.tracker_id) === String(issueNumber));
-  if (!ticket) {
-    throw new Error(`Issue #${issueNumber} is not linked to a BMAD ticket.`);
-  }
-
   let viewerLogin = null;
   try {
     viewerLogin = github.viewerLogin();
@@ -4833,96 +4912,125 @@ function consumeIssue(options = {}) {
         : summary.maxAttempt + 1;
   if (attempt < 1 || !Number.isInteger(attempt)) attempt = 1;
   const inflight = Boolean(activeLease && activeLease.run_id === runId);
-
-  if (activeLease && activeLease.run_id !== runId) {
-    throw new Error(`Issue #${issueNumber} is leased by another run (${activeLease.run_id}).`);
-  }
-  if (latestLease && !leaseIsActive(latestLease, nowMs)) {
-    throw new Error(`Lease for run ${runId} expired; run plan to recover it.`);
-  }
-  const latestActivityMs = Math.max(
-    0,
-    ...summary.markers.leases.map((lease) => new Date(lease.created_at ?? 0).getTime()),
-    ...summary.markers.runs.map((run) => new Date(run.started_at ?? 0).getTime()),
-  );
-  const hasFreshApproval =
-    summary.approved || freshAuthorizedRunCommand(issue, policy, latestActivityMs);
-  const hasApproval = hasFreshApproval || Boolean(activeLease?.approved);
-  const readyIds = new Set(
-    [
-      ...(nextView.ready_to_start ?? []),
-      ...(nextView.in_progress ?? []),
-      ...(nextView.backlog?.ready_to_start ?? []),
-      ...(nextView.backlog?.in_progress ?? []),
-    ]
-      .map((row) => String(row.tracker_id ?? ''))
-      .filter(Boolean),
-  );
-  if (!readyIds.has(String(issueNumber))) {
-    throw new Error(`Ticket ${ticket.ref} is no longer ready or in progress.`);
-  }
-  if (!inflight && (!schedule.consume_allowed || schedule.action === 'pause')) {
-    throw new Error(
-      'Autopilot is outside all allowed schedule windows (on_outside_window = pause).',
-    );
-  }
-  if (inflight && !schedule.consume_allowed && !policy.schedule.allow_inflight_finish) {
-    throw new Error(
-      'In-flight run cannot finish outside the allowed window (allow_inflight_finish = false).',
-    );
-  }
-  if (policy.mode === 'assist' && !hasApproval) {
-    throw new Error('Assist mode requires an authorized /bmad run approval.');
-  }
-  if (ticket.hitl && !hasApproval) {
-    throw new Error(`Ticket ${ticket.ref} is hitl and requires an authorized /bmad run approval.`);
-  }
-  const ownedAssignees = new Set(
-    [...KNOWN_AUTOPILOT_LOGINS, summary.lastLeaseAssignee, activeLease?.assignee].filter(Boolean),
-  );
-  const humanAssignees = (issue.assignees ?? []).filter(
-    (assignee) => !ownedAssignees.has(assignee.login),
-  );
-  if (humanAssignees.length > 0 && !hasApproval) {
-    throw new Error(
-      `Issue #${issueNumber} is assigned to ${humanAssignees.map((assignee) => assignee.login).join(', ')}.`,
-    );
-  }
-  const labels = normalizedLabelSet(issue);
-  if (
-    [...INTERNAL_LABELS, ...policy.consume.exclude_labels].some((label) =>
-      labels.has(label.toLowerCase()),
-    )
-  ) {
-    throw new Error(`Issue #${issueNumber} carries an excluded label.`);
-  }
-  if (
-    policy.consume.scope_labels.length > 0 &&
-    !policy.consume.scope_labels.some((label) => labels.has(label.toLowerCase()))
-  ) {
-    throw new Error(`Issue #${issueNumber} is outside consume.scope_labels.`);
-  }
-  if (!inflight) {
-    const retrySuppressed =
-      summary.latestRetryAt > 0 && summary.latestRetryAt >= summary.latestFailedAt;
-    if (!retrySuppressed && summary.retryAt > nowMs) {
-      throw new Error(
-        `Issue #${issueNumber} is in retry backoff until ${new Date(summary.retryAt).toISOString()}.`,
-      );
-    }
-    if (labels.has(storeConfig.statusLabels['in-progress'].toLowerCase()) && !latestLease) {
-      throw new Error(`Issue #${issueNumber} is already in progress without an Autopilot lease.`);
-    }
-  }
-  if (attempt > policy.consume.max_attempts) {
-    throw new Error(`Issue #${issueNumber} reached max_attempts (${policy.consume.max_attempts}).`);
-  }
-
+  const ownsOpenLease = Boolean(latestLease && latestLease.run_id === runId);
+  const terminalRun = Boolean(options.runId && summary.terminalRunIds.has(String(runId)));
+  report.run_id = runId;
+  report.attempt = attempt;
   let claimed = inflight;
+  const canRecoverLease = inflight || (ownsOpenLease && !activeLease);
   let worktree = null;
   let pushed = false;
   let claimedAssignee = activeLease?.assignee ?? summary.lastLeaseAssignee ?? null;
+
   try {
+    if (terminalRun) {
+      report.recovery_skipped = 'terminal_run_id';
+      throw new Error(`Run ${runId} is already terminal; run plan to start a new attempt.`);
+    }
+    if (summary.activeLeases.some((lease) => lease.run_id !== runId)) {
+      throw new Error(`Issue #${issueNumber} has another active lease.`);
+    }
+    if (String(issue.state).toUpperCase() !== 'OPEN') {
+      throw new Error(`Issue #${issueNumber} is not open.`);
+    }
+    const { nextView, rows } = loadBmadRows(bmad);
+    const ticketsByTracker = linkIssueToTickets(rows);
+    const ticket =
+      ticketsByTracker.get(issueNumber) ??
+      rows.find((row) => String(row.tracker_id) === String(issueNumber));
+    if (!ticket) {
+      throw new Error(`Issue #${issueNumber} is not linked to a BMAD ticket.`);
+    }
+    if (activeLease && activeLease.run_id !== runId) {
+      throw new Error(`Issue #${issueNumber} is leased by another run (${activeLease.run_id}).`);
+    }
+    if (latestLease && !leaseIsActive(latestLease, nowMs)) {
+      throw new Error(`Lease for run ${runId} expired; run plan to recover it.`);
+    }
+    const latestActivityMs = Math.max(
+      0,
+      ...summary.markers.leases.map((lease) => new Date(lease.created_at ?? 0).getTime()),
+      ...summary.markers.runs.map((run) => new Date(run.started_at ?? 0).getTime()),
+    );
+    const hasFreshApproval =
+      summary.approved || freshAuthorizedRunCommand(issue, policy, latestActivityMs);
+    const hasApproval = hasFreshApproval || Boolean(activeLease?.approved);
+    const readyIds = new Set(
+      [
+        ...(nextView.ready_to_start ?? []),
+        ...(nextView.in_progress ?? []),
+        ...(nextView.backlog?.ready_to_start ?? []),
+        ...(nextView.backlog?.in_progress ?? []),
+      ]
+        .map((row) => String(row.tracker_id ?? ''))
+        .filter(Boolean),
+    );
+    if (!readyIds.has(String(issueNumber))) {
+      throw new Error(`Ticket ${ticket.ref} is no longer ready or in progress.`);
+    }
+    if (!inflight && (!schedule.consume_allowed || schedule.action === 'pause')) {
+      throw new Error(
+        'Autopilot is outside all allowed schedule windows (on_outside_window = pause).',
+      );
+    }
+    if (inflight && !schedule.consume_allowed && !policy.schedule.allow_inflight_finish) {
+      throw new Error(
+        'In-flight run cannot finish outside the allowed window (allow_inflight_finish = false).',
+      );
+    }
+    if (policy.mode === 'assist' && !hasApproval) {
+      throw new Error('Assist mode requires an authorized /bmad run approval.');
+    }
+    if (ticket.hitl && !hasApproval) {
+      throw new Error(
+        `Ticket ${ticket.ref} is hitl and requires an authorized /bmad run approval.`,
+      );
+    }
+    const ownedAssignees = new Set(
+      [...KNOWN_AUTOPILOT_LOGINS, summary.lastLeaseAssignee, activeLease?.assignee]
+        .filter(Boolean)
+        .map(normalizeLogin),
+    );
+    const humanAssignees = (issue.assignees ?? []).filter(
+      (assignee) => !ownedAssignees.has(normalizeLogin(assignee.login)),
+    );
+    if (humanAssignees.length > 0 && !hasApproval) {
+      throw new Error(
+        `Issue #${issueNumber} is assigned to ${humanAssignees.map((assignee) => assignee.login).join(', ')}.`,
+      );
+    }
+    const labels = normalizedLabelSet(issue);
+    if (
+      [...INTERNAL_LABELS, ...policy.consume.exclude_labels].some((label) =>
+        labels.has(label.toLowerCase()),
+      )
+    ) {
+      throw new Error(`Issue #${issueNumber} carries an excluded label.`);
+    }
+    if (
+      policy.consume.scope_labels.length > 0 &&
+      !policy.consume.scope_labels.some((label) => labels.has(label.toLowerCase()))
+    ) {
+      throw new Error(`Issue #${issueNumber} is outside consume.scope_labels.`);
+    }
+    if (!inflight) {
+      const retrySuppressed =
+        summary.latestRetryAt > 0 && summary.latestRetryAt >= summary.latestFailedAt;
+      if (!retrySuppressed && summary.retryAt > nowMs) {
+        throw new Error(
+          `Issue #${issueNumber} is in retry backoff until ${new Date(summary.retryAt).toISOString()}.`,
+        );
+      }
+      if (labels.has(storeConfig.statusLabels['in-progress'].toLowerCase()) && !latestLease) {
+        throw new Error(`Issue #${issueNumber} is already in progress without an Autopilot lease.`);
+      }
+    }
+    if (attempt > policy.consume.max_attempts) {
+      throw new Error(
+        `Issue #${issueNumber} reached max_attempts (${policy.consume.max_attempts}).`,
+      );
+    }
+
     const explicitModel =
       options.modelProfile ?? latestLease?.model_profile ?? summary.modelOverride ?? null;
     const initialInvocation = buildCodexInvocation({
@@ -4935,8 +5043,6 @@ function consumeIssue(options = {}) {
     });
     const modelProfile = initialInvocation.profileName;
     report.model_profile = modelProfile;
-    report.run_id = runId;
-    report.attempt = attempt;
 
     const baseBranch = options.baseBranch ?? github.defaultBranch?.() ?? 'main';
     let branch = `story/${ticketKeyForRow(ticket, rows)}`;
@@ -5150,33 +5256,49 @@ function consumeIssue(options = {}) {
     const message = sanitizedChildError(error.stderr, error.message, secretValues);
     report.status = 'failed';
     report.error = message;
-    if (claimed && !dryRun) {
-      const retryAfter = new Date(
-        nowMs + policy.consume.retry_backoff_minutes * Math.max(1, attempt) * 60_000,
-      ).toISOString();
-      const willRetry = attempt < policy.consume.max_attempts;
+    const elapsedMs = Math.max(0, clock() - clockStartedAt);
+    const failedAtMs = nowMs + elapsedMs;
+    const failedAt = new Date(failedAtMs).toISOString();
+    if (!dryRun && (claimed || canRecoverLease)) {
+      let recoveryIssue = null;
       try {
-        github.editIssue(issueNumber, {
-          addLabels: willRetry ? [storeConfig.statusLabels.backlog] : [INTERNAL_FAILED_LABEL],
-          removeLabels: [storeConfig.statusLabels['in-progress'], storeConfig.statusLabels.review],
-          removeAssignees: botAssigneesToRemove(issue, [
-            summary.lastLeaseAssignee,
-            claimedAssignee,
-          ]),
+        const refreshed = github.issue(issueNumber, { refresh: true });
+        const refreshedSummary = issueRunSummary(refreshed, failedAtMs, {
+          commandUsers: policy.consume.command_users,
+          trustedLogins: viewerLogin ? [viewerLogin] : [],
         });
-        github.comment(
-          issueNumber,
-          runFailureComment({
-            run_id: runId,
+        const currentLease = refreshedSummary.activeLease ?? refreshedSummary.latestOpenLease;
+        const competingActiveLease = refreshedSummary.activeLeases.find(
+          (lease) => lease.run_id !== runId,
+        );
+        if (!currentLease) {
+          report.recovery_skipped = 'lease_not_open';
+        } else if (currentLease.run_id !== runId || competingActiveLease) {
+          report.recovery_skipped = 'active_lease';
+        } else {
+          recoveryIssue = refreshed;
+        }
+      } catch {
+        report.recovery_skipped = 'refresh_failed';
+      }
+      if (recoveryIssue) {
+        Object.assign(
+          report,
+          recoverConsumeFailure({
+            github,
+            issue: recoveryIssue,
+            issueNumber,
+            statusLabels: storeConfig.statusLabels,
+            policy,
             attempt,
-            now: nowIso,
-            retry_after: retryAfter,
+            runId,
+            startedAt: nowIso,
+            failedAt,
+            failedAtMs,
             error: message,
-            max_attempts: policy.consume.max_attempts,
+            leaseAssignees: [summary.lastLeaseAssignee, claimedAssignee],
           }),
         );
-      } catch (recoveryError) {
-        report.recovery_error = recoveryError.message;
       }
       if (worktree?.createdWorktree && !pushed) {
         try {
@@ -5196,10 +5318,10 @@ function consumeIssue(options = {}) {
           // A dirty or locked worktree stays for inspection and audit.
         }
       }
-      report.retry_after = retryAfter;
-      report.will_retry = willRetry;
+    } else if (!report.recovery_skipped && activeLease && activeLease.run_id !== runId) {
+      report.recovery_skipped = 'active_lease';
     }
-    report.failed_at = nowIso;
+    report.failed_at = failedAt;
     return report;
   }
 }

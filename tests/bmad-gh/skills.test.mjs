@@ -429,6 +429,58 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     }
   });
 
+  it('ensures autopilot:failed before workflow failure reporting without force or observe writes', () => {
+    const planFailureStart = template.indexOf('      - name: Report plan failure');
+    const consumeFailureStart = template.indexOf('      - name: Report consume failure');
+    expect(planFailureStart).toBeGreaterThan(-1);
+    expect(consumeFailureStart).toBeGreaterThan(planFailureStart);
+    const planFailureStep = template.slice(
+      planFailureStart,
+      template.indexOf('\n  consume:', planFailureStart),
+    );
+    const consumeFailureStep = template.slice(consumeFailureStart);
+
+    for (const step of [planFailureStep, consumeFailureStep]) {
+      expect(step).toContain('gh label list');
+      expect(step).toContain('grep -Fxiq');
+      expect(step).toContain('gh label create');
+      expect(step).toContain('autopilot:failed');
+      expect(step).not.toContain('--force');
+    }
+    const observeGuard = planFailureStep.indexOf('if [ "$MODE" = "observe" ]');
+    const labelCheck = planFailureStep.indexOf('gh label list');
+    expect(observeGuard).toBeGreaterThan(-1);
+    expect(labelCheck).toBeGreaterThan(observeGuard);
+    expect(labelCheck).toBeLessThan(planFailureStep.indexOf('gh label create'));
+    expect(planFailureStep.indexOf('gh label create')).toBeLessThan(
+      planFailureStep.indexOf('gh issue edit'),
+    );
+
+    expect(consumeFailureStep.indexOf('ensure_failed_label() {')).toBeGreaterThan(-1);
+    const recoveryRead = consumeFailureStep.indexOf('RECOVERY_SKIPPED=$(jq');
+    const recoverySkipGuard = consumeFailureStep.indexOf('if [ -n "$RECOVERY_SKIPPED" ]');
+    const retryGuard = consumeFailureStep.indexOf(
+      'if [ "$STATUS" = "failed" ] && [ "$WILL_RETRY" = "true" ]',
+    );
+    const terminalBranch = consumeFailureStep.indexOf('if [ "$STATUS" = "failed" ]; then');
+    expect(recoveryRead).toBeGreaterThan(-1);
+    expect(recoverySkipGuard).toBeGreaterThan(recoveryRead);
+    expect(retryGuard).toBeGreaterThan(recoverySkipGuard);
+    expect(terminalBranch).toBeGreaterThan(retryGuard);
+
+    const terminalEnsureCall = consumeFailureStep.indexOf('ensure_failed_label', terminalBranch);
+    const terminalEdit = consumeFailureStep.indexOf('gh issue edit', terminalBranch);
+    expect(terminalEnsureCall).toBeGreaterThan(terminalBranch);
+    expect(terminalEnsureCall).toBeLessThan(terminalEdit);
+
+    const fallbackComment = consumeFailureStep.indexOf('gh issue comment');
+    const fallbackEnsureCall = consumeFailureStep.indexOf('ensure_failed_label', fallbackComment);
+    const fallbackEdit = consumeFailureStep.indexOf('gh issue edit', fallbackComment);
+    expect(fallbackComment).toBeGreaterThan(-1);
+    expect(fallbackEnsureCall).toBeGreaterThan(fallbackComment);
+    expect(fallbackEnsureCall).toBeLessThan(fallbackEdit);
+  });
+
   it('keeps runner context at step scope and avoids dynamic max-parallel expressions', () => {
     const jobs = template.split(/^jobs:\s*$/m)[1] ?? '';
     const jobBlocks = jobs.split(/^ {2}(?=[A-Za-z0-9_-]+:\s*$)/m).filter((block) => block.trim());

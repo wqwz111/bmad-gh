@@ -113,6 +113,9 @@ jobs:
             echo "Plan failed in observe or invalid policy mode; no issue mutation."
             exit 0
           fi
+          if ! gh label list --limit 1000 --json name --jq '.[].name' | grep -Fxiq 'autopilot:failed'; then
+            gh label create 'autopilot:failed' --description 'BMAD Autopilot failed' --color 'B60205' || true
+          fi
           gh issue comment "$ISSUE_NUMBER" --body "BMAD Autopilot plan failed in run ${{ github.run_id }}. See the workflow artifact and logs." || true
           gh issue edit "$ISSUE_NUMBER" --add-label "autopilot:failed" || true
 
@@ -200,10 +203,20 @@ jobs:
           ISSUE_NUMBER: ${{ matrix.issue }}
         run: |
           REPORT="$RUNNER_TEMP/bmad-gh-autopilot-consume-${{ matrix.issue }}.json"
+          ensure_failed_label() {
+            if ! gh label list --limit 1000 --json name --jq '.[].name' | grep -Fxiq 'autopilot:failed'; then
+              gh label create 'autopilot:failed' --description 'BMAD Autopilot failed' --color 'B60205' || true
+            fi
+          }
           if [ -f "$REPORT" ]; then
             STATUS=$(jq -r '.status // empty' "$REPORT")
             WILL_RETRY=$(jq -r '.will_retry // false' "$REPORT")
+            RECOVERY_SKIPPED=$(jq -r '.recovery_skipped // empty' "$REPORT")
             if [ "$STATUS" = "succeeded" ] || [ "$STATUS" = "planned" ]; then
+              exit 0
+            fi
+            if [ -n "$RECOVERY_SKIPPED" ]; then
+              echo "Recovery was skipped ($RECOVERY_SKIPPED); no issue mutation."
               exit 0
             fi
             if [ "$STATUS" = "failed" ] && [ "$WILL_RETRY" = "true" ]; then
@@ -211,9 +224,11 @@ jobs:
               exit 0
             fi
             if [ "$STATUS" = "failed" ]; then
+              ensure_failed_label
               gh issue edit "$ISSUE_NUMBER" --add-label "autopilot:failed" || true
               exit 0
             fi
           fi
           gh issue comment "$ISSUE_NUMBER" --body "BMAD Autopilot consume failed in run ${{ github.run_id }}. Check the consume artifact and failure comment." || true
+          ensure_failed_label
           gh issue edit "$ISSUE_NUMBER" --add-label "autopilot:failed" || true

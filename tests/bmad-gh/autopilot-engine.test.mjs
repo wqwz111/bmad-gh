@@ -167,6 +167,23 @@ function marker(kind, data) {
   return `<!-- bmad-gh-autopilot:${kind} ${JSON.stringify(data)} -->\nAudit marker`;
 }
 
+function botComment(id, body, extra = {}) {
+  return {
+    id,
+    body,
+    author: { login: 'github-actions[bot]' },
+    authorAssociation: 'NONE',
+    ...extra,
+  };
+}
+
+function markerData(body, kind) {
+  const prefix = `<!-- bmad-gh-autopilot:${kind} `;
+  if (!String(body).startsWith(prefix)) return null;
+  const end = String(body).indexOf(' -->', prefix.length);
+  return JSON.parse(String(body).slice(prefix.length, end));
+}
+
 function scheduleFor(policyValue, now = NOW) {
   const window = policyValue.schedule.windows[0];
   return {
@@ -390,10 +407,10 @@ describe('deterministic consume selection', () => {
       }),
     );
     const issues = [
-      openIssue(60, { comments: [{ id: 1, body: activeLease }] }),
-      openIssue(61, { comments: [{ id: 2, body: expiredLease }] }),
-      openIssue(62, { comments: [{ id: 3, body: backoffRun }] }),
-      openIssue(63, { comments: maxed.map((body, index) => ({ id: 4 + index, body })) }),
+      openIssue(60, { comments: [botComment(1, activeLease)] }),
+      openIssue(61, { comments: [botComment(2, expiredLease)] }),
+      openIssue(62, { comments: [botComment(3, backoffRun)] }),
+      openIssue(63, { comments: maxed.map((body, index) => botComment(4 + index, body)) }),
     ];
     const result = selectConsumable({
       policy: p,
@@ -575,11 +592,16 @@ const cfgPath = process.env.FAKE_AUTOPILOT_CONFIG;
 const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
 const args = process.argv.slice(2);
 const save = () => writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
-const log = (args, stdin = null) => { cfg.calls.push({ cmd: 'gh', args, stdin }); save(); };
 const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : null; };
 const allOpts = (name) => args.flatMap((arg, i) => arg === name && args[i + 1] !== undefined ? [args[i + 1]] : []);
 const out = (value) => { process.stdout.write(typeof value === 'string' ? value : JSON.stringify(value)); };
 const fail = (message) => { process.stderr.write(message + '\n'); process.exit(1); };
+const ghToken = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '';
+const identity = (cfg.tokenIdentities || {})[ghToken] || null;
+const viewerLogin = () => identity?.viewer || cfg.viewerLogin || 'github-actions[bot]';
+const commentAuthor = () => identity?.login || cfg.commentAuthorLogin || viewerLogin();
+const commentAssociation = () => identity?.authorAssociation || cfg.commentAuthorAssociation || 'NONE';
+const log = (args, stdin = null) => { cfg.calls.push({ cmd: 'gh', args, stdin, ghToken: ghToken || null }); save(); };
 log(args);
 if (args[0] === 'issue' && args[1] === 'list') {
   const state = opt('--state') || 'all';
@@ -587,6 +609,9 @@ if (args[0] === 'issue' && args[1] === 'list') {
   process.exit(0);
 }
 if (args[0] === 'issue' && args[1] === 'view') {
+  cfg.issueViewCalls = (cfg.issueViewCalls || 0) + 1;
+  save();
+  if (cfg.failIssueViewOnCall && cfg.issueViewCalls === cfg.failIssueViewOnCall) fail('simulated issue view failure');
   const number = Number(args[2]);
   const issue = cfg.issues.find((item) => item.number === number);
   if (!issue) fail('issue not found');
@@ -614,7 +639,13 @@ if (args[0] === 'issue' && args[1] === 'comment') {
   const nextCommentId = cfg.nextCommentId || 1000;
   cfg.nextCommentId = nextCommentId + 1;
   const commentId = cfg.commentIdPrefix ? cfg.commentIdPrefix + nextCommentId : nextCommentId;
-  issue.comments.push({ id: commentId, author: { login: 'github-actions[bot]' }, authorAssociation: 'NONE', body, createdAt: cfg.now || '2026-12-24T19:00:00Z' });
+  issue.comments.push({
+    id: commentId,
+    author: { login: commentAuthor() },
+    authorAssociation: commentAssociation(),
+    body,
+    createdAt: cfg.now || '2026-12-24T19:00:00Z',
+  });
   save();
   process.exit(0);
 }
@@ -641,7 +672,7 @@ if (args[0] === 'label' && args[1] === 'create') {
   save();
   process.exit(0);
 }
-if (args[0] === 'api' && args[1] === 'user') { out((cfg.viewerLogin || 'github-actions[bot]') + '\n'); process.exit(0); }
+if (args[0] === 'api' && args[1] === 'user') { out(viewerLogin() + '\n'); process.exit(0); }
 if (args[0] === 'repo' && args[1] === 'view') { out(cfg.repo || { owner: { login: 'acme' }, name: 'demo', defaultBranchRef: { name: 'main' } }); process.exit(0); }
 if (args[0] === 'api') {
   const resource = args.find((arg) => String(arg).startsWith('repos/')) || '';
@@ -691,7 +722,7 @@ if (args[0] === 'pr' && args[1] === 'diff') {
 if (args[0] === 'pr' && args[1] === 'create') {
   const number = cfg.nextPrNumber || 100;
   cfg.nextPrNumber = number + 1;
-  const pr = { number, state: 'OPEN', isDraft: false, mergedAt: null, closedAt: null, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', statusCheckRollup: [], files: [], url: 'https://github.com/acme/demo/pull/' + number, headRefName: opt('--head'), baseRefName: opt('--base') || 'main', title: opt('--title'), body: opt('--body'), labels: allOpts('--label').flatMap((v) => v.split(',')).filter(Boolean).map((name) => ({ name })) };
+  const pr = { number, state: 'OPEN', isDraft: false, mergedAt: null, closedAt: null, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', statusCheckRollup: [], files: [], url: 'https://github.com/acme/demo/pull/' + number, headRefName: opt('--head'), baseRefName: opt('--base') || 'main', author: { login: commentAuthor() }, title: opt('--title'), body: opt('--body'), labels: allOpts('--label').flatMap((v) => v.split(',')).filter(Boolean).map((name) => ({ name })) };
   cfg.prs = cfg.prs || [];
   cfg.prs.push(pr);
   save();
@@ -725,6 +756,7 @@ import { dirname } from 'node:path';
 const cfgPath = process.env.FAKE_AUTOPILOT_CONFIG;
 const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
 const args = process.argv.slice(2);
+const fail = (message) => { process.stderr.write(message + '\n'); process.exit(1); };
 const save = () => writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
 const stdin = readFileSync(0, 'utf8');
 cfg.calls.push({ cmd: 'uv', args, stdin });
@@ -793,6 +825,11 @@ if (script.endsWith('tickets.py')) {
   }
   if (command === 'mirror') {
     const items = JSON.parse(stdin || '[]');
+    const allowed = new Set(['ref', 'tracker_id', 'remote', 'tracker_status', 'assignee', 'after']);
+    for (const item of items) {
+      const unknown = Object.keys(item).filter((key) => !allowed.has(key));
+      if (unknown.length) fail('mirror: unknown key ' + unknown[0]);
+    }
     const mirrored = [];
     for (const item of items) {
       const row =
@@ -869,10 +906,30 @@ const isReviewCall = args.some(
   (arg) => typeof arg === 'string' && arg.includes('BMAD Autopilot review phase'),
 );
 const behavior = isReviewCall ? cfg.codexReview || {} : cfg.codex || {};
+if (!isReviewCall && behavior.injectComment) {
+  const issue = cfg.issues?.[0];
+  if (issue) {
+    issue.comments = issue.comments || [];
+    issue.comments.push({
+      id: behavior.injectCommentId || 'IC_injected_lease',
+      author: { login: 'github-actions' },
+      authorAssociation: 'CONTRIBUTOR',
+      body: behavior.injectComment,
+      createdAt: behavior.injectCommentCreatedAt || cfg.now || '2026-12-24T19:00:00Z',
+    });
+    writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
+  }
+}
 if (behavior.file && behavior.writeBeforeExit) {
   const full = join(cwd, behavior.file);
   mkdirSync(dirname(full), { recursive: true });
   writeFileSync(full, behavior.content || 'generated\n');
+}
+if (behavior.delayMs) {
+  const until = Date.now() + behavior.delayMs;
+  while (Date.now() < until) {
+    // Hold the fake Codex phase open so failure timestamps advance.
+  }
 }
 if (behavior.exitCode) {
   process.stderr.write(behavior.stderr || 'fake codex failure\n');
@@ -1068,6 +1125,9 @@ function makeFixture({
     labels: ['backlog', 'in-progress', 'review', 'bmad', 'story'],
     repo: { owner: { login: 'acme' }, name: 'demo', defaultBranchRef: { name: 'main' } },
     viewerLogin: 'github-actions[bot]',
+    commentAuthorLogin: 'github-actions[bot]',
+    commentAuthorAssociation: 'NONE',
+    tokenIdentities: {},
     prs: [],
     prFiles: {},
     mergedPrs: {},
@@ -1655,7 +1715,7 @@ describe('autopilot CLI boundary', () => {
               started_at: '2026-12-24T12:00:00Z',
               retry_after: '2026-12-24T12:30:00Z',
             }),
-          ].map((body, index) => ({ id: 700 + index, body })),
+          ].map((body, index) => botComment(700 + index, body)),
         }),
       ],
     });
@@ -1732,7 +1792,7 @@ describe('autopilot CLI boundary', () => {
     const issue = openIssue(3, {
       title: 'Edited title',
       body: 'Edited body',
-      comments: [{ id: 800, body: editComment(), createdAt: '2026-12-20T00:00:00Z' }],
+      comments: [botComment(800, editComment(), { createdAt: '2026-12-20T00:00:00Z' })],
     });
 
     const warned = makeFixture({
@@ -1995,7 +2055,7 @@ describe('autopilot CLI boundary', () => {
       issues: [
         openIssue(3, {
           labels: [{ name: 'in-progress' }, { name: 'story' }],
-          comments: [{ id: 880, body: lease, createdAt: '2026-12-24T17:00:00Z' }],
+          comments: [botComment(880, lease, { createdAt: '2026-12-24T17:00:00Z' })],
         }),
       ],
       tickets: [
@@ -2088,6 +2148,8 @@ describe('autopilot CLI boundary', () => {
           comments: [
             ...[1, 2, 3].map((attempt) => ({
               id: 810 + attempt,
+              author: { login: 'github-actions[bot]' },
+              authorAssociation: 'NONE',
               body: marker('run', {
                 run_id: `failed-${attempt}`,
                 status: 'failed',
@@ -2339,7 +2401,31 @@ describe('review-driven regression coverage', () => {
       .flatMap((call) => JSON.parse(call.stdin || '[]'));
     const blockerMirror = afterCalls.find((item) => String(item.tracker_id) === '9');
     const blockedMirror = afterCalls.find((item) => String(item.tracker_id) === '8');
-    expect(blockerMirror).toBeTruthy();
+    expect(blockerMirror).toEqual(
+      expect.objectContaining({
+        ref: expect.any(String),
+        tracker_id: '9',
+        remote: 'https://github.com/acme/demo/issues/9',
+        tracker_status: 'backlog',
+        assignee: '',
+      }),
+    );
+    expect(Object.keys(blockerMirror).sort()).toEqual([
+      'assignee',
+      'ref',
+      'remote',
+      'tracker_id',
+      'tracker_status',
+    ]);
+    expect(blockedMirror).toEqual(
+      expect.objectContaining({
+        ref: expect.any(String),
+        tracker_id: '8',
+        remote: 'https://github.com/acme/demo/issues/8',
+        tracker_status: 'backlog',
+        assignee: '',
+      }),
+    );
     expect(blockedMirror?.after).toEqual(['5', '9']);
     const added = fixture
       .readConfig()
@@ -3288,16 +3374,28 @@ describe('review-driven regression coverage', () => {
     });
     const plan = fixture.run(['plan', '--now', NOW]);
     const selected = plan.json.selected[0];
-    const cfg = fixture.readConfig();
-    cfg.issues[0].labels.push({ name: 'autopilot:paused' });
-    writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
+    const beforeConsume = fixture.readConfig();
+    beforeConsume.issues[0].labels.push({ name: 'autopilot:paused' });
+    writeFileSync(fixture.cfgPath, JSON.stringify(beforeConsume, null, 2));
     const consumed = fixture.run(
       ['consume', '--now', NOW, '--issue', '3', '--run-id', selected.run_id],
       { DEEPSEEK_API_KEY: 'sk-deepseek-secret' },
     );
     expect(consumed.status).toBe(1);
-    expect(consumed.stderr).toMatch(/excluded label|paused/i);
-    expect(fixture.readConfig().codexCalls).toBeUndefined();
+    expect(consumed.json).toMatchObject({ status: 'failed', issue: 3, will_retry: true });
+    expect(consumed.json.error).toMatch(/excluded label|paused/i);
+    const cfg = fixture.readConfig();
+    expect(cfg.codexCalls).toBeUndefined();
+    const labels = cfg.issues[0].labels.map((label) => label.name);
+    expect(labels).toContain('autopilot:paused');
+    expect(labels).toContain('backlog');
+    expect(labels).not.toContain('in-progress');
+    expect(
+      cfg.issues[0].comments.some(
+        (comment) =>
+          comment.body.includes('bmad-gh-autopilot:run') && comment.body.includes(selected.run_id),
+      ),
+    ).toBe(true);
   });
 
   it('marks PR-closed-unmerged as failed when max_attempts is exhausted', () => {
@@ -3424,5 +3522,612 @@ describe('review-driven regression coverage', () => {
     expect(calls[1].args).toEqual(expect.arrayContaining(['--model', 'review-check-model']));
     expect(calls[1].env.CUSTOM_API_KEY).toBeNull();
     expect(calls[1].env.DEEPSEEK_API_KEY).toBe('sk-review-model-secret');
+  });
+
+  it('recognizes real GitHub Actions comment authors without trusting ordinary contributors', () => {
+    const leaseBody = marker('lease', {
+      version: 1,
+      run_id: 'actions-lease',
+      issue: 3,
+      status: 'claimed',
+      attempt: 1,
+      created_at: NOW,
+      expires_at: '2026-12-24T20:00:00Z',
+    });
+    for (const login of ['github-actions', 'github-actions[bot]']) {
+      const parsed = readAutopilotMarkers(
+        [
+          {
+            id: `IC_${login}`,
+            author: { login },
+            authorAssociation: 'CONTRIBUTOR',
+            body: leaseBody,
+          },
+        ],
+        { commandUsers: 'maintainers' },
+      );
+      expect(parsed.leases).toHaveLength(1);
+      expect(parsed.leases[0].run_id).toBe('actions-lease');
+    }
+
+    const forged = readAutopilotMarkers(
+      [
+        {
+          id: 'IC_contributor',
+          author: { login: 'ordinary-contributor' },
+          authorAssociation: 'CONTRIBUTOR',
+          body: leaseBody,
+        },
+      ],
+      { commandUsers: 'maintainers' },
+    );
+    expect(forged.leases).toEqual([]);
+
+    const forgedWithOpenCommands = readAutopilotMarkers(
+      [
+        {
+          id: 'IC_contributor_any',
+          author: { login: 'ordinary-contributor' },
+          authorAssociation: 'CONTRIBUTOR',
+          body: leaseBody,
+        },
+      ],
+      { commandUsers: 'any' },
+    );
+    expect(forgedWithOpenCommands.leases).toEqual([]);
+
+    const deletedAuthor = readAutopilotMarkers(
+      [{ id: 'IC_deleted', author: null, authorAssociation: 'NONE', body: leaseBody }],
+      { commandUsers: 'any' },
+    );
+    expect(deletedAuthor.leases).toEqual([]);
+  });
+
+  it('recognizes a cross-process plan lease authored as github-actions with CONTRIBUTOR association', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: { file: 'src/actions-author.txt', content: 'implemented\n' },
+    });
+    const cfg = fixture.readConfig();
+    cfg.commentAuthorLogin = 'github-actions';
+    cfg.commentAuthorAssociation = 'CONTRIBUTOR';
+    writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
+
+    const plan = fixture.run(['plan', '--now', NOW]);
+    expect(plan.status, plan.stderr).toBe(0);
+    const selected = plan.json.selected[0];
+    const lease = fixture
+      .readConfig()
+      .issues[0].comments.find((comment) => comment.body.includes('bmad-gh-autopilot:lease'));
+    expect(lease.author).toEqual({ login: 'github-actions' });
+    expect(lease.authorAssociation).toBe('CONTRIBUTOR');
+
+    const consumed = fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', selected.run_id],
+      { DEEPSEEK_API_KEY: 'sk-deepseek-secret' },
+    );
+    expect(consumed.status, consumed.stderr).toBe(0);
+    expect(consumed.json).toMatchObject({ status: 'succeeded', issue: 3 });
+  });
+
+  it('sends only tickets.py mirror keys while keeping the container on local mirror report rows', () => {
+    const fixture = makeFixture({
+      policyOverrides: { mode: 'auto' },
+      issues: [
+        openIssue(3, {
+          labels: [{ name: 'in-progress' }, { name: 'story' }],
+          assignees: [{ login: 'alice' }],
+        }),
+      ],
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-demo.md',
+          title: 'Story 1.1',
+          tracker_id: '3',
+          tracker_status: 'backlog',
+          assignee: '',
+          state: 'backlog',
+        },
+      ],
+    });
+    const result = fixture.run(['plan', '--now', NOW]);
+    expect(result.status, result.stderr).toBe(0);
+    const payloads = fixture
+      .readConfig()
+      .calls.filter((call) => call.cmd === 'uv' && call.args.includes('mirror'))
+      .flatMap((call) => JSON.parse(call.stdin || '[]'));
+    expect(payloads.length).toBeGreaterThan(0);
+    const allowed = new Set(['ref', 'tracker_id', 'remote', 'tracker_status', 'assignee', 'after']);
+    for (const item of payloads) {
+      expect(Object.keys(item).every((key) => allowed.has(key))).toBe(true);
+      expect(item).not.toHaveProperty('container');
+    }
+    expect(payloads).toContainEqual({
+      ref: '1.1',
+      tracker_id: '3',
+      tracker_status: 'in-progress',
+      assignee: 'alice',
+    });
+    expect(result.json.sync.mirrors).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          tracker_id: '3',
+          tracker_status: 'in-progress',
+          assignee: 'alice',
+          container: 'initiative-demo',
+        }),
+      ]),
+    );
+  });
+
+  it('releases an owned plan lease after consume validation failure and allows a retry after backoff', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: { file: 'src/retried.txt', content: 'retry succeeded\n' },
+    });
+    const plan = fixture.run(['plan', '--now', NOW]);
+    expect(plan.status, plan.stderr).toBe(0);
+    const selected = plan.json.selected[0];
+
+    const beforeConsume = fixture.readConfig();
+    beforeConsume.issues[0].assignees.push({ login: 'human-reviewer' });
+    writeFileSync(fixture.cfgPath, JSON.stringify(beforeConsume, null, 2));
+
+    const failed = fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', selected.run_id],
+      { DEEPSEEK_API_KEY: 'sk-deepseek-secret' },
+    );
+    expect(failed.status).toBe(1);
+    expect(failed.json).toMatchObject({ status: 'failed', issue: 3, will_retry: true });
+    expect(failed.json.error).toMatch(/assigned to human-reviewer/i);
+
+    const recovered = fixture.readConfig().issues[0];
+    expect(recovered.labels.map((label) => label.name)).toContain('backlog');
+    expect(recovered.labels.map((label) => label.name)).not.toContain('in-progress');
+    expect(recovered.assignees.map((assignee) => assignee.login)).toEqual(['human-reviewer']);
+    expect(
+      recovered.comments.some(
+        (comment) =>
+          comment.body.includes('bmad-gh-autopilot:run') &&
+          comment.body.includes(selected.run_id) &&
+          comment.body.includes('retry_after'),
+      ),
+    ).toBe(true);
+
+    const retryCfg = fixture.readConfig();
+    retryCfg.issues[0].assignees = [];
+    writeFileSync(fixture.cfgPath, JSON.stringify(retryCfg, null, 2));
+
+    const backedOff = fixture.run(['plan', '--now', '2026-12-24T19:10:00Z']);
+    expect(backedOff.status, backedOff.stderr).toBe(0);
+    expect(backedOff.json.selected).toEqual([]);
+    expect(backedOff.json.queue.find((item) => item.issue === 3).reason).toBe('backoff');
+
+    const retried = fixture.run(['plan', '--now', '2026-12-24T19:31:00Z']);
+    expect(retried.status, retried.stderr).toBe(0);
+    expect(retried.json.selected).toEqual(
+      expect.arrayContaining([expect.objectContaining({ issue: 3, attempt: 2 })]),
+    );
+  });
+
+  it('marks autopilot:failed and removes in-progress when consume validation exhausts max_attempts', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto', consume: { ...policy().consume, max_attempts: 1 } },
+    });
+    const plan = fixture.run(['plan', '--now', NOW]);
+    expect(plan.status, plan.stderr).toBe(0);
+    const selected = plan.json.selected[0];
+    const beforeConsume = fixture.readConfig();
+    beforeConsume.issues[0].assignees.push({ login: 'human-reviewer' });
+    writeFileSync(fixture.cfgPath, JSON.stringify(beforeConsume, null, 2));
+
+    const failed = fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', selected.run_id],
+      { DEEPSEEK_API_KEY: 'sk-deepseek-secret' },
+    );
+    expect(failed.status).toBe(1);
+    expect(failed.json).toMatchObject({ status: 'failed', issue: 3, will_retry: false });
+    const cfg = fixture.readConfig();
+    const issue = cfg.issues[0];
+    expect(issue.labels.map((label) => label.name)).toContain('autopilot:failed');
+    expect(issue.labels.map((label) => label.name)).not.toContain('in-progress');
+    expect(issue.labels.map((label) => label.name)).not.toContain('backlog');
+    expect(issue.assignees.map((assignee) => assignee.login)).toEqual(['human-reviewer']);
+    expect(
+      cfg.calls.some(
+        (call) =>
+          call.cmd === 'gh' &&
+          call.args[0] === 'label' &&
+          call.args[1] === 'create' &&
+          call.args[2] === 'autopilot:failed',
+      ),
+    ).toBe(true);
+
+    const replan = fixture.run(['plan', '--now', '2026-12-24T20:00:00Z']);
+    expect(replan.status, replan.stderr).toBe(0);
+    expect(replan.json.selected).toEqual([]);
+    expect(replan.json.queue.find((item) => item.issue === 3).reason).toBe('excluded_label');
+  });
+
+  it('does not create or rewrite an existing internal label with different casing', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto', consume: { ...policy().consume, max_attempts: 1 } },
+    });
+    const plan = fixture.run(['plan', '--now', NOW]);
+    const selected = plan.json.selected[0];
+    const beforeConsume = fixture.readConfig();
+    beforeConsume.labels.push('Autopilot:Failed');
+    beforeConsume.issues[0].assignees.push({ login: 'human-reviewer' });
+    writeFileSync(fixture.cfgPath, JSON.stringify(beforeConsume, null, 2));
+
+    const failed = fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', selected.run_id],
+      { DEEPSEEK_API_KEY: 'sk-deepseek-secret' },
+    );
+    expect(failed.status).toBe(1);
+    const afterConsume = fixture.readConfig();
+    expect(
+      afterConsume.calls.some(
+        (call) =>
+          call.cmd === 'gh' &&
+          call.args[0] === 'label' &&
+          call.args[1] === 'create' &&
+          String(call.args[2]).toLowerCase() === 'autopilot:failed',
+      ),
+    ).toBe(false);
+  });
+
+  it('does not release another run lease when consume run_id does not match', () => {
+    const fixture = makeFixture({ git: true, policyOverrides: { mode: 'auto' } });
+    const plan = fixture.run(['plan', '--now', NOW]);
+    expect(plan.status, plan.stderr).toBe(0);
+    const before = fixture.readConfig();
+    const wrong = fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', 'another-run'],
+      { DEEPSEEK_API_KEY: 'sk-deepseek-secret' },
+    );
+    expect(wrong.status).toBe(1);
+    const after = fixture.readConfig();
+    expect(after.issues[0].labels).toEqual(before.issues[0].labels);
+    expect(after.issues[0].assignees).toEqual(before.issues[0].assignees);
+    expect(after.issues[0].comments).toEqual(before.issues[0].comments);
+  });
+
+  it('keeps issue markers on the Actions token and uses AUTOPILOT_GITHUB_TOKEN for PR creation', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: { file: 'src/token-routing.txt', content: 'implemented\n' },
+    });
+    const cfg = fixture.readConfig();
+    cfg.tokenIdentities = {
+      'actions-token': {
+        login: 'github-actions',
+        viewer: 'github-actions[bot]',
+        authorAssociation: 'CONTRIBUTOR',
+      },
+      'automation-token': {
+        login: 'automation-bot',
+        viewer: 'automation-bot',
+        authorAssociation: 'NONE',
+      },
+    };
+    writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
+
+    const plan = fixture.run(['plan', '--now', NOW], {
+      GH_TOKEN: 'actions-token',
+      AUTOPILOT_GITHUB_TOKEN: '',
+    });
+    expect(plan.status, plan.stderr).toBe(0);
+    const selected = plan.json.selected[0];
+    const consumed = fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', selected.run_id],
+      {
+        GH_TOKEN: 'actions-token',
+        AUTOPILOT_GITHUB_TOKEN: 'automation-token',
+        DEEPSEEK_API_KEY: 'sk-deepseek-secret',
+      },
+    );
+    expect(consumed.status, consumed.stderr).toBe(0);
+
+    const afterConsume = fixture.readConfig();
+    const successComment = afterConsume.issues[0].comments.find(
+      (comment) =>
+        comment.body.includes('bmad-gh-autopilot:run') && comment.body.includes(selected.run_id),
+    );
+    expect(successComment.author).toEqual({ login: 'github-actions' });
+    expect(successComment.authorAssociation).toBe('CONTRIBUTOR');
+    const issueComment = [...afterConsume.calls]
+      .reverse()
+      .find(
+        (call) =>
+          call.cmd === 'gh' &&
+          call.args[0] === 'issue' &&
+          call.args[1] === 'comment' &&
+          call.args.some((arg) => typeof arg === 'string' && arg.includes('bmad-gh-autopilot:run')),
+      );
+    expect(issueComment.ghToken).toBe('actions-token');
+    const prCreate = [...afterConsume.calls]
+      .reverse()
+      .find((call) => call.cmd === 'gh' && call.args[0] === 'pr' && call.args[1] === 'create');
+    expect(prCreate.ghToken).toBe('automation-token');
+    expect(afterConsume.prs[0].author).toEqual({ login: 'automation-bot' });
+
+    const followupPlan = fixture.run(['plan', '--now', NOW], {
+      GH_TOKEN: 'actions-token',
+      AUTOPILOT_GITHUB_TOKEN: '',
+    });
+    expect(followupPlan.status, followupPlan.stderr).toBe(0);
+    expect(followupPlan.json.leases.active).toEqual([]);
+  });
+
+  it('skips stale-snapshot recovery when a newer active lease appears before failure cleanup', () => {
+    const injectedLease = marker('lease', {
+      version: 1,
+      run_id: 'newer-run',
+      issue: 3,
+      status: 'claimed',
+      attempt: 2,
+      created_at: '2026-12-24T19:01:00Z',
+      expires_at: '2026-12-24T20:01:00Z',
+      ttl_minutes: 60,
+    });
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: {
+        exitCode: 1,
+        injectComment: injectedLease,
+        injectCommentCreatedAt: '2026-12-24T19:01:00Z',
+      },
+    });
+    const plan = fixture.run(['plan', '--now', NOW]);
+    expect(plan.status, plan.stderr).toBe(0);
+    const selected = plan.json.selected[0];
+    const before = fixture.readConfig().issues[0];
+
+    const failed = fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', selected.run_id],
+      { DEEPSEEK_API_KEY: 'sk-deepseek-secret' },
+    );
+    expect(failed.status).toBe(1);
+    expect(failed.json).toMatchObject({ status: 'failed', recovery_skipped: 'active_lease' });
+    const after = fixture.readConfig().issues[0];
+    expect(after.labels).toEqual(before.labels);
+    expect(after.assignees).toEqual(before.assignees);
+    expect(after.comments).toHaveLength(before.comments.length + 1);
+    expect(after.comments.some((comment) => comment.body.includes('newer-run'))).toBe(true);
+    expect(
+      after.comments.some(
+        (comment) =>
+          comment.body.includes('bmad-gh-autopilot:run') && comment.body.includes(selected.run_id),
+      ),
+    ).toBe(false);
+  });
+
+  it('fails closed when lease ownership cannot be refreshed before recovery', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: { exitCode: 1 },
+    });
+    const plan = fixture.run(['plan', '--now', NOW]);
+    expect(plan.status, plan.stderr).toBe(0);
+    const selected = plan.json.selected[0];
+    const before = fixture.readConfig();
+    before.failIssueViewOnCall = (before.issueViewCalls || 0) + 2;
+    writeFileSync(fixture.cfgPath, JSON.stringify(before, null, 2));
+
+    const failed = fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', selected.run_id],
+      { DEEPSEEK_API_KEY: 'sk-deepseek-secret' },
+    );
+    expect(failed.status).toBe(1);
+    expect(failed.json).toMatchObject({ status: 'failed', recovery_skipped: 'refresh_failed' });
+    const after = fixture.readConfig().issues[0];
+    expect(after.labels).toEqual(before.issues[0].labels);
+    expect(after.assignees).toEqual(before.issues[0].assignees);
+    expect(after.comments).toEqual(before.issues[0].comments);
+  });
+
+  it('refuses to reuse a terminal run_id when an Actions consume job is rerun', () => {
+    const terminalRun = marker('run', {
+      version: 1,
+      run_id: 'terminal-run',
+      status: 'failed',
+      attempt: 1,
+      started_at: '2026-12-24T18:00:00Z',
+      retry_after: '2026-12-24T18:30:00Z',
+    });
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: { file: 'src/should-not-run.txt', content: 'no\n' },
+      issues: [openIssue(3, { comments: [botComment(900, terminalRun)] })],
+    });
+    const before = fixture.readConfig();
+    const rerun = fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', 'terminal-run', '--attempt', '1'],
+      { DEEPSEEK_API_KEY: 'sk-deepseek-secret' },
+    );
+    expect(rerun.status).toBe(1);
+    expect(rerun.json).toMatchObject({
+      status: 'failed',
+      recovery_skipped: 'terminal_run_id',
+    });
+    expect(rerun.json.error).toMatch(/terminal/i);
+    const after = fixture.readConfig();
+    expect(after.issues[0].labels).toEqual(before.issues[0].labels);
+    expect(after.issues[0].assignees).toEqual(before.issues[0].assignees);
+    expect(after.issues[0].comments).toEqual(before.issues[0].comments);
+    expect(after.codexCalls).toBeUndefined();
+  });
+
+  it('does not report a scheduled retry when recovery only partially succeeds', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: { exitCode: 1 },
+      failOnComment: 'bmad-gh-autopilot:run',
+    });
+    const plan = fixture.run(['plan', '--now', NOW]);
+    expect(plan.status, plan.stderr).toBe(0);
+    const selected = plan.json.selected[0];
+    const failed = fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', selected.run_id],
+      { DEEPSEEK_API_KEY: 'sk-deepseek-secret' },
+    );
+    expect(failed.status).toBe(1);
+    expect(failed.json).toMatchObject({ status: 'failed', will_retry: false });
+    expect(failed.json.recovery_error).toMatch(/comment/i);
+    const issue = fixture.readConfig().issues[0];
+    expect(issue.labels.map((label) => label.name)).toContain('backlog');
+    expect(issue.labels.map((label) => label.name)).not.toContain('in-progress');
+    expect(
+      issue.comments.some(
+        (comment) =>
+          comment.body.includes('bmad-gh-autopilot:run') && comment.body.includes(selected.run_id),
+      ),
+    ).toBe(false);
+  });
+
+  it('does not use AUTOPILOT_GITHUB_TOKEN for issue markers when workflow tokens are unset', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: { file: 'src/local-gh-identity.txt', content: 'implemented\n' },
+    });
+    const cfg = fixture.readConfig();
+    cfg.tokenIdentities = {
+      'automation-token': {
+        login: 'automation-bot',
+        viewer: 'automation-bot',
+        authorAssociation: 'NONE',
+      },
+    };
+    writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
+
+    const plan = fixture.run(['plan', '--now', NOW], {
+      GH_TOKEN: '',
+      GITHUB_TOKEN: '',
+      AUTOPILOT_GITHUB_TOKEN: '',
+    });
+    expect(plan.status, plan.stderr).toBe(0);
+    const selected = plan.json.selected[0];
+    const consumed = fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', selected.run_id],
+      {
+        GH_TOKEN: '',
+        GITHUB_TOKEN: '',
+        AUTOPILOT_GITHUB_TOKEN: 'automation-token',
+        DEEPSEEK_API_KEY: 'sk-deepseek-secret',
+      },
+    );
+    expect(consumed.status, consumed.stderr).toBe(0);
+
+    const afterConsume = fixture.readConfig();
+    const successComment = afterConsume.issues[0].comments.find(
+      (comment) =>
+        comment.body.includes('bmad-gh-autopilot:run') && comment.body.includes(selected.run_id),
+    );
+    expect(successComment.author).toEqual({ login: 'github-actions[bot]' });
+    const issueComment = [...afterConsume.calls]
+      .reverse()
+      .find(
+        (call) =>
+          call.cmd === 'gh' &&
+          call.args[0] === 'issue' &&
+          call.args[1] === 'comment' &&
+          call.args.some((arg) => typeof arg === 'string' && arg.includes('bmad-gh-autopilot:run')),
+      );
+    expect(issueComment.ghToken).toBeNull();
+    const prCreate = [...afterConsume.calls]
+      .reverse()
+      .find((call) => call.cmd === 'gh' && call.args[0] === 'pr' && call.args[1] === 'create');
+    expect(prCreate.ghToken).toBe('automation-token');
+
+    const followupPlan = fixture.run(['plan', '--now', NOW], {
+      GH_TOKEN: '',
+      GITHUB_TOKEN: '',
+      AUTOPILOT_GITHUB_TOKEN: '',
+    });
+    expect(followupPlan.status, followupPlan.stderr).toBe(0);
+    expect(followupPlan.json.leases.active).toEqual([]);
+  });
+
+  it('computes retry backoff from the failure time after a long Codex phase', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: { exitCode: 1, delayMs: 40, stderr: 'late model failure' },
+    });
+    const plan = fixture.run(['plan', '--now', NOW]);
+    expect(plan.status, plan.stderr).toBe(0);
+    const selected = plan.json.selected[0];
+    const failed = fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', selected.run_id],
+      { DEEPSEEK_API_KEY: 'sk-deepseek-secret' },
+    );
+    expect(failed.status).toBe(1);
+    const issue = fixture.readConfig().issues[0];
+    const failureComment = issue.comments.find(
+      (comment) =>
+        comment.body.includes('bmad-gh-autopilot:run') && comment.body.includes(selected.run_id),
+    );
+    const metadata = markerData(failureComment.body, 'run');
+    expect(failed.json.failed_at).toBe(metadata.finished_at);
+    expect(Date.parse(metadata.finished_at)).toBeGreaterThan(Date.parse(metadata.started_at));
+    expect(Date.parse(metadata.retry_after) - Date.parse(metadata.finished_at)).toBe(
+      policy().consume.retry_backoff_minutes * 60_000,
+    );
+  });
+
+  it('fails closed when an older competing active lease remains after refresh', () => {
+    const olderLease = marker('lease', {
+      version: 1,
+      run_id: 'older-active-run',
+      issue: 3,
+      status: 'claimed',
+      attempt: 1,
+      created_at: '2026-12-24T18:59:00Z',
+      expires_at: '2026-12-24T20:00:00Z',
+      ttl_minutes: 60,
+    });
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: {
+        exitCode: 1,
+        injectComment: olderLease,
+        injectCommentCreatedAt: '2026-12-24T18:59:00Z',
+      },
+    });
+    const plan = fixture.run(['plan', '--now', NOW]);
+    expect(plan.status, plan.stderr).toBe(0);
+    const selected = plan.json.selected[0];
+    const before = fixture.readConfig().issues[0];
+
+    const failed = fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', selected.run_id],
+      { DEEPSEEK_API_KEY: 'sk-deepseek-secret' },
+    );
+    expect(failed.status).toBe(1);
+    expect(failed.json).toMatchObject({ status: 'failed', recovery_skipped: 'active_lease' });
+    const after = fixture.readConfig().issues[0];
+    expect(after.labels).toEqual(before.labels);
+    expect(after.assignees).toEqual(before.assignees);
+    expect(after.comments).toHaveLength(before.comments.length + 1);
+    expect(after.comments.some((comment) => comment.body.includes('older-active-run'))).toBe(true);
+    expect(
+      after.comments.some(
+        (comment) =>
+          comment.body.includes('bmad-gh-autopilot:run') && comment.body.includes(selected.run_id),
+      ),
+    ).toBe(false);
   });
 });
