@@ -34,6 +34,15 @@ npx vitest run tests/bmad-gh/autopilot-policy.test.mjs
 npx vitest run tests/bmad-gh/autopilot-engine.test.mjs
 ```
 
+## Google Colab 免费资源验证
+
+当 `bmad-gh` 相关验证因缺少 `node_modules`、离线无法安装依赖、内存或时间受限而无法在本地完成时，使用已安装的 `colab-validation` skill 调用 Google Colab 免费 CPU runtime。本地能直接跑通的检查不要迁移到 Colab。
+
+- 记录基线 SHA 并导出当前改动的精确 patch；在免费 CPU runtime 的同一基线版本上应用 patch，只重跑本地失败的同一条命令。
+- 记录命令 exit code、耗时与峰值内存（MiB/GiB）；验证完成后停止 runtime，清理临时 ADC/PKCE 凭证、patch 与运行文件。
+- Colab 通过只代表实际执行的命令通过，不能当作未执行断言或 OpenCode v2 真实宿主 smoke 的证明。
+- GitHub Actions consume 没有交互式 OAuth；本指引面向本地 Codex 会话，除非已有可用的非交互 ADC。
+
 ## BMAD v7 validators
 
 CI 固定检出 BMAD v7.2.1，再运行两个确定性校验器。本地复现可使用：

@@ -55,6 +55,7 @@ node .github/scripts/bmad-gh-autopilot.mjs --check
 ## 修改、评审与交付
 
 - 开始修改前确认工作树干净，并从非 `main` 分支工作；不得覆盖用户未提交改动。
+- `bmad-gh` 相关修改若因缺依赖、无网络、内存或时间受限而无法完成本地验证，先读 [Colab 验证说明](docs/development/testing.md#google-colab-免费资源验证) 并使用已安装的 `colab-validation` skill；本地可直接跑通的检查不迁移到 Colab。
 - 修改代码时同步更新真实行为测试；不得削弱既有断言或把未运行检查记为通过。
 - 提交前检查版本一致性：`package.json` 的当前版本必须同时匹配 `.codex-plugin/plugin.json`、`.agents/plugins/marketplace.json`、`package-lock.json` 与 `skills/bmod-bmad-gh/bmod.toml`。
 - 发布只在明确要求时执行：先完成检查和版本对齐，再打 `v0.x.y` tag 并由维护者创建 release。
