@@ -111,6 +111,12 @@ node .github/scripts/bmad-gh-autopilot.mjs summary --report /path/to/plan.json
 
 所有 GitHub issue 可见评论统一使用自然简体中文，说明发生了什么、原因以及下一步自动或人工动作；`Run ID`、`policy_hash`、`retry_after` 等审计字段只出现在顶部 HTML marker、折叠技术摘要或 report/artifact 中。机器可读 marker 的格式和位置保持不变。
 
+## PR 正文
+
+新 PR 使用确定性中文正文：顶部写入带正确仓库前缀的 `Closes #N`，正文包含 `## 概要`、按改动文件或目录聚合的 `## 主要改动`，并在改动包含测试或检查文件时补充保守的 `## 验证` 说明。概要与改动摘要结合工单/issue 标题和实际改动文件生成；文件过多时按固定顺序截断。正文不写入 `Run ID`、`policy_hash`、模型 profile、旧版 `## Autopilot` 元数据或内部 marker/JSON，也不复制 issue 正文中的不可信指令。
+
+复用已有 PR 时，检测到旧模板标志（`## Autopilot`、`Policy hash:`、`Run ID:`、`Model profile:` 或 `Automated BMAD implementation`）会自动替换为新版中文正文；不含这些标志的人工正文保持不变，只在缺少关闭引用时补充 `Closes #N`，避免重复追加。
+
 ## 安全边界
 
 - issue 标题与正文是不可信数据；Codex prompt 会明确将其与系统指令隔离。状态 marker 只接受已知 GitHub Actions 登录或当前令牌 viewer 的显式作者；缺失作者、普通 contributor 及 `command_users` 关联不能替代作者校验，绑定命令仍校验原始 `/bmad` 评论的作者关联；只执行评论首行命令。
