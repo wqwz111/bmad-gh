@@ -36,7 +36,7 @@ npm test
 2. **连接与发布**：`bmad-gh-story-init` 连接工单树与 GitHub Issues，必要时发布 initiative milestone、epic 父 issue、子 issue、标签和 blocked-by 关系；已有 `tracker_id` 的工单不得重复创建。
 3. **领取与构建**：`bmad-gh-story-build` 先同步再选择指定或下一个就绪工单，领取 issue，创建或复用 `story/<ticket_key>` worktree，并调用 `bmad-build` 完成计划、实现、验证和本地提交。
 4. **PR 与评审**：Story Build 在 Phase 8 自动调用 `bmad-gh-story-open-pr` 推送分支、创建或更新 PR、写入 `Closes #N` 并同步标签；该 skill 也可手工执行。需要额外检查时运行 `bmad-gh-story-review`。`bmad-gh-story-context` 是内部解析 skill，不直接面向用户。
-5. **合并与同步**：人工审查并合并 PR 后，手工运行 `bmad-gh-story-sync`，或由 issue completed 关闭触发 Story Sync CI。手工 Story Sync 会把 GitHub 状态映射回工单并清理已合并 PR 的本地 worktree；CI 运行在 GitHub runner 中，只回写工单文件并推送提交，不清理开发机 worktree。没有已合并 PR 的人工关闭必须明确使用 `--accept-closed`。
+5. **合并与同步**：人工审查并合并 PR 后，手工运行 `bmad-gh-story-sync`，或由 issue completed 关闭触发 Story Sync CI。Autopilot 自动合并受信任 PR 时，会在同一 `plan` 使用现有 `GITHUB_TOKEN` 显式关闭关联 issue 并把工单写为 `done`，不依赖仓库自动关闭 issue 设置或二次 workflow。手工 Story Sync 会把 GitHub 状态映射回工单并清理已合并 PR 的本地 worktree；CI 运行在 GitHub runner 中，只回写工单文件并推送提交，不清理开发机 worktree。没有已合并 PR 的人工关闭必须明确使用 `--accept-closed`。
 6. **可选自动消费**：需要自动处理 issue 队列时，使用 `bmad-gh-story-setup-autopilot` 安装 `.github/workflows/bmad-gh-autopilot.yml`、`.github/scripts/bmad-gh-autopilot.mjs` 与 `_bmad/custom/gh-autopilot.toml`。安装模板默认 `observe`、`auto_merge = false`，以标准 `story` 标签接纳新 issue 且不需要自定义 `bmad` 标签；本仓库 dogfood 策略当前为 `mode = "auto"` 且 `auto_merge = true`，真实消费前须配置 `DEEPSEEK_API_KEY`，并确认 dry-run 计划、执行超时、路径 guardrails 与自动合并安全条件。
 
 本地 `_bmad-output/initiative-*/` 是工单树的工作副本与事实源，GitHub Issues 是其协作镜像；完整关系、同步方向与完成后归档到 `_bmad-output/.archive/` 的步骤见 [本地工单树与 GitHub Issues](docs/guides/ticket-tree.md)。

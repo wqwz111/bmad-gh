@@ -18,13 +18,15 @@ description: 'Use when installing the optional BMAD Autopilot workflow into the 
    - `.github/workflows/bmad-gh-autopilot.yml`
    - `.github/scripts/bmad-gh-autopilot.mjs`
    - `_bmad/custom/gh-autopilot.toml`
-3. workflow 与脚本已存在且字节一致时不重复写入；内容不同时必须展示差异并询问是否覆盖。已有策略文件 `_bmad/custom/gh-autopilot.toml` 默认保留，不因 `mode`、说明注释、窗口或模型自定义而进入字节覆盖确认；只有维护者明确要求从模板刷新时才展示差异并等待确认。用户拒绝时停止覆盖并保留原文件。
+3. workflow 与脚本已存在且字节一致时不重复写入；内容不同时必须展示差异并询问是否覆盖。其他仓库首次安装时只允许按实际 CI 工作流名称调整 `workflow_run.workflows`（不得加入 `BMAD Autopilot`）；本仓库 dogfood 副本必须与模板逐字节一致。已有策略文件 `_bmad/custom/gh-autopilot.toml` 默认保留，不因 `mode`、说明注释、窗口或模型自定义而进入字节覆盖确认；只有维护者明确要求从模板刷新时才展示差异并等待确认。用户拒绝时停止覆盖并保留原文件。
 4. 确认 `_bmad/scripts/resolve_config.py`、`_bmad/method/scripts/tickets.py` 与 `_bmad/custom/ticketing-store-config.toml` 已由 Git 跟踪。缺少任一文件时明确指出，workflow 会在运行时失败。
-5. 提醒维护者配置 GitHub Actions 权限与密钥：
+5. 提醒维护者配置 GitHub Actions 权限、触发与密钥：
+   - workflow 在 `pull_request` 的 `opened`/`synchronize`/`reopened`/`ready_for_review`/`closed` 与显式 CI 工作流的 `workflow_run` completed（PR 或非默认分支 push，排除默认分支镜像推送）上触发 `plan`；将 `workflow_run.workflows` 调整为仓库实际产生 PR 检查的工作流名称（模板使用本仓的 `CI` 与 `OpenCode v2 Host Regression`），不得加入 `BMAD Autopilot` 自身。GitHub 不会为 Actions 创建的检查套件触发 `check_suite`，不要改回该事件。
+   - per-repo concurrency 只位于短暂的 `plan` job；`consume` 使用按 `matrix.issue` 的独立 concurrency group，既不阻塞 PR/schedule 触发的 plan，也阻止同一 issue 的恢复任务与旧 consume job 并发。
    - workflow 权限：`contents: write`、`issues: write`、`pull-requests: write`。
    - 默认 DeepSeek profile 需要 secret `DEEPSEEK_API_KEY`；OpenAI profile 需要 `OPENAI_API_KEY`；其他 profile 按 `api_key_env` 名称添加 secret 并注入 consume 步骤环境。需要让 Autopilot PR/push 触发其他 workflow 时，配置可选 secret `AUTOPILOT_GITHUB_TOKEN`（PAT 或 GitHub App token）；不要把它命名为 `api_key_env`。
    - 当 `main` 启用“必须 PR + 必需检查 + 对话解决”等完整分支保护时，配置可选 secret `TICKET_SYNC_DEPLOY_KEY`：在仓库 Deploy Key 中安装仅有该仓库写权限的公钥，把对应 SSH 私钥存入 Actions secret，并将该 Deploy Key 加入 `Protect main` 规则集 bypass。未配置时 workflow 保持现有 `GITHUB_TOKEN`/HTTPS 行为；该 secret 只在 plan checkout 的 `ssh-key` 认证中使用，不进入 consume、Codex 或 artifact。
-   - 模型密钥只注入 consume job；plan job 不传模型密钥。
+   - 模型密钥只注入 consume job；plan 引擎环境不传模型密钥或 `AUTOPILOT_GITHUB_TOKEN`，`TICKET_SYNC_DEPLOY_KEY` 仅用于 checkout 的 `ssh-key` 认证。自动合并后 plan 使用现有 `GITHUB_TOKEN` 显式关闭匹配默认分支 issue 并在同一运行回写 `done`，不依赖仓库自动关闭 issue 设置或第二次 workflow。
 6. 安装后的策略模板默认 `enabled = true`、`mode = "observe"`、`auto_merge = false`、`require_ci_green = true`、`consume.scope_labels = []`、`lease_ttl_minutes = 180`、`execution_timeout_minutes = 120`，并包含北京时间 DeepSeek 峰谷窗口。`[intake.type_labels]` 显式映射 `story`/`spike`/`bug` 叶子类型与 `epic` 容器类型；`[intake.triage]` 默认 `mode = "opt_in"`，只对带显式 opt-in 标签、作者关联为 `OWNER`/`MEMBER` 且确定性规则唯一命中的无类型 issue 补标签，不调用模型；`epic` 永不自动建成叶子工单。模板不需要自定义 `bmad` 标签。保守默认（`observe`）不会改 issue、不会 consume，交付也停在 PR 等待人工合并。先配置 `DEEPSEEK_API_KEY`、审阅 guardrails 并运行：
    ```bash
    node .github/scripts/bmad-gh-autopilot.mjs --check

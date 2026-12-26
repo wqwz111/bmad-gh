@@ -73,7 +73,7 @@ npx skills add "$OLDPWD/skills" --skill '*'
 - `.github/scripts/bmad-gh-autopilot.mjs`
 - `_bmad/custom/gh-autopilot.toml`
 
-安装模板默认策略为 `enabled = true`、`mode = "observe"`、`auto_merge = false`，不会自动修改 GitHub issue，也不会执行 consume；本仓库自己的 `_bmad/custom/gh-autopilot.toml` 当前使用 `mode = "auto"` 且 `auto_merge = true`。`auto_merge` 只会在 [BMAD Autopilot 参考](../reference/autopilot.md) 规定的 CI、所有权、分支匹配、draft、冲突、路径 guardrails 与 head commit 校验全部满足时执行，`gh pr merge` 使用 `--match-head-commit`。维护者在仓库 Actions secrets 中配置 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`、策略 `api_key_env` 指定的其他密钥，以及可选的 `AUTOPILOT_GITHUB_TOKEN`（用于让 Autopilot 的 push/PR 能触发其他 workflow 并避免 `GITHUB_TOKEN` 触发的审批限制），并确认 workflow 具备 `contents: write`、`issues: write`、`pull-requests: write` 权限后，再按需切换为 `assist` 或 `auto`。
+安装模板默认策略为 `enabled = true`、`mode = "observe"`、`auto_merge = false`，不会自动修改 GitHub issue，也不会执行 consume；本仓库自己的 `_bmad/custom/gh-autopilot.toml` 当前使用 `mode = "auto"` 且 `auto_merge = true`。`auto_merge` 只会在 [BMAD Autopilot 参考](../reference/autopilot.md) 规定的 CI、所有权、目标默认分支、分支匹配、draft、冲突、路径 guardrails 与 head commit 校验全部满足时执行，`gh pr merge` 使用 `--match-head-commit`；合入默认分支后由同一 plan 显式关闭关联 issue 并回写 `done`，Story Sync 继续处理人工/外部关闭与清理。维护者在仓库 Actions secrets 中配置 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`、策略 `api_key_env` 指定的其他密钥，以及可选的 `AUTOPILOT_GITHUB_TOKEN`（用于让 Autopilot 的 push/PR 能触发其他 workflow 并避免 `GITHUB_TOKEN` 触发的审批限制），并确认 workflow 具备 `contents: write`、`issues: write`、`pull-requests: write` 权限后，再按需切换为 `assist` 或 `auto`。
 
 完整策略字段、运行模式、命令权限与安全边界见 [BMAD Autopilot 参考](../reference/autopilot.md)；受控无人值守的自动执行前提与人工闸门见 [自主执行与人工闸门参考](../../skills/bmad-gh-autopilot/references/autonomy-model.md)。
 

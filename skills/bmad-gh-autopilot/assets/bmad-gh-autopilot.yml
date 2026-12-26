@@ -10,16 +10,14 @@ on:
   issue_comment:
     types: [created]
   pull_request:
-    types: [closed, synchronize, reopened, ready_for_review]
-  check_suite:
+    types: [opened, synchronize, reopened, ready_for_review, closed]
+  workflow_run:
+    # 列出本仓为 PR 产生检查的工作流；不要加入 BMAD Autopilot 自身，避免链式自触发。
+    workflows: [CI, OpenCode v2 Host Regression]
     types: [completed]
   schedule:
     - cron: '*/30 * * * *'
   workflow_dispatch:
-
-concurrency:
-  group: bmad-gh-autopilot-${{ github.repository }}
-  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -28,8 +26,13 @@ permissions:
 
 jobs:
   plan:
-    # check_suite 事件只在非默认分支的已完成检查套件上运行；Autopilot 自身在默认分支运行产生的 check suite 会被过滤，避免链式自触发循环。
-    if: (github.event_name != 'issue_comment' || !github.event.issue.pull_request) && (github.event_name != 'check_suite' || (github.event.check_suite.status == 'completed' && github.event.check_suite.head_branch && github.event.check_suite.head_branch != github.event.repository.default_branch))
+    # workflow_run 接受 PR 与分支 push 的 CI 完成，排除已取消、Autopilot 自身与默认分支镜像推送，避免漏触发和链式循环。
+    if: (github.event_name != 'issue_comment' || !github.event.issue.pull_request) && (github.event_name != 'workflow_run' || (github.event.workflow_run.status == 'completed' && github.event.workflow_run.conclusion != 'cancelled' && github.event.workflow_run.name != 'BMAD Autopilot' && (github.event.workflow_run.event == 'pull_request' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch && github.event.workflow_run.head_branch != github.event.repository.default_branch))))
+    # plan job 只串行短暂的计划阶段；consume 不占用该组，而按 matrix.issue 独立串行，避免长运行阻塞 PR/schedule 或同 issue 新旧恢复并发。
+    concurrency:
+      group: bmad-gh-autopilot-plan-${{ github.repository }}
+      cancel-in-progress: false
+    # Auto-merge closes the linked issue (closing issue after merge) through the plan token and mirrors done in the same run.
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
       max_parallel: ${{ steps.plan.outputs.max_parallel }}
@@ -148,6 +151,9 @@ jobs:
     needs: plan
     if: needs.plan.outputs.has_issues == 'true' && needs.plan.outputs.mode != 'observe'
     runs-on: ubuntu-latest
+    concurrency:
+      group: bmad-gh-autopilot-consume-${{ github.repository }}-${{ matrix.issue }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       # plan 已按 consume.max_parallel 限制 matrix 条目数；使用静态平台上限，

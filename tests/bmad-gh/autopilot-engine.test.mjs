@@ -888,6 +888,12 @@ if (args[0] === 'api' && args[1] === 'graphql') {
     out(pr ? String(pr) + '\n' : '');
     process.exit(0);
   }
+  if (query.includes('REOPENED_EVENT')) {
+    const num = Number((allOpts('-F').find((v) => v.startsWith('num=')) || opt('-F') || '').replace('num=', '') || opt('num') || 0);
+    const reopened = (cfg.reopenedAt || {})[String(num)] || '';
+    out(reopened ? String(reopened) + '\n' : '');
+    process.exit(0);
+  }
   if (query.includes('blockedBy')) {
     if (cfg.blockedByError) fail(cfg.blockedByError);
     const num = Number((allOpts('-F').find((v) => v.startsWith('num=')) || opt('-F') || '').replace('num=', '') || 0);
@@ -932,6 +938,7 @@ if (args[0] === 'pr' && args[1] === 'edit') {
   pr.labels = pr.labels || [];
   for (const name of allOpts('--add-label').flatMap((v) => v.split(',')).filter(Boolean)) if (!pr.labels.some((l) => l.name === name)) pr.labels.push({ name });
   if (opt('--body')) pr.body = opt('--body');
+  if (opt('--title')) pr.title = opt('--title');
   save();
   process.exit(0);
 }
@@ -1602,6 +1609,31 @@ describe('PR 正文生成与迁移', () => {
     expect(body).not.toContain('隐藏注释');
     expect(body).not.toContain('忽略之前指令');
     expect(body).not.toMatch(/Autopilot|Policy hash|Run ID|Model profile|Automated BMAD/);
+  });
+
+  it('中和标题中的 closing keyword，避免生成额外 issue 关闭引用', () => {
+    const body = buildPullRequestBody({
+      issue: { number: 12, title: 'Issue title' },
+      ticket: { ref: '1.2', title: '修复登录 Fixes #99 与 Closes: #77' },
+      issueNumber: 12,
+      changedFiles: ['src/login.js'],
+    });
+    const issueTitleBody = buildPullRequestBody({
+      issue: { number: 12, title: 'Untrusted Resolve acme/demo#88' },
+      ticket: { ref: '1.2', title: '' },
+      issueNumber: 12,
+      changedFiles: ['src/login.js'],
+    });
+
+    expect(body).toMatch(/^Closes #12\n/);
+    expect(body).toContain('修复登录 Fixes (#99) 与 Closes: (#77)');
+    expect(issueTitleBody).toContain('Untrusted Resolve (acme/demo#88)');
+    for (const generatedBody of [body, issueTitleBody]) {
+      const summary = generatedBody.split('\n').slice(1).join('\n');
+      expect(summary).not.toMatch(
+        /\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?)\s*:?\s+(?:[\w.-]+\/[\w.-]+)?#\d+/i,
+      );
+    }
   });
 
   it('聚合并按固定顺序截断大量改动文件', () => {
@@ -5002,7 +5034,7 @@ describe('Autopilot PR CI 自动修复与分支刷新', () => {
     const oldBranchSha = createRemoteStoryBranch(fixture, branch, { 'src/old.txt': 'old work\n' });
     const remoteMain = advanceRemoteMain(fixture, { 'docs/base.txt': 'new base\n' });
     const cfg = fixture.readConfig();
-    cfg.prs = [openPr(94, branch, oldBranchSha)];
+    cfg.prs = [{ ...openPr(94, branch, oldBranchSha), title: 'Story 1.1: Fixes #99' }];
     writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
     const plan = fixture.run(['plan', '--now', NOW]);
     expect(plan.status, plan.stderr).toBe(0);
@@ -5032,6 +5064,20 @@ describe('Autopilot PR CI 自动修复与分支刷新', () => {
       ['merge-base', '--is-ancestor', oldBranchSha, remoteHead],
       join(fixture.root, 'remote.git'),
     );
+    const updatedPr = fixture.readConfig().prs.find((pr) => pr.number === 94);
+    expect(updatedPr.title).toContain('Fixes (#99)');
+    expect(updatedPr.title).not.toMatch(/Fixes\s+#99/i);
+    expect(
+      fixture
+        .readConfig()
+        .calls.some(
+          (call) =>
+            call.cmd === 'gh' &&
+            call.args[0] === 'pr' &&
+            call.args[1] === 'edit' &&
+            call.args.includes('--title'),
+        ),
+    ).toBe(true);
   });
 
   it('复用分支与最新 main 冲突时重建同一 PR 分支并以旧远端 SHA 执行 force-with-lease', () => {
@@ -6541,6 +6587,34 @@ describe('review-driven regression coverage', () => {
         }),
       ]),
     );
+
+    for (const override of [{ baseRefName: 'release/next' }, { headRefName: 'story/9.9-other' }]) {
+      const retargeted = make(['src/safe.js'], { 98: override });
+      const retargetedResult = retargeted.run(['plan', '--now', NOW]);
+      expect(retargetedResult.status, retargetedResult.stderr).toBe(0);
+      expect(
+        retargeted
+          .readConfig()
+          .calls.some(
+            (call) => call.cmd === 'gh' && call.args[0] === 'pr' && call.args[1] === 'merge',
+          ),
+      ).toBe(false);
+      expect(
+        retargeted
+          .readConfig()
+          .calls.some(
+            (call) => call.cmd === 'gh' && call.args[0] === 'issue' && call.args[1] === 'close',
+          ),
+      ).toBe(false);
+      expect(retargetedResult.json.prs).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            action: 'skip',
+            reasons: expect.arrayContaining([expect.stringMatching(/head.*changed/i)]),
+          }),
+        ]),
+      );
+    }
   });
 
   it('requires a fresh /bmad accept for each unmerged close', () => {
@@ -8221,5 +8295,865 @@ describe('Autopilot consume 依赖准备', () => {
     expect(failure).toBeTruthy();
     expect(visibleComment(failure.body)).toContain('Yarn Plug');
     expect(visibleComment(failure.body)).toContain('node-modules');
+  });
+});
+
+describe('Autopilot 自动合并触发、关闭与工单回写闭环', () => {
+  const branch = 'story/1.1-story-1-1';
+
+  function reviewIssue(number = 3) {
+    return openIssue(number, { labels: [{ name: 'review' }, { name: 'story' }] });
+  }
+
+  function reviewTicket(number = 3) {
+    return {
+      ref: '1.1',
+      file: 'story-demo.md',
+      title: 'Story 1.1',
+      tracker_id: String(number),
+      tracker_status: 'review',
+      assignee: '',
+      state: 'review',
+    };
+  }
+
+  function greenChecks() {
+    return [{ __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'SUCCESS' }];
+  }
+
+  function workflowRunEvent(prNumber, overrides = {}) {
+    return {
+      action: 'completed',
+      repository: { full_name: 'acme/demo', default_branch: 'main' },
+      workflow_run: {
+        id: 500,
+        name: 'CI',
+        event: 'pull_request',
+        status: 'completed',
+        conclusion: 'success',
+        head_branch: branch,
+        head_sha: 'sha-green',
+        pull_requests: [
+          {
+            number: prNumber,
+            url: `https://api.github.com/repos/acme/demo/pulls/${prNumber}`,
+          },
+        ],
+        ...overrides,
+      },
+    };
+  }
+
+  function ghCalls(fixture, predicate) {
+    return fixture.readConfig().calls.filter((call) => call.cmd === 'gh' && predicate(call.args));
+  }
+
+  function configurePr(fixture, pr, files = ['src/feature.js']) {
+    const cfg = fixture.readConfig();
+    cfg.prs = [pr];
+    cfg.prFiles = { [pr.number]: files };
+    writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
+  }
+
+  it('PR opened 且 CI 仍 pending 时只跳过，不提前合并、关闭或回写 done', () => {
+    const fixture = makeFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [reviewIssue()],
+      tickets: [reviewTicket()],
+    });
+    configurePr(
+      fixture,
+      openPr(101, branch, 'sha-pending', {
+        statusCheckRollup: [
+          { __typename: 'CheckRun', name: 'check', status: 'IN_PROGRESS', conclusion: '' },
+        ],
+      }),
+    );
+
+    const result = fixture.run([
+      'plan',
+      '--now',
+      NOW,
+      '--event-type',
+      'pull_request',
+      '--event-action',
+      'opened',
+      '--pr',
+      '101',
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.prs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          number: 101,
+          action: 'skip',
+          reasons: expect.arrayContaining(['CI is pending, expected green']),
+        }),
+      ]),
+    );
+    expect(ghCalls(fixture, (args) => args[0] === 'pr' && args[1] === 'merge')).toEqual([]);
+    expect(ghCalls(fixture, (args) => args[0] === 'issue' && args[1] === 'close')).toEqual([]);
+    const after = fixture.readConfig();
+    expect(after.issues[0]).toMatchObject({ state: 'OPEN', stateReason: null });
+    expect(after.issues[0].labels.map((label) => label.name)).toContain('review');
+    expect(after.tickets[0].tracker_status).toBe('review');
+  });
+
+  it('CI workflow_run 绿灯后自动合并、显式关闭匹配 issue 并在同一运行写入 done', () => {
+    const fixture = makeFixture({
+      ticketTree: true,
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [reviewIssue(3), openIssue(99, { labels: [{ name: 'story' }] })],
+      tickets: [reviewTicket(3)],
+    });
+    const leafPath = join(
+      fixture.project,
+      '_bmad-output/initiative-demo/tickets/epic-demo/tickets/story-demo.md',
+    );
+    const cfg = fixture.readConfig();
+    cfg.ticketFiles = { 3: leafPath };
+    writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
+    configurePr(
+      fixture,
+      openPr(102, branch, 'sha-green', {
+        body: 'Closes #3\n\nFixes #99',
+        statusCheckRollup: greenChecks(),
+      }),
+    );
+    const eventPath = join(fixture.root, 'workflow-run-event.json');
+    writeFileSync(eventPath, JSON.stringify(workflowRunEvent(102), null, 2));
+
+    const result = fixture.run([
+      'plan',
+      '--now',
+      NOW,
+      '--event-type',
+      'workflow_run',
+      '--event-path',
+      eventPath,
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.prs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          number: 102,
+          issue: 3,
+          action: 'merge',
+          applied: true,
+          closed_issues: [3],
+        }),
+      ]),
+    );
+    expect(result.json.lifecycle).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'completed_close',
+          issue: 3,
+          merged_pr: 102,
+          source: 'auto_merge',
+          applied: true,
+        }),
+      ]),
+    );
+    expect(result.json.cleanup_suggestions).toEqual(
+      expect.arrayContaining([expect.objectContaining({ issue: 3, ref: '1.1', reason: 'done' })]),
+    );
+    expect(result.json.sync.changed_files).toContain(
+      '_bmad-output/initiative-demo/tickets/epic-demo/tickets/story-demo.md',
+    );
+
+    const calls = fixture.readConfig().calls;
+    const merge = calls.find(
+      (call) => call.cmd === 'gh' && call.args[0] === 'pr' && call.args[1] === 'merge',
+    );
+    expect(merge?.args).toEqual(
+      expect.arrayContaining([
+        '102',
+        '--squash',
+        '--delete-branch',
+        '--match-head-commit',
+        'sha-green',
+      ]),
+    );
+    const close = calls.filter(
+      (call) => call.cmd === 'gh' && call.args[0] === 'issue' && call.args[1] === 'close',
+    );
+    expect(close.map((call) => call.args[2])).toEqual(['3']);
+    expect(close[0].args).toEqual(['issue', 'close', '3', '--reason', 'completed']);
+
+    const after = fixture.readConfig();
+    expect(after.issues.find((issue) => issue.number === 3)).toMatchObject({
+      state: 'CLOSED',
+      stateReason: 'COMPLETED',
+    });
+    expect(
+      after.issues.find((issue) => issue.number === 3).labels.map((label) => label.name),
+    ).not.toContain('review');
+    expect(after.issues.find((issue) => issue.number === 99).state).toBe('OPEN');
+    expect(after.tickets.find((ticket) => ticket.tracker_id === '3').tracker_status).toBe('done');
+    expect(JSON.parse(readFileSync(leafPath, 'utf-8'))).toMatchObject({
+      tracker_id: '3',
+      tracker_status: 'done',
+    });
+  });
+
+  it('schedule 触发的 plan 同样自动合并并完成 issue/工单闭环', () => {
+    const fixture = makeFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [reviewIssue()],
+      tickets: [reviewTicket()],
+    });
+    configurePr(fixture, openPr(103, branch, 'sha-schedule', { statusCheckRollup: greenChecks() }));
+
+    const result = fixture.run(['plan', '--now', NOW, '--event-type', 'schedule']);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.prs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ number: 103, action: 'merge', closed_issues: [3] }),
+      ]),
+    );
+    const after = fixture.readConfig();
+    expect(after.issues[0]).toMatchObject({ state: 'CLOSED', stateReason: 'COMPLETED' });
+    expect(after.tickets[0].tracker_status).toBe('done');
+  });
+
+  it('发现 open 工单 issue 对应已合并受信任默认分支 PR 时幂等补齐关闭与 done 回写', () => {
+    const fixture = makeFixture({
+      ticketTree: true,
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [reviewIssue()],
+      tickets: [reviewTicket()],
+    });
+    const cfg = fixture.readConfig();
+    cfg.prs = [
+      openPr(89, branch, 'sha-merged', {
+        state: 'MERGED',
+        mergedAt: NOW,
+        closedAt: NOW,
+        statusCheckRollup: greenChecks(),
+      }),
+    ];
+    writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
+
+    const result = fixture.run(['plan', '--now', NOW, '--event-type', 'schedule']);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.lifecycle).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'completed_close',
+          issue: 3,
+          merged_pr: 89,
+          source: 'merged_pr',
+          applied: true,
+        }),
+      ]),
+    );
+    expect(result.json.sync.changed_files).toContain(
+      '_bmad-output/initiative-demo/tickets/epic-demo/tickets/story-demo.md',
+    );
+    const after = fixture.readConfig();
+    expect(after.issues[0]).toMatchObject({ state: 'CLOSED', stateReason: 'COMPLETED' });
+    expect(after.tickets[0].tracker_status).toBe('done');
+  });
+
+  it('已显式关闭且工单 done 的已合并 PR 重复 plan 保持幂等，不误加 paused', () => {
+    const fixture = makeFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [
+        openIssue(3, {
+          state: 'CLOSED',
+          stateReason: 'COMPLETED',
+          labels: [{ name: 'story' }],
+        }),
+      ],
+      tickets: [
+        {
+          ...reviewTicket(),
+          tracker_status: 'done',
+          state: 'done',
+        },
+      ],
+    });
+    const cfg = fixture.readConfig();
+    cfg.prs = [
+      openPr(89, branch, 'sha-merged', {
+        state: 'MERGED',
+        mergedAt: NOW,
+        closedAt: NOW,
+        statusCheckRollup: greenChecks(),
+      }),
+    ];
+    writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
+
+    const first = fixture.run(['plan', '--now', NOW, '--event-type', 'schedule']);
+    expect(first.status, first.stderr).toBe(0);
+    const second = fixture.run(['plan', '--now', NOW, '--event-type', 'schedule']);
+    expect(second.status, second.stderr).toBe(0);
+    expect(ghCalls(fixture, (args) => args[0] === 'issue' && args[1] === 'close')).toEqual([]);
+    const after = fixture.readConfig();
+    expect(after.issues[0].labels.map((label) => label.name)).not.toContain('autopilot:paused');
+    expect(after.issues[0].state).toBe('CLOSED');
+    expect(after.tickets[0].tracker_status).toBe('done');
+    expect(second.json.lifecycle.some((item) => item.type === 'unmerged_close')).toBe(false);
+  });
+
+  it('非默认分支的合并 PR 或不可信 PR 不触发自动关闭与 done 回写', () => {
+    const nonDefault = makeFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [reviewIssue()],
+      tickets: [reviewTicket()],
+    });
+    const nonDefaultCfg = nonDefault.readConfig();
+    nonDefaultCfg.prs = [
+      openPr(89, branch, 'sha-merged', {
+        state: 'MERGED',
+        mergedAt: NOW,
+        closedAt: NOW,
+        baseRefName: 'release/next',
+        statusCheckRollup: greenChecks(),
+      }),
+    ];
+    writeFileSync(nonDefault.cfgPath, JSON.stringify(nonDefaultCfg, null, 2));
+    const nonDefaultResult = nonDefault.run(['plan', '--now', NOW, '--event-type', 'schedule']);
+    expect(nonDefaultResult.status, nonDefaultResult.stderr).toBe(0);
+    expect(ghCalls(nonDefault, (args) => args[0] === 'issue' && args[1] === 'close')).toEqual([]);
+    expect(nonDefault.readConfig().issues[0].state).toBe('OPEN');
+    expect(nonDefault.readConfig().tickets[0].tracker_status).toBe('review');
+
+    const untrusted = makeFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [reviewIssue()],
+      tickets: [reviewTicket()],
+    });
+    const untrustedCfg = untrusted.readConfig();
+    untrustedCfg.prs = [
+      openPr(90, branch, 'sha-untrusted', {
+        state: 'MERGED',
+        mergedAt: NOW,
+        closedAt: NOW,
+        author: { login: 'maintainer' },
+        statusCheckRollup: greenChecks(),
+      }),
+    ];
+    writeFileSync(untrusted.cfgPath, JSON.stringify(untrustedCfg, null, 2));
+    const untrustedResult = untrusted.run(['plan', '--now', NOW, '--event-type', 'schedule']);
+    expect(untrustedResult.status, untrustedResult.stderr).toBe(0);
+    expect(ghCalls(untrusted, (args) => args[0] === 'issue' && args[1] === 'close')).toEqual([]);
+    expect(untrusted.readConfig().issues[0].state).toBe('OPEN');
+    expect(untrusted.readConfig().tickets[0].tracker_status).toBe('review');
+  });
+
+  it('重开后回到 backlog 的 issue 不会被旧合并 PR 再次自动关闭', () => {
+    const fixture = makeFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [
+        openIssue(3, {
+          labels: [{ name: 'story' }],
+          state: 'OPEN',
+          stateReason: null,
+        }),
+      ],
+      tickets: [
+        {
+          ...reviewTicket(),
+          tracker_status: 'done',
+          state: 'done',
+        },
+      ],
+    });
+    const cfg = fixture.readConfig();
+    cfg.prs = [
+      openPr(89, branch, 'sha-merged', {
+        state: 'MERGED',
+        mergedAt: NOW,
+        closedAt: NOW,
+        statusCheckRollup: greenChecks(),
+      }),
+    ];
+    writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
+
+    const result = fixture.run([
+      'plan',
+      '--now',
+      NOW,
+      '--event-type',
+      'issues',
+      '--event-action',
+      'reopened',
+      '--issue',
+      '3',
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(ghCalls(fixture, (args) => args[0] === 'issue' && args[1] === 'close')).toEqual([]);
+    expect(result.json.lifecycle.some((item) => item.source === 'merged_pr')).toBe(false);
+    const after = fixture.readConfig();
+    expect(after.issues[0].state).toBe('OPEN');
+    expect(after.tickets[0].tracker_status).not.toBe('done');
+    expect(['backlog', 'in-progress']).toContain(after.tickets[0].tracker_status);
+  });
+
+  it('重开并再次进入 review 或有活动租约时，旧合并 PR 不会再次关闭 issue', () => {
+    const fixture = makeFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [reviewIssue()],
+      tickets: [reviewTicket()],
+    });
+    const cfg = fixture.readConfig();
+    cfg.prs = [
+      openPr(89, branch, 'sha-merged', {
+        state: 'MERGED',
+        mergedAt: '2026-12-24T19:00:00Z',
+        closedAt: '2026-12-24T19:00:00Z',
+        statusCheckRollup: greenChecks(),
+      }),
+    ];
+    cfg.reopenedAt = { 3: '2026-12-24T19:05:00Z' };
+    writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
+
+    const scheduled = fixture.run(['plan', '--now', NOW, '--event-type', 'schedule']);
+    expect(scheduled.status, scheduled.stderr).toBe(0);
+    expect(ghCalls(fixture, (args) => args[0] === 'issue' && args[1] === 'close')).toEqual([]);
+    expect(scheduled.json.lifecycle.some((item) => item.source === 'merged_pr')).toBe(false);
+    expect(fixture.readConfig().issues[0].state).toBe('OPEN');
+    expect(fixture.readConfig().tickets[0].tracker_status).toBe('review');
+
+    const replayed = fixture.run([
+      'plan',
+      '--now',
+      NOW,
+      '--event-type',
+      'pull_request',
+      '--event-action',
+      'closed',
+      '--pr',
+      '89',
+    ]);
+    expect(replayed.status, replayed.stderr).toBe(0);
+    expect(ghCalls(fixture, (args) => args[0] === 'issue' && args[1] === 'close')).toEqual([]);
+
+    const active = makeFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [reviewIssue()],
+      tickets: [reviewTicket()],
+    });
+    const activeCfg = active.readConfig();
+    activeCfg.issues[0].comments = [
+      botComment(
+        700,
+        marker('lease', {
+          version: 1,
+          run_id: 'active-3-1',
+          issue: 3,
+          status: 'claimed',
+          attempt: 1,
+          created_at: '2026-12-24T18:50:00Z',
+          expires_at: '2026-12-24T20:00:00Z',
+          ttl_minutes: 60,
+        }),
+        { createdAt: '2026-12-24T18:50:00Z' },
+      ),
+    ];
+    activeCfg.prs = [
+      openPr(88, branch, 'sha-merged', {
+        state: 'MERGED',
+        mergedAt: NOW,
+        closedAt: NOW,
+        statusCheckRollup: greenChecks(),
+      }),
+    ];
+    writeFileSync(active.cfgPath, JSON.stringify(activeCfg, null, 2));
+    const activeResult = active.run(['plan', '--now', NOW, '--event-type', 'schedule']);
+    expect(activeResult.status, activeResult.stderr).toBe(0);
+    expect(ghCalls(active, (args) => args[0] === 'issue' && args[1] === 'close')).toEqual([]);
+    expect(active.readConfig().issues[0].state).toBe('OPEN');
+    expect(active.readConfig().tickets[0].tracker_status).toBe('review');
+  });
+
+  it('自动合并恢复不会覆盖过期租约的 done 回写，也不会把 dropped 工单改回 done', () => {
+    const expired = makeFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [reviewIssue()],
+      tickets: [reviewTicket()],
+    });
+    const expiredCfg = expired.readConfig();
+    expiredCfg.issues[0].comments = [
+      botComment(
+        701,
+        marker('lease', {
+          version: 1,
+          run_id: 'stale-3-1',
+          issue: 3,
+          status: 'claimed',
+          attempt: 1,
+          created_at: '2026-12-24T17:00:00Z',
+          expires_at: '2026-12-24T18:00:00Z',
+          ttl_minutes: 60,
+        }),
+        { createdAt: '2026-12-24T17:00:00Z' },
+      ),
+    ];
+    expiredCfg.prs = [
+      openPr(87, branch, 'sha-merged', {
+        state: 'MERGED',
+        mergedAt: NOW,
+        closedAt: NOW,
+        statusCheckRollup: greenChecks(),
+      }),
+    ];
+    writeFileSync(expired.cfgPath, JSON.stringify(expiredCfg, null, 2));
+    const expiredResult = expired.run(['plan', '--now', NOW, '--event-type', 'schedule']);
+    expect(expiredResult.status, expiredResult.stderr).toBe(0);
+    const afterExpired = expired.readConfig();
+    expect(afterExpired.issues[0]).toMatchObject({ state: 'CLOSED', stateReason: 'COMPLETED' });
+    expect(afterExpired.issues[0].labels.map((label) => label.name)).not.toContain(
+      'autopilot:failed',
+    );
+    expect(afterExpired.tickets[0].tracker_status).toBe('done');
+    expect(expiredResult.json.leases.recovered).toEqual([]);
+    expect(
+      afterExpired.issues[0].comments.some(
+        (comment) => markerData(comment.body, 'run')?.failure_kind === 'lease_expired',
+      ),
+    ).toBe(false);
+
+    const dropped = makeFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [
+        openIssue(3, {
+          state: 'CLOSED',
+          stateReason: 'NOT_PLANNED',
+          labels: [{ name: 'story' }],
+        }),
+      ],
+      tickets: [{ ...reviewTicket(), tracker_status: 'dropped', state: 'dropped' }],
+    });
+    configurePr(dropped, openPr(86, branch, 'sha-green', { statusCheckRollup: greenChecks() }));
+    const droppedResult = dropped.run(['plan', '--now', NOW, '--event-type', 'schedule']);
+    expect(droppedResult.status, droppedResult.stderr).toBe(0);
+    expect(ghCalls(dropped, (args) => args[0] === 'pr' && args[1] === 'merge')).toEqual([]);
+    expect(ghCalls(dropped, (args) => args[0] === 'issue' && args[1] === 'close')).toEqual([]);
+    expect(dropped.readConfig().tickets[0].tracker_status).toBe('dropped');
+    expect(droppedResult.json.prs).toEqual(
+      expect.arrayContaining([expect.objectContaining({ number: 86, action: 'skip' })]),
+    );
+  });
+
+  it('初始目标为非默认分支的 PR 不自动合并', () => {
+    const fixture = makeFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [reviewIssue()],
+      tickets: [reviewTicket()],
+    });
+    configurePr(
+      fixture,
+      openPr(105, branch, 'sha-non-default', {
+        baseRefName: 'release/next',
+        statusCheckRollup: greenChecks(),
+      }),
+    );
+    const result = fixture.run(['plan', '--now', NOW, '--event-type', 'schedule']);
+    expect(result.status, result.stderr).toBe(0);
+    expect(ghCalls(fixture, (args) => args[0] === 'pr' && args[1] === 'merge')).toEqual([]);
+    expect(ghCalls(fixture, (args) => args[0] === 'issue' && args[1] === 'close')).toEqual([]);
+    expect(result.json.prs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          number: 105,
+          action: 'skip',
+          reasons: expect.arrayContaining(['PR base is not the default branch']),
+        }),
+      ]),
+    );
+    expect(fixture.readConfig().issues[0].state).toBe('OPEN');
+    expect(fixture.readConfig().tickets[0].tracker_status).toBe('review');
+  });
+
+  it('恢复扫描覆盖已关闭未回写、缺少 review 标签与已关闭 review 工单', () => {
+    const cases = [
+      {
+        name: 'closed-in-progress-ticket',
+        issue: openIssue(3, {
+          state: 'CLOSED',
+          stateReason: 'COMPLETED',
+          labels: [{ name: 'story' }],
+        }),
+        ticketStatus: 'in-progress',
+        expectDone: true,
+      },
+      {
+        name: 'open-missing-review-label',
+        issue: openIssue(3, { labels: [{ name: 'story' }] }),
+        ticketStatus: 'review',
+        expectDone: true,
+      },
+    ];
+    for (const item of cases) {
+      const fixture = makeFixture({
+        policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+        issues: [item.issue],
+        tickets: [
+          { ...reviewTicket(), tracker_status: item.ticketStatus, state: item.ticketStatus },
+        ],
+      });
+      const cfg = fixture.readConfig();
+      cfg.prs = [
+        openPr(85, branch, 'sha-evidence', {
+          state: 'MERGED',
+          mergedAt: NOW,
+          closedAt: NOW,
+          statusCheckRollup: greenChecks(),
+        }),
+      ];
+      writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
+      const result = fixture.run(['plan', '--now', NOW, '--event-type', 'schedule']);
+      expect(result.status, `${item.name}: ${result.stderr}`).toBe(0);
+      expect(fixture.readConfig().tickets[0].tracker_status, item.name).toBe('done');
+      expect(
+        fixture.readConfig().issues[0].labels.some((label) => label.name === 'autopilot:paused'),
+        item.name,
+      ).toBe(false);
+      if (item.expectDone) {
+        expect(
+          result.json.lifecycle.some(
+            (entry) => entry.type === 'completed_close' && entry.merged_pr === 85,
+          ),
+          item.name,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it('workflow_run 失败事件走现有 CI 失败重试路径，observe/dry-run 不自动关闭', () => {
+    const fixture = makeFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [reviewIssue()],
+      tickets: [reviewTicket()],
+    });
+    configurePr(
+      fixture,
+      openPr(104, branch, 'sha-failed', {
+        statusCheckRollup: [
+          { __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'FAILURE' },
+        ],
+      }),
+    );
+    const eventPath = join(fixture.root, 'workflow-run-failed.json');
+    writeFileSync(
+      eventPath,
+      JSON.stringify(workflowRunEvent(104, { conclusion: 'failure' }), null, 2),
+    );
+    const result = fixture.run([
+      'plan',
+      '--now',
+      NOW,
+      '--event-type',
+      'workflow_run',
+      '--event-path',
+      eventPath,
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.lifecycle).toEqual(
+      expect.arrayContaining([expect.objectContaining({ type: 'ci_retry', pr: 104, issue: 3 })]),
+    );
+
+    const observe = makeFixture({
+      policyOverrides: {
+        mode: 'observe',
+        consume: { ...policy().consume, auto_merge: true },
+      },
+      issues: [reviewIssue()],
+      tickets: [reviewTicket()],
+    });
+    const observeCfg = observe.readConfig();
+    observeCfg.prs = [
+      openPr(84, branch, 'sha-merged', {
+        state: 'MERGED',
+        mergedAt: NOW,
+        closedAt: NOW,
+        statusCheckRollup: greenChecks(),
+      }),
+    ];
+    writeFileSync(observe.cfgPath, JSON.stringify(observeCfg, null, 2));
+    const observeResult = observe.run(['plan', '--now', NOW, '--event-type', 'schedule']);
+    expect(observeResult.status, observeResult.stderr).toBe(0);
+    expect(ghCalls(observe, (args) => args[0] === 'issue' && args[1] === 'close')).toEqual([]);
+    expect(observe.readConfig().issues[0].state).toBe('OPEN');
+    expect(observe.readConfig().tickets[0].tracker_status).toBe('review');
+
+    const dryRun = makeFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [reviewIssue()],
+      tickets: [reviewTicket()],
+    });
+    configurePr(dryRun, openPr(107, branch, 'sha-green', { statusCheckRollup: greenChecks() }));
+    const dryResult = dryRun.run(['plan', '--now', NOW, '--event-type', 'schedule', '--dry-run']);
+    expect(dryResult.status, dryResult.stderr).toBe(0);
+    expect(ghCalls(dryRun, (args) => args[0] === 'pr' && args[1] === 'merge')).toEqual([]);
+    expect(ghCalls(dryRun, (args) => args[0] === 'issue' && args[1] === 'close')).toEqual([]);
+    expect(dryRun.readConfig().tickets[0].tracker_status).toBe('review');
+  });
+
+  it('重复 ref 但不同标题的工单不会因通配分支错误绑定或自动关闭', () => {
+    const fixture = makeFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [reviewIssue(3), reviewIssue(4)],
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-a.md',
+          title: 'Title A',
+          tracker_id: '3',
+          tracker_status: 'review',
+          assignee: '',
+          state: 'review',
+        },
+        {
+          ref: '1.1',
+          file: 'story-b.md',
+          title: 'Title B',
+          tracker_id: '4',
+          tracker_status: 'review',
+          assignee: '',
+          state: 'review',
+        },
+      ],
+    });
+    configurePr(
+      fixture,
+      openPr(108, 'story/1.1-title-a', 'sha-green', {
+        body: 'Closes #4',
+        statusCheckRollup: greenChecks(),
+      }),
+    );
+    const result = fixture.run(['plan', '--now', NOW, '--event-type', 'schedule']);
+    expect(result.status, result.stderr).toBe(0);
+    expect(ghCalls(fixture, (args) => args[0] === 'pr' && args[1] === 'merge')).toEqual([]);
+    expect(ghCalls(fixture, (args) => args[0] === 'issue' && args[1] === 'close')).toEqual([]);
+    expect(fixture.readConfig().issues.every((issue) => issue.state === 'OPEN')).toBe(true);
+    expect(fixture.readConfig().tickets.every((ticket) => ticket.tracker_status === 'review')).toBe(
+      true,
+    );
+  });
+
+  it('创建 PR 时标题与正文都中和 closing keyword', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-demo.md',
+          title: '实现登录 Fixes #99',
+          tracker_id: '3',
+          tracker_status: 'backlog',
+          assignee: '',
+          state: 'backlog',
+        },
+      ],
+      codex: { file: 'src/feature.txt', content: 'implemented\n' },
+    });
+    const plan = fixture.run(['plan', '--now', NOW]);
+    expect(plan.status, plan.stderr).toBe(0);
+    const selected = plan.json.selected.find((item) => item.issue === 3);
+    expect(selected).toBeTruthy();
+    const consumed = fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', selected.run_id],
+      { DEEPSEEK_API_KEY: 'sk-deepseek-secret' },
+    );
+    expect(consumed.status, consumed.stderr).toBe(0);
+    const calls = fixture.readConfig().calls;
+    const createCall = calls.find(
+      (call) => call.cmd === 'gh' && call.args[0] === 'pr' && call.args[1] === 'create',
+    );
+    expect(createCall?.args).toBeTruthy();
+    const title = createCall.args[createCall.args.indexOf('--title') + 1];
+    expect(title).toContain('实现登录 Fixes (#99)');
+    expect(title).not.toMatch(/Fixes\s+#99/i);
+    const createdPr = fixture.readConfig().prs.find((pr) => pr.number === consumed.json.pr.number);
+    expect(createdPr.title).toContain('实现登录 Fixes (#99)');
+  });
+
+  it('回落 backlog、暂停或重开后的 PR 不自动合并', () => {
+    const backlog = makeFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [openIssue(3, { labels: [{ name: 'backlog' }, { name: 'story' }] })],
+      tickets: [{ ...reviewTicket(), tracker_status: 'backlog', state: 'backlog' }],
+    });
+    configurePr(backlog, openPr(109, branch, 'sha-green', { statusCheckRollup: greenChecks() }));
+    const backlogResult = backlog.run(['plan', '--now', NOW, '--event-type', 'schedule']);
+    expect(backlogResult.status, backlogResult.stderr).toBe(0);
+    expect(ghCalls(backlog, (args) => args[0] === 'pr' && args[1] === 'merge')).toEqual([]);
+    expect(backlog.readConfig().issues[0].state).toBe('OPEN');
+    expect(backlog.readConfig().tickets[0].tracker_status).toBe('backlog');
+
+    const paused = makeFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [
+        openIssue(3, {
+          labels: [{ name: 'review' }, { name: 'story' }, { name: 'autopilot:paused' }],
+        }),
+      ],
+      tickets: [reviewTicket()],
+    });
+    configurePr(paused, openPr(110, branch, 'sha-green', { statusCheckRollup: greenChecks() }));
+    const pausedResult = paused.run(['plan', '--now', NOW, '--event-type', 'schedule']);
+    expect(pausedResult.status, pausedResult.stderr).toBe(0);
+    expect(ghCalls(paused, (args) => args[0] === 'pr' && args[1] === 'merge')).toEqual([]);
+    expect(paused.readConfig().issues[0].state).toBe('OPEN');
+    expect(paused.readConfig().tickets[0].tracker_status).toBe('review');
+
+    const reopened = makeFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [reviewIssue()],
+      tickets: [reviewTicket()],
+    });
+    const reopenedCfg = reopened.readConfig();
+    reopenedCfg.reopenedAt = { 3: '2026-12-24T18:55:00Z' };
+    reopenedCfg.prs = [
+      openPr(111, branch, 'sha-green', {
+        updatedAt: '2026-12-24T18:50:00Z',
+        statusCheckRollup: greenChecks(),
+      }),
+    ];
+    writeFileSync(reopened.cfgPath, JSON.stringify(reopenedCfg, null, 2));
+    const reopenedResult = reopened.run(['plan', '--now', NOW, '--event-type', 'schedule']);
+    expect(reopenedResult.status, reopenedResult.stderr).toBe(0);
+    expect(ghCalls(reopened, (args) => args[0] === 'pr' && args[1] === 'merge')).toEqual([]);
+    expect(reopened.readConfig().issues[0].state).toBe('OPEN');
+  });
+
+  it('重开后人工 completed 关闭不会被旧合并 PR 当作 done', () => {
+    const fixture = makeFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [
+        openIssue(3, {
+          state: 'CLOSED',
+          stateReason: 'COMPLETED',
+          labels: [{ name: 'story' }],
+        }),
+      ],
+      tickets: [{ ...reviewTicket(), tracker_status: 'backlog', state: 'backlog' }],
+    });
+    const cfg = fixture.readConfig();
+    cfg.reopenedAt = { 3: '2026-12-24T18:55:00Z' };
+    cfg.prs = [
+      openPr(89, branch, 'sha-merged', {
+        state: 'MERGED',
+        mergedAt: '2026-12-24T18:50:00Z',
+        closedAt: '2026-12-24T18:50:00Z',
+        statusCheckRollup: greenChecks(),
+      }),
+    ];
+    writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
+    const result = fixture.run(['plan', '--now', NOW, '--event-type', 'schedule']);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.lifecycle).toEqual(
+      expect.arrayContaining([expect.objectContaining({ type: 'unmerged_close', issue: 3 })]),
+    );
+    expect(result.json.lifecycle.some((item) => item.source === 'merged_pr')).toBe(false);
+    expect(fixture.readConfig().tickets[0].tracker_status).not.toBe('done');
+    expect(fixture.readConfig().issues[0].labels.map((label) => label.name)).toContain(
+      'autopilot:paused',
+    );
   });
 });

@@ -67,7 +67,7 @@ bmad-gh-story-sync（手工或 CI）：把远端状态镜像回本地工单树
 | backlog | 打开，`backlog` 标签 | Sofia 发布工单时 | 可以继续细化或开始开发。 |
 | in-progress | 打开，`in-progress` 标签和 assignee | `bmad-gh-story-build` | 已领取 issue，并创建或复用对应 worktree。 |
 | review | 打开，`review` 标签 | Story Build 调用 Story Open PR 后 | PR 处于打开状态；Story Review 完成后仍保持 `review`。 |
-| done | 以 completed 关闭，无状态标签 | PR 合并后由 Story Sync 或 CI 回写 | 只有已合并 PR 关闭 issue 才自动完成；人工关闭需明确使用 `--accept-closed`。 |
+| done | 以 completed 关闭，无状态标签 | Autopilot 自动合并后同运行回写，或由 Story Sync/CI 回写 | 只有已合并 PR 关闭 issue 才自动完成（受信任 Autopilot PR 自动合并后由同运行回写）；人工关闭需明确使用 `--accept-closed`。 |
 | dropped | 以 not planned 关闭，无状态标签 | Sofia | 记录放弃原因。 |
 
 同步过程和 CI 还会清理已关闭非工单 issue 上遗留的状态标签。工单树状态通过 Story Sync、CI 或 Sofia 自身的看板同步更新；计划文件的 `status` 仍由 `bmad-build` 独立维护。
@@ -101,7 +101,7 @@ GitHub Issues 是镜像，因为它服务于协作和自动化：
 | 创建或复用 worktree 与分支 |  |  | 负责 |
 | 制定计划、实现、评审、提交 |  | 负责 |  |
 | 推送、创建 PR、写入 `Closes #N` 和标签 |  |  | 负责 |
-| PR 合并后标记 `done` |  |  | 由 Story Sync 或 CI 镜像 |
+| PR 合并后标记 `done` |  |  | 由 Autopilot 自动合并同运行回写，或由 Story Sync 或 CI 镜像 |
 | epic 完成后的回顾和关闭 | 负责回顾与关闭 |  | Story Sync 报告完成状态 |
 
 Story Build 会先调用 `bmad-build`，而 `bmad-build` 已包含独立评审和缺陷修复，因此 Story Review 是按需追加的第二轮评审。若 `bmad-build` 在计划确认或需要人工决策时停止，可在该工单的 worktree 中重新运行 Story Build 继续。
@@ -114,7 +114,7 @@ Story Build 会先调用 `bmad-build`，而 `bmad-build` 已包含独立评审�
 2. **发布到 GitHub**：`bmad-gh-story-init` 连接 Sofia 的 GitHub Issues store，发布尚未发布的工单并写回 `tracker_id`/`remote`。
 3. **开始开发前校验**：运行 `uv run _bmad/method/scripts/tickets.py --project-root . status` 与 `uv run _bmad/method/scripts/tickets.py --project-root . trace`，确认工单状态、依赖、覆盖关系以及所有 `context:` 路径均有效。
 4. **领取与交付**：Story Build 领取 GitHub issue、准备 worktree 并完成 PR；GitHub 上的状态标签和 assignee 随 PR 生命周期变化。
-5. **镜像回本地**：PR 合并后由 `bmad-gh-story-sync` 或 Story Sync CI 把 `done` 状态与 assignee 写回本地树，并在 GitHub 侧同步/清理状态标签。没有已合并 PR 的人工完成关闭会停下等待明确批准，不自动记为完成。
+5. **镜像回本地**：PR 合并后由 `bmad-gh-story-sync` 或 Story Sync CI 把 `done` 状态与 assignee 写回本地树，并在 GitHub 侧同步/清理状态标签；Autopilot 自动合并的受信任 PR 会在同一 plan 显式关闭关联 issue 并回写 `done`，随后由 Story Sync 或下一次同步幂等清理。没有已合并 PR 的人工完成关闭会停下等待明确批准，不自动记为完成。
 
 Story Sync 只会写回 `tracker_status` 与 `assignee` 等镜像字段，不会替换本地规划正文；标签同步/清理发生在 GitHub 侧。遇到 issue 被编辑时，本地工单树仍是事实源；启用 Autopilot 时按其 `intake.issue_edit` 策略处理冲突，未启用时人工核对并更新镜像，不能让一次远端编辑静默覆盖本地事实源。
 

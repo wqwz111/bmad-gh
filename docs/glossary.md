@@ -42,7 +42,7 @@
 | DeepSeek 峰谷时段 | DeepSeek 官方按北京时间计价的时段：周一至周五（不含中国法定节假日）`09:00–12:00`、`14:00–18:00` 为高峰，其余时段、周末全天与中国法定节假日全天为空闲，空闲价格为高峰的一半。 |
 | 法定节假日窗口 | 按国务院办公厅年度放假通知列出的 `dates` 全天窗口；只列放假日，不含调休上班日。即使周末被安排为调休上班日，也按 DeepSeek 规则仍属于周末空闲。 |
 | `/bmad` 命令 | 受 `command_users` 授权约束的 issue 评论命令：`status|run|pause|resume|retry|drop|accept|model <profile>`。 |
-| auto_merge guardrails | `auto_merge = true` 时必须同时满足 CI 绿灯、非 draft、无冲突及 `allowed_paths`/`forbid_paths`/`max_changed_files` 检查的边界。 |
+| auto_merge guardrails | `auto_merge = true` 时必须同时满足 CI 绿灯、非 draft、无冲突、目标默认分支、可信同仓库所有权及 `allowed_paths`/`forbid_paths`/`max_changed_files` 检查；合入默认分支后由同一 plan 使用现有 `GITHUB_TOKEN` 关闭关联 issue 并回写 `done`。 |
 | 临时 `CODEX_HOME` | consume 为选定 profile 生成的隔离 Codex 配置目录；只记录 `api_key_env` 名称，不写入密钥值，并在运行后清理。 |
 | OpenCode v2 | 本仓库支持的 OpenCode 宿主版本；通过 `.opencode/plugins/bmad-gh.js` 的 `setup(ctx)` 与 `ctx.skill.transform` 注册 skills。 |
 | Codex plugin | 由 `.codex-plugin/plugin.json` 与 `.agents/plugins/marketplace.json` 声明的 Codex 插件入口，直接从 `skills/` 发现 skill。 |

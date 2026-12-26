@@ -20,7 +20,7 @@
 
 - BMAD v7.3+ 的 `bmad-agent-dev`（`BUILD`/auto/`ORCHESTRATE`）与 `bmad-code-review`（`low|medium|high`）默认 `review=medium`；本仓库最低支持 BMAD v7.2.1。
 - `bmad-gh-story-build` 与 Autopilot 当前调用 `bmad-build`，只接受 `none|quick|thorough|auto`，即 `quick`/`thorough`/`auto`，不要直接传 `medium`/`high`；高风险在支持该级别的入口使用 `review=high`。
-- `gh-autopilot.toml` 不设置 review depth；Autopilot 的 implement/review 阶段由代理独立执行。`bmad-agent-dev auto` 正常停在 `built`，端到端无人交付需要 Autopilot 显式启用 `auto_merge` 并配合 Story Sync。
+- `gh-autopilot.toml` 不设置 review depth；Autopilot 的 implement/review 阶段由代理独立执行。`bmad-agent-dev auto` 正常停在 `built`，端到端无人交付需要 Autopilot 显式启用 `auto_merge`，并在合入默认分支后由同一 plan 关闭关联 issue、回写 `done`；人工或外部关闭仍由 Story Sync 同步。
 - `hitl` 是工单属性，不是 `mode = "auto"` 的全局人工门槛。安装模板默认 `mode = "observe"` 且 `auto_merge = false`；审阅计划、密钥与 guardrails 后显式配置，才进入受控无人值守交付。
 - 配置分层、版本映射、跟踪链、官方来源与各场景细则统一维护在共享场景规范和 Autopilot 自主执行参考中；修改这些规则时先改共享 reference。
 

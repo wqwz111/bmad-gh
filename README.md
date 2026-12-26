@@ -71,7 +71,7 @@ Codex CLI 和 OpenCode v2 都会把已安装的 skill 暴露为可按名称调�
 | `bmad-gh-story-build` | 主检出或 `story/<ticket_key>` worktree | 先同步，再选择指定工单或下一个就绪工单；领取 issue、准备 worktree、调用 `bmad-build`，最后推送并打开关闭该 issue 的 PR。 |
 | `bmad-gh-story-open-pr` | `story/<ticket_key>` worktree | 推送分支，创建或更新 PR，写入 `Closes #N`、共享标签和 `review` 标签。Story Build 会自动调用，也可手工执行。 |
 | `bmad-gh-story-review` | `story/<ticket_key>` worktree | 在 PR 已打开且工作区干净时，额外调用 `bmad-code-review`，提交修复并推送。 |
-| `bmad-gh-story-sync` | 主检出、`main` | 把 GitHub 状态镜像回工单树；处理合并后的 `done`、标签与 assignee、完成态 epic，并清理已合并 PR 对应的 worktree 和分支。 |
+| `bmad-gh-story-sync` | 主检出、`main` | 把 GitHub 状态镜像回工单树；处理人工/外部合并后的 `done`、标签与 assignee、完成态 epic，并清理已合并 PR 对应的 worktree 和分支；Autopilot 自动合并时由同一 plan 先行回写 `done`。 |
 | `bmad-gh-story-setup-ci` | 主检出、`main` | 安装 `.github/workflows/bmad-story-sync.yml` 和同步脚本副本，让 issue 关闭时自动运行同一条同步逻辑。 |
 | `bmad-gh-story-context` | 任意工单分支上下文 | 内部解析 BMAD 路径、worktree 根目录、Sofia store 配置和分支所属工单；不直接面向用户。 |
 | `bmad-gh-autopilot` | 主检出、`main` | 内部/运行 skill：校验 `_bmad/custom/gh-autopilot.toml`，执行 plan/handle/consume/summary，管理时间窗、租约、命令授权与 PR 生命周期。 |
@@ -90,10 +90,10 @@ Sofia 规划、拆分并发布工单
    bmad-gh-story-init（首次或新增工单后）
               │
               ▼
-   bmad-gh-story-build ──► bmad-gh-story-review（可选）──► 人工审查并合并 PR
+   bmad-gh-story-build ──► bmad-gh-story-review（可选）──► 人工审查并合并 PR（或 Autopilot auto_merge）
               │                                                    │
               └──────► bmad-gh-story-sync（手工或 CI）◄────────────┘
-                           回写 done、清理 worktree、报告完成的 epic
+               回写 done、清理 worktree、报告完成的 epic（Autopilot 自动合并同运行回写）
 ```
 
 各阶段职责、GitHub 布局、标签、状态生命周期、并行 worktree 与归档流程见 [本地工单树与 GitHub Issues](docs/guides/ticket-tree.md)。

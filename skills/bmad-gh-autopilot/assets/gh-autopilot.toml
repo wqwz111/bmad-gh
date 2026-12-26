@@ -69,7 +69,7 @@ retry_backoff_minutes = 30
 scope_labels = []
 exclude_labels = ["needs-human", "autopilot:paused", "autopilot:failed"]
 # 默认 false，交付停在 PR 等待人工合并；显式 true 且 CI 绿灯、可信作者、非 draft/无冲突、
-# 路径 guardrails 与合并前 head 重验均通过时，才进入受控无人值守的 PR→auto_merge→Story Sync 路径。
+# 路径 guardrails 与合并前 head 重验均通过时，才进入受控无人值守的 PR→auto_merge→关闭关联 issue 并回写 done 路径。
 auto_merge = false
 # 保守默认 true；受控无人值守要求 CI 绿灯，自动合并前会重新读取 CI 与合并状态。
 require_ci_green = true

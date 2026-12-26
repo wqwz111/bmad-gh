@@ -65,7 +65,7 @@ retry_backoff_minutes = 30
 # 已映射工单无需额外范围标签；exclude_labels、状态、assignee 与 hitl 仍生效。
 scope_labels = []
 exclude_labels = ["needs-human", "autopilot:paused", "autopilot:failed"]
-# 本仓开启自动合并；仅在 require_ci_green、同仓库/可信作者、非 draft/无冲突与路径 guardrails 均通过，并在合并前重新确认 head commit 未变化时才会执行 --match-head-commit。
+# 本仓开启自动合并；仅在 require_ci_green、同仓库/可信作者、非 draft/无冲突与路径 guardrails 均通过，并在合并前重新确认 head commit 未变化时才会执行 --match-head-commit；合入默认分支后同一 plan 显式关闭关联 issue 并回写 done，不向 plan 注入 AUTOPILOT_GITHUB_TOKEN。
 auto_merge = true
 require_ci_green = true
 max_changed_files = 40

@@ -1,0 +1,14 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Autopilot 自动合并闭环可靠性"
+description = "修复 PR 打开与 CI 完成后无法可靠触发自动合并、长 consume 占用 concurrency 导致 schedule/PR plan 被取消，以及自动合并后关联 issue 未关闭、工单停留在 review 的真实问题。"
+verify = "用 fake gh/uv 真实 CLI 边界覆盖 PR opened pending、CI workflow_run 绿灯、schedule 自动合并、自动合并后显式关闭 issue 与 done 回写、合并 PR 幂等恢复、非默认分支/不可信 PR/observe 边界；校验 workflow/template 触发与 plan concurrency，以及 plan 不接收模型或自动化 token。"
+covers = ["E04-REQ-01", "E04-REQ-02", "E04-REQ-03", "E04-REQ-04", "E04-REQ-05", "E04-REQ-06"]
+okrs = ["OKR-4"]
+invariants = ["INV-5"]
+context = [".github/workflows/bmad-gh-autopilot.yml", "skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml", "skills/bmad-gh-autopilot/scripts/autopilot.mjs", ".github/scripts/bmad-gh-autopilot.mjs", "skills/bmad-gh-autopilot/SKILL.md", "skills/bmad-gh-autopilot/references/autonomy-model.md", "skills/bmad-gh-story-setup-autopilot/SKILL.md", "docs/reference/autopilot.md", "docs/architecture.md", "docs/development/testing.md", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/skills.test.mjs"]
+after = []
+hitl = false
+risk = "high"
+refine = true
