@@ -8,6 +8,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -138,6 +139,115 @@ if (args[0] === 'label' && args[1] === 'list') {
           .split('\n')
           .filter(Boolean)
           .map((line) => JSON.parse(line))
+      : [];
+    return { result, calls };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function stepRunScript(workflow, name) {
+  const stepStart = workflow.indexOf(`      - name: ${name}\n`);
+  if (stepStart < 0) throw new Error(`${name} step not found`);
+  const runStart = workflow.indexOf('        run: |\n', stepStart);
+  if (runStart < 0) throw new Error(`${name} run script not found`);
+  const lines = workflow.slice(runStart + '        run: |\n'.length).split('\n');
+  const script = [];
+  for (const line of lines) {
+    if (line.trim() && !line.startsWith('          ')) break;
+    script.push(line.slice(10));
+  }
+  return script.join('\n');
+}
+
+function runDependencyInstallStep(
+  workflow,
+  {
+    files = {},
+    failManager = null,
+    managers = ['npm', 'pnpm', 'yarn', 'corepack'],
+    yarnVersion = '1.22.22',
+  } = {},
+) {
+  const root = mkdtempSync(join(tmpdir(), 'bmad-autopilot-deps-'));
+  try {
+    const bin = join(root, 'bin');
+    const scriptPath = join(root, 'install-dependencies.sh');
+    const logPath = join(root, 'package-manager.log');
+    const corepackTemplate = join(root, 'fake-corepack');
+    mkdirSync(bin, { recursive: true });
+    symlinkSync(process.execPath, join(bin, 'node'));
+    writeFileSync(scriptPath, stepRunScript(workflow, 'Install repository dependencies'));
+    writeFileSync(
+      corepackTemplate,
+      `#!/bin/sh\nprintf '%s\\n' "corepack $*" >> "$FAKE_DEP_LOG"\nif [ "$FAKE_DEP_FAIL" = "corepack" ]; then\n  echo "corepack failed" >&2\n  exit 1\nfi\n`,
+      { mode: 0o755 },
+    );
+    chmodSync(corepackTemplate, 0o755);
+    for (const manager of managers) {
+      const path = join(bin, manager);
+      let content;
+      if (manager === 'npm') {
+        content = `#!/bin/sh
+if [ "$1" = "install" ] && [ "$2" = "--global" ] && [ "$3" = "corepack@0.37.0" ]; then
+  printf '%s\\n' "npm $*" >> "$FAKE_DEP_LOG"
+  if [ "$FAKE_DEP_FAIL" = "npm" ]; then
+    echo "npm failed" >&2
+    exit 1
+  fi
+  /bin/cp "$FAKE_DEP_COREPACK_TEMPLATE" "$FAKE_DEP_BIN/corepack"
+  /bin/chmod +x "$FAKE_DEP_BIN/corepack"
+  exit 0
+fi
+printf '%s\\n' "npm $*" >> "$FAKE_DEP_LOG"
+if [ "$FAKE_DEP_FAIL" = "npm" ]; then
+  echo "npm failed" >&2
+  exit 1
+fi
+`;
+      } else if (manager === 'yarn') {
+        content = `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf '%s\\n' "${yarnVersion}"
+  exit 0
+fi
+printf '%s\\n' "yarn $*" >> "$FAKE_DEP_LOG"
+if [ "$FAKE_DEP_FAIL" = "yarn" ]; then
+  echo "yarn failed" >&2
+  exit 1
+fi
+`;
+      } else {
+        content = `#!/bin/sh
+printf '%s\\n' "${manager} $*" >> "$FAKE_DEP_LOG"
+if [ "$FAKE_DEP_FAIL" = "${manager}" ]; then
+  echo "${manager} failed" >&2
+  exit 1
+fi
+`;
+      }
+      writeFileSync(path, content, { mode: 0o755 });
+      chmodSync(path, 0o755);
+    }
+    for (const [file, content] of Object.entries(files)) {
+      const target = join(root, file);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, content);
+    }
+    const result = spawnSync('/bin/bash', ['-e', scriptPath], {
+      cwd: root,
+      env: {
+        ...process.env,
+        PATH: bin,
+        FAKE_DEP_LOG: logPath,
+        FAKE_DEP_FAIL: failManager ?? '',
+        FAKE_DEP_BIN: bin,
+        FAKE_DEP_COREPACK_TEMPLATE: corepackTemplate,
+      },
+      encoding: 'utf-8',
+    });
+    const calls = existsSync(logPath)
+      ? readFileSync(logPath, 'utf-8').trim().split('\n').filter(Boolean)
       : [];
     return { result, calls };
   } finally {
@@ -390,6 +500,14 @@ describe('CI and Story Sync workflow behavior', () => {
     ]) {
       expect(ci, token).toContain(token);
     }
+  });
+
+  it('ci triggers check for slash-containing branches on push and pull_request', () => {
+    expect(ci).toMatch(
+      /^on:\n {2}push:\n {4}branches: \['\*\*'\]\n {2}pull_request:\n {4}branches: \['\*\*'\]$/m,
+    );
+    expect(ci).not.toMatch(/^ {4}branches: \['\*'\]$/m);
+    expect(ci).toContain('  check:');
   });
 
   it('Story Sync CI keeps the completed-close guard, event repo, and file-scoped staging', () => {
@@ -853,6 +971,179 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     expect(consume).toContain('codex plugin marketplace add wqwz111/bmad-gh');
     expect(consume).toContain('--ref a0e9579778a1f5f4a7d0abe9f07f6e523ec0e91b');
     expect(consume).toContain('codex plugin add bmad-gh@bmad-gh');
+  });
+
+  it('installs repository dependencies after tool setup and before consume, with safe lockfile and failure handling', () => {
+    expect(template).toBe(
+      readFileSync(join(REPO_ROOT, '.github/workflows/bmad-gh-autopilot.yml'), 'utf-8'),
+    );
+    const jobs = template.split(/^jobs:\s*$/m)[1] ?? '';
+    const consume = jobs.split(/^\s{2}consume:\s*$/m)[1] ?? '';
+    const steps = consume.split(/^\s{4}steps:\s*$/m)[1]?.split(/^\s{6}-\s+/m) ?? [];
+    const installIndex = steps.findIndex((step) =>
+      step.startsWith('name: Install Codex CLI, BMAD v7, and bmad-gh\n'),
+    );
+    const dependenciesIndex = steps.findIndex((step) =>
+      step.startsWith('name: Install repository dependencies\n'),
+    );
+    const recoveryIndex = steps.findIndex((step) =>
+      step.startsWith('name: Recover dependency installation failure\n'),
+    );
+    const consumeIndex = steps.findIndex((step) =>
+      step.startsWith('name: Consume selected issue\n'),
+    );
+    expect(installIndex).toBeGreaterThan(-1);
+    expect(dependenciesIndex).toBeGreaterThan(installIndex);
+    expect(recoveryIndex).toBeGreaterThan(dependenciesIndex);
+    expect(consumeIndex).toBeGreaterThan(recoveryIndex);
+    const dependenciesStep = steps[dependenciesIndex];
+    expect(dependenciesStep).toContain('id: dependencies');
+    expect(dependenciesStep).not.toContain('secrets.');
+    expect(dependenciesStep).not.toContain('env:');
+    expect(dependenciesStep).not.toContain('continue-on-error');
+    expect(dependenciesStep).not.toMatch(
+      /DEEPSEEK_API_KEY|OPENAI_API_KEY|GH_TOKEN|GITHUB_TOKEN|AUTOPILOT_GITHUB_TOKEN/,
+    );
+    const recoveryStep = steps[recoveryIndex];
+    expect(recoveryStep).toContain("if: failure() && steps.dependencies.outcome == 'failure'");
+    expect(recoveryStep).toContain(`GH_TOKEN: ${ghExpr('github.token')}`);
+    expect(recoveryStep).toContain('--preflight-failure dependency_install_failed');
+    expect(recoveryStep).toContain('matrix.run_id');
+    expect(recoveryStep).not.toMatch(/DEEPSEEK_API_KEY|OPENAI_API_KEY|AUTOPILOT_GITHUB_TOKEN/);
+    const failureStep = steps.find((step) => step.startsWith('name: Report consume failure\n'));
+    expect(failureStep).toContain('if: failure()');
+
+    const skipped = runDependencyInstallStep(template, { managers: [] });
+    expect(skipped.result.status, skipped.result.stderr).toBe(0);
+    expect(skipped.calls).toEqual([]);
+    expect(skipped.result.stdout).toContain('skipping project dependency installation');
+
+    const npm = runDependencyInstallStep(template, {
+      managers: ['npm'],
+      files: { 'package-lock.json': '{}\n' },
+    });
+    expect(npm.result.status, npm.result.stderr).toBe(0);
+    expect(npm.calls).toEqual(['npm ci --no-audit --no-fund']);
+
+    const pnpm = runDependencyInstallStep(template, {
+      managers: ['corepack'],
+      files: { 'pnpm-lock.yaml': 'lockfileVersion: 9\n' },
+    });
+    expect(pnpm.result.status, pnpm.result.stderr).toBe(0);
+    expect(pnpm.calls).toEqual(['corepack pnpm install --frozen-lockfile']);
+
+    const pnpmInstallsCorepack = runDependencyInstallStep(template, {
+      managers: ['npm'],
+      files: { 'pnpm-lock.yaml': 'lockfileVersion: 9\n' },
+    });
+    expect(pnpmInstallsCorepack.result.status, pnpmInstallsCorepack.result.stderr).toBe(0);
+    expect(pnpmInstallsCorepack.calls).toEqual([
+      'npm install --global corepack@0.37.0',
+      'corepack pnpm install --frozen-lockfile',
+    ]);
+
+    const pnpmCorepackUnavailable = runDependencyInstallStep(template, {
+      managers: ['npm'],
+      files: { 'pnpm-lock.yaml': 'lockfileVersion: 9\n' },
+      failManager: 'npm',
+    });
+    expect(pnpmCorepackUnavailable.result.status).not.toBe(0);
+    expect(pnpmCorepackUnavailable.calls).toEqual(['npm install --global corepack@0.37.0']);
+
+    const yarn = runDependencyInstallStep(template, {
+      managers: ['yarn'],
+      files: { 'yarn.lock': '# yarn lockfile v1\n' },
+    });
+    expect(yarn.result.status, yarn.result.stderr).toBe(0);
+    expect(yarn.calls).toEqual(['yarn install --frozen-lockfile']);
+
+    const yarnBerry = runDependencyInstallStep(template, {
+      managers: ['yarn', 'corepack'],
+      files: {
+        'package.json': '{"packageManager":"yarn@4.5.0"}\n',
+        'yarn.lock': '# yarn lockfile v4\n',
+        '.yarnrc.yml': 'nodeLinker: node-modules\n',
+      },
+    });
+    expect(yarnBerry.result.status, yarnBerry.result.stderr).toBe(0);
+    expect(yarnBerry.calls).toEqual(['corepack yarn install --immutable']);
+
+    const yarnBerryPackageManagerOnly = runDependencyInstallStep(template, {
+      managers: ['yarn', 'corepack'],
+      files: {
+        'package.json': '{"packageManager":"yarn@4.5.0"}\n',
+        'yarn.lock': '# yarn lockfile v4\n',
+      },
+    });
+    expect(
+      yarnBerryPackageManagerOnly.result.status,
+      yarnBerryPackageManagerOnly.result.stderr,
+    ).toBe(0);
+    expect(yarnBerryPackageManagerOnly.calls).toEqual(['corepack yarn install --immutable']);
+
+    const yarnBerryWithoutManager = runDependencyInstallStep(template, {
+      managers: ['yarn', 'corepack'],
+      files: { 'yarn.lock': '# yarn lockfile v4\n', '.yarnrc.yml': 'nodeLinker: node-modules\n' },
+    });
+    expect(yarnBerryWithoutManager.result.status).not.toBe(0);
+    expect(yarnBerryWithoutManager.result.stderr).toContain('requires packageManager yarn@2+');
+    expect(yarnBerryWithoutManager.calls).toEqual([]);
+
+    const yarnBerryPath = runDependencyInstallStep(template, {
+      managers: ['yarn'],
+      files: {
+        'yarn.lock': '# yarn lockfile v4\n',
+        '.yarnrc.yml': 'nodeLinker: node-modules\nyarnPath: .yarn/releases/yarn-4.5.0.cjs\n',
+        '.yarn/releases/yarn-4.5.0.cjs':
+          'const fs=require("node:fs");fs.appendFileSync(process.env.FAKE_DEP_LOG,"yarnPath "+process.argv.slice(2).join(" ")+"\\n");\n',
+      },
+    });
+    expect(yarnBerryPath.result.status, yarnBerryPath.result.stderr).toBe(0);
+    expect(yarnBerryPath.calls).toEqual(['yarnPath install --immutable']);
+
+    const failedInstall = runDependencyInstallStep(template, {
+      managers: ['npm'],
+      files: { 'package-lock.json': '{}\n' },
+      failManager: 'npm',
+    });
+    expect(failedInstall.result.status).not.toBe(0);
+    expect(failedInstall.calls).toEqual(['npm ci --no-audit --no-fund']);
+    const fallback = runConsumeFailureStep(template, null);
+    expect(fallback.result.status, fallback.result.stderr).toBe(0);
+    const fallbackComment = fallback.calls.find(
+      (args) => args[0] === 'issue' && args[1] === 'comment',
+    );
+    expect(fallbackComment?.[fallbackComment.indexOf('--body') + 1]).toContain(
+      'workflow-consume-failure',
+    );
+    expect(
+      fallback.calls.some(
+        (args) => args[0] === 'issue' && args[1] === 'edit' && args.includes('autopilot:failed'),
+      ),
+    ).toBe(true);
+  });
+
+  it('documents dependency installation, legacy failure recovery, and slash-branch CI triggers', () => {
+    const reference = readFileSync(join(REPO_ROOT, 'docs/reference/autopilot.md'), 'utf-8');
+    const testing = readFileSync(join(REPO_ROOT, 'docs/development/testing.md'), 'utf-8');
+    for (const token of [
+      'package-lock.json',
+      'pnpm-lock.yaml',
+      'yarn.lock',
+      'node_modules',
+      'previous_failure',
+    ]) {
+      expect(skillText, token).toContain(token);
+      expect(reference, token).toContain(token);
+    }
+    for (const token of [
+      "branches: ['**']",
+      'package-lock.json',
+      'node_modules',
+      'previous_failure',
+    ]) {
+      expect(testing, token).toContain(token);
+    }
   });
 
   it('injects model secrets only into the consume job', () => {
