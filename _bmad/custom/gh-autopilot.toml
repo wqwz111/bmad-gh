@@ -19,7 +19,7 @@ issue_edit = "warn"
 [consume]
 # BMAD tickets 状态语义：ready 表示 tickets.py next 的 ready_to_start。
 statuses = ["backlog", "ready"]
-max_parallel = 1
+max_parallel = 3
 max_attempts = 3
 # 独立多代理评审需要更长的共享预算；租约 TTL 留出恢复余量。
 lease_ttl_minutes = 180
@@ -47,7 +47,7 @@ forbid_paths = [
   "**/*.pem",
   "**/*.key",
 ]
-max_daily_runs = 4
+max_daily_runs = 20
 # maintainers（OWNER/MEMBER）| collaborators | any
 command_users = "maintainers"
 accept_unmerged_close = false

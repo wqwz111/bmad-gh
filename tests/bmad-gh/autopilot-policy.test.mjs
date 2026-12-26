@@ -189,6 +189,8 @@ describe('autopilot policy schema', () => {
     expect(loaded.policy.consume.auto_merge).toBe(false);
     expect(loaded.policy.intake.require_labels).toEqual(['story']);
     expect(loaded.policy.consume.scope_labels).toEqual([]);
+    expect(loaded.policy.consume.max_parallel).toBe(3);
+    expect(loaded.policy.consume.max_daily_runs).toBe(20);
     expect(loaded.policy.consume.lease_ttl_minutes).toBe(180);
     expect(loaded.policy.consume.execution_timeout_minutes).toBe(120);
     expect(loaded.policy.consume.ci_timeout_minutes).toBe(60);
@@ -348,6 +350,8 @@ describe('autopilot policy schema', () => {
     expect(repository.policy.consume.auto_merge).toBe(true);
     expect(repository.policy.intake.require_labels).toEqual(['story']);
     expect(repository.policy.consume.scope_labels).toEqual([]);
+    expect(repository.policy.consume.max_parallel).toBe(3);
+    expect(repository.policy.consume.max_daily_runs).toBe(20);
     expect(repository.policy.consume.lease_ttl_minutes).toBe(180);
     expect(repository.policy.consume.execution_timeout_minutes).toBe(120);
     expect(repository.policy.consume.ci_timeout_minutes).toBe(60);
