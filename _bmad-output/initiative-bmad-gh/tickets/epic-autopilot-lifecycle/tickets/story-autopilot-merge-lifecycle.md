@@ -1,5 +1,5 @@
 ---
-tracker_id: ""
+tracker_id: "28"
 id: 1
 type: story
 title: "Autopilot 自动合并闭环可靠性"
@@ -13,7 +13,8 @@ assignee: ""
 refined: true
 hitl: false
 risk: high
-tracker_status: ""
+tracker_status: review
+remote: "https://github.com/wqwz111/bmad-gh/issues/28"
 ---
 
 # Autopilot 自动合并闭环可靠性

@@ -1,6 +1,6 @@
 ---
-tracker_id: ""
-remote: ""
+tracker_id: "27"
+remote: "https://github.com/wqwz111/bmad-gh/issues/27"
 type: epic
 title: "Autopilot 自动合并闭环可靠性"
 parent: initiative-bmad-gh
