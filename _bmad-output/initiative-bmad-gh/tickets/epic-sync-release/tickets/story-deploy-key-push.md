@@ -1,5 +1,5 @@
 ---
-tracker_id: ""
+tracker_id: "21"
 id: 3
 type: story
 title: "Deploy Key 推送认证支持"
@@ -14,6 +14,7 @@ refined: true
 hitl: true
 risk: high
 tracker_status: backlog
+remote: "https://github.com/wqwz111/bmad-gh/issues/21"
 ---
 
 # Deploy Key 推送认证支持

@@ -1,5 +1,5 @@
 ---
-tracker_id: ""
+tracker_id: "20"
 id: 1
 type: story
 title: "Issue 自动分诊与类型标签映射"
@@ -14,6 +14,7 @@ refined: true
 hitl: true
 risk: high
 tracker_status: backlog
+remote: "https://github.com/wqwz111/bmad-gh/issues/20"
 ---
 
 # Issue 自动分诊与类型标签映射

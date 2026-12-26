@@ -1,5 +1,6 @@
 ---
-tracker_id: ""
+tracker_id: "19"
+remote: "https://github.com/wqwz111/bmad-gh/issues/19"
 type: epic
 title: "Autopilot 受控 Intake 与分诊"
 parent: initiative-bmad-gh
