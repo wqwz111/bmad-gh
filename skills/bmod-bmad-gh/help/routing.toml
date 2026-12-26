@@ -8,6 +8,7 @@ rules = [
   "A ticket is done automatically only when a merged PR closed its issue; never mark it done by hand. Story Sync may record only an explicit user-approved manual close with --accept-closed.",
   "Run Story Init, Story Sync, and Story Setup CI from the main checkout; Story Review and Story Open PR from a story worktree.",
   "Optional BMAD Autopilot uses _bmad/custom/gh-autopilot.toml, defaults to observe, and installs through Story Setup Autopilot.",
+  "Shared BMAD scenario guidance: consult the installed bmad-gh-story-context skill references/bmad-scenarios.md for workflow selection; consult bmad-gh-autopilot skill references/autonomy-model.md for autonomous execution and human gates.",
 ]
 
 [[routes]]

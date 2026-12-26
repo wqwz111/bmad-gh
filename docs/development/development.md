@@ -138,6 +138,7 @@ bmad-gh/
 │   │   ├── testing.md                           # 测试与验证指南
 │   │   └── review.md                            # 评审指南
 │   ├── guides/
+│   │   ├── bmad-scenarios.md                    # BMAD 场景人读入口（正文在共享 skill reference）
 │   │   └── ticket-tree.md                       # 本地工单树与 GitHub Issues 关系及归档
 │   └── reference/
 │       ├── autopilot.md                         # BMAD Autopilot 参考
@@ -150,6 +151,7 @@ bmad-gh/
 │   ├── bmad-gh-autopilot/
 │   │   ├── assets/bmad-gh-autopilot.yml         # Actions 模板
 │   │   ├── assets/gh-autopilot.toml             # 默认一仓一策（observe）
+│   │   ├── references/autonomy-model.md         # 自主执行前提与人工闸门
 │   │   └── scripts/autopilot.mjs                # 策略/调度/计划/生命周期/consume 引擎
 │   ├── bmad-gh-story-setup-autopilot/           # 用户可调用的安装 skill
 │   ├── bmad-gh-story-init/
@@ -158,6 +160,8 @@ bmad-gh/
 │   ├── bmad-gh-story-review/
 │   ├── bmad-gh-story-setup-ci/
 │   ├── bmad-gh-story-context/
+│   │   ├── references/bmad-scenarios.md         # 可随包分发的共享场景规范
+│   │   └── references/rules-template.toml       # 可选团队场景持久事实模板
 │   └── bmad-gh-story-sync/
 │       ├── assets/bmad-story-sync.yml            # Story Sync Actions 模板
 │       └── scripts/sync-github-status.mjs        # GitHub → BMAD 工单树同步
@@ -206,7 +210,7 @@ opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"
 
 ## Autopilot 本地验证
 
-Autopilot 的一仓一策固定为 `_bmad/custom/gh-autopilot.toml`；本仓库当前策略为 `mode = "auto"` 且 `auto_merge = true`，安装模板 `skills/bmad-gh-autopilot/assets/gh-autopilot.toml` 仍默认 `mode = "observe"` 且 `auto_merge = false`。自动合并仍须满足 CI 绿灯、同仓库/可信作者（Autopilot、可信 bot，或匹配 Autopilot success run；记录 `policy_hash` 时须与当前策略一致）、非 draft、无冲突、路径 guardrails，并在合并前重新确认 head commit 未变化且使用 `--match-head-commit`。两者均以标准 `story` 标签接纳新 issue、`scope_labels = []` 消费已映射工单，并设置 `lease_ttl_minutes = 180`、`execution_timeout_minutes = 120`（必须小于租约 TTL）以容纳独立多代理评审；代码未配置时的默认值仍为 60/45。本仓真实 consume 需要配置 `DEEPSEEK_API_KEY`。在提交或发 PR 前从仓库根目录执行：
+Autopilot 的一仓一策固定为 `_bmad/custom/gh-autopilot.toml`；本仓库当前策略为 `mode = "auto"` 且 `auto_merge = true`，安装模板 `skills/bmad-gh-autopilot/assets/gh-autopilot.toml` 仍默认 `mode = "observe"`、`auto_merge = false` 且 `require_ci_green = true`。自动合并仍须满足 CI 绿灯、同仓库/可信作者（Autopilot、可信 bot，或匹配 Autopilot success run；记录 `policy_hash` 时须与当前策略一致）、非 draft、无冲突、路径 guardrails，并在合并前重新确认 head commit 未变化且使用 `--match-head-commit`。两者均以标准 `story` 标签接纳新 issue、`scope_labels = []` 消费已映射工单，并设置 `lease_ttl_minutes = 180`、`execution_timeout_minutes = 120`（必须小于租约 TTL）以容纳独立多代理评审；代码未配置时的默认值仍为 60/45。本仓真实 consume 需要配置 `DEEPSEEK_API_KEY`。受控无人值守的自动执行前提、人工闸门与 `bmad-agent-dev auto`/Story Sync 的分工见 `skills/bmad-gh-autopilot/references/autonomy-model.md`。在提交或发 PR 前从仓库根目录执行：
 
 ```bash
 node .github/scripts/bmad-gh-autopilot.mjs --check

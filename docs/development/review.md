@@ -13,6 +13,7 @@
 
 - **版本一致性**：当前版本在所有版本声明中一致，包括 `.codex-plugin/plugin.json`、`.agents/plugins/marketplace.json`、`package.json`、`package-lock.json` 与 `skills/bmod-bmad-gh/bmod.toml`；不得混入过期版本。
 - **宿主边界**：`skills/` 是唯一事实源；Codex 清单、OpenCode v2 adapter 和 BMAD 模块不得复制或分叉 skill 内容；不得残留旧宿主标记或旧调用语法。
+- **共享场景与自主执行参考**：可分发 BMAD 场景规范以 `skills/bmad-gh-story-context/references/bmad-scenarios.md` 为准，`docs/guides/bmad-scenarios.md` 只保留人读入口；Autopilot 自主执行前提、HITL 与人工闸门以 `skills/bmad-gh-autopilot/references/autonomy-model.md` 为准。核对场景名称、版本映射、review 默认、规则模板与模板保守默认一致，且文档和 skills 不残留按编号划分任务的旧表述。
 - **中文文档与产物**：新增或修改的仓库文档、spec、plan、review 记录和 result 文档使用简体中文；代码、命令、标识符、路径、分支名、标签名和提交类型前缀保持原文。
 - **上游引用泄漏**：除 README 中受测试约束的参考章节外，production files 与新增文档不得出现原始上游仓库、原参考作者或通用仓库所有者占位符。
 - **Story Sync 与 CI**：`.github/workflows/bmad-story-sync.yml` 与 `.github/scripts/bmad-story-sync.mjs` 必须和 `skills/bmad-gh-story-sync/` 内模板/脚本逐字节一致；workflow 只在 `issues` 的 `closed` 事件且 `state_reason == 'completed'` 时运行，权限包含 `contents: write`、`issues: write`、`pull-requests: read`；与 `.github/workflows/ci.yml` 使用相同 `setup-uv` 固定提交。

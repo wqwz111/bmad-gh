@@ -6,9 +6,9 @@
 
 - `skills/bmod-bmad-gh/` 是 BMAD v7 模块记录目录，包含 `bmod.toml`、占位 `SKILL.md` 与 `help/routing.toml`；它声明模块版本、来源、成员 skill、依赖和 `modules.bmad-gh.worktree_root` 配置问题。
 - 9 个成员 skill 分别是 `bmad-gh-story-init`、`bmad-gh-story-build`、`bmad-gh-story-open-pr`、`bmad-gh-story-review`、`bmad-gh-story-sync`、`bmad-gh-story-setup-ci`、`bmad-gh-story-context`、`bmad-gh-autopilot` 与 `bmad-gh-story-setup-autopilot`。
-- 每个成员 skill 目录自包含 `SKILL.md` 和 `bmod.toml`；跨 skill 共用逻辑通过调用 `bmad-gh-story-context` 实现，不复制文件。
+- 每个成员 skill 目录自包含 `SKILL.md` 和 `bmod.toml`；跨 skill 共用逻辑通过调用 `bmad-gh-story-context` 实现，不复制文件。`bmad-gh-story-context` 同时携带可分发的 `skills/bmad-gh-story-context/references/bmad-scenarios.md` 与可选团队规则模板 `skills/bmad-gh-story-context/references/rules-template.toml`。
 - `skills/bmad-gh-story-sync/assets/bmad-story-sync.yml` 与 `scripts/sync-github-status.mjs` 是 Story Sync CI 与脚本的规范来源；`.github/` 下的安装文件是它们的逐字节副本。
-- `skills/bmad-gh-autopilot/` 自包含 `SKILL.md`、`bmod.toml`、`scripts/autopilot.mjs`、`assets/bmad-gh-autopilot.yml` 与 `assets/gh-autopilot.toml`；策略校验、按 IANA 本地日期求值的 weekday/date/`24:00` 全天调度、队列、租约、命令、生命周期、PR guardrails 与 Codex consume 都在单文件脚本中实现。安装 skill `bmad-gh-story-setup-autopilot` 只负责调用安装流程，不复制 Autopilot 文件。
+- `skills/bmad-gh-autopilot/` 自包含 `SKILL.md`、`bmod.toml`、`scripts/autopilot.mjs`、`assets/bmad-gh-autopilot.yml`、`assets/gh-autopilot.toml` 与 `skills/bmad-gh-autopilot/references/autonomy-model.md`；策略校验、按 IANA 本地日期求值的 weekday/date/`24:00` 全天调度、队列、租约、命令、生命周期、PR guardrails 与 Codex consume 都在单文件脚本中实现。自主执行参考只说明现有引擎的自主执行前提与人工闸门，不改变可执行行为。安装 skill `bmad-gh-story-setup-autopilot` 只负责调用安装流程，不复制 Autopilot 文件。
 
 ## 宿主适配层
 
@@ -37,8 +37,8 @@
 - `_bmad/config.toml`：setup 管理的团队配置，当前包含 `core.output_folder`、`modules.method.repo_topology` 和 `modules.bmad-gh.worktree_root`。
 - `_bmad/scripts/`、`_bmad/method/scripts/`：BMAD v7 解析、配置、渲染和工单 CLI 脚本。
 - `_bmad/custom/ticketing-store-config.toml`：团队共享的 Sofia store 配置，当前为 GitHub Issues store，`repo = ""` 使用当前仓库。
-- `_bmad/custom/gh-autopilot.toml`：团队共享的一仓一策；本仓库当前为 `enabled = true`、`mode = "auto"`、`auto_merge = true`、`intake.require_labels = ["story"]`、`consume.scope_labels = []`、`lease_ttl_minutes = 180`、`execution_timeout_minutes = 120`（为独立多代理评审延长执行预算），含 `Asia/Shanghai` 的 DeepSeek 工作日空闲窗口、周末全天与国务院办公厅 2026/2027 年放假日窗口。自动合并仅在 CI 绿灯、同仓库/可信作者（Autopilot、可信 bot，或匹配 Autopilot success run；记录 `policy_hash` 时须与当前策略一致）、非 draft、无冲突、路径 guardrails 均通过且合并前重新确认 head commit 未变化时执行，`gh pr merge` 使用 `--match-head-commit`。安装模板保持 `mode = "observe"`、`auto_merge = false`，结构相同但 `mode`、`auto_merge` 与说明注释不同。
-- `_bmad/custom/rules.toml`：跨 skill 的团队规则，只给支持 `persistent_facts` 的 agent/workflow surface 注入简体中文产物规则。
+- `_bmad/custom/gh-autopilot.toml`：团队共享的一仓一策；本仓库当前为 `enabled = true`、`mode = "auto"`、`auto_merge = true`、`intake.require_labels = ["story"]`、`consume.scope_labels = []`、`lease_ttl_minutes = 180`、`execution_timeout_minutes = 120`（为独立多代理评审延长执行预算），含 `Asia/Shanghai` 的 DeepSeek 工作日空闲窗口、周末全天与国务院办公厅 2026/2027 年放假日窗口。自动合并仅在 CI 绿灯、同仓库/可信作者（Autopilot、可信 bot，或匹配 Autopilot success run；记录 `policy_hash` 时须与当前策略一致）、非 draft、无冲突、路径 guardrails 均通过且合并前重新确认 head commit 未变化时执行，`gh pr merge` 使用 `--match-head-commit`。安装模板保持 `mode = "observe"`、`auto_merge = false`、`require_ci_green = true`，结构相同但 `mode`、`auto_merge` 与说明注释不同；维护者审阅计划与 guardrails 后显式配置，才进入受控无人值守交付。
+- `_bmad/custom/rules.toml`：跨 skill 的团队规则，给支持 `persistent_facts` 的 agent/workflow surface 注入简体中文产物规则、配置与文档小改、单次小改默认 `review=medium`，以及完整场景遵循 `skills/bmad-gh-story-context/references/bmad-scenarios.md` 与 Autopilot 自主执行遵循 `skills/bmad-gh-autopilot/references/autonomy-model.md` 的团队事实。
 - `_bmad/custom/config.user.toml`、`_bmad/custom/*.user.toml`、`_bmad/custom/bmad-state.user.toml`：个人配置和状态，不提交。
 - `_bmad/render/`：按宿主和 skill 渲染出的临时 workflow，不提交。
 

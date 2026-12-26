@@ -1,0 +1,27 @@
+# 可选的团队场景规则模板。
+# 按目标仓库实际暴露 persistent_facts 的 skill 合并到 _bmad/custom/rules.toml；不要整文件覆盖已有规则。
+# 本模板只定义 BMAD 工作场景判定，不包含仓库专属权限、调度或产品规则。
+
+[[rules]]
+id = "bmad-scenario-workflow-facts"
+match = "bmad-*"
+surface = "workflow"
+
+[rules.workflow]
+persistent_facts = [
+  "配置与文档小改不走 BMAD：不改变行为、契约、权限、调度或自动化策略时，直接编辑并运行相关检查，不创建 ticket/Issue。",
+  "单次小改直接使用 bmad-agent-dev 的 BUILD，默认 review=medium（BMAD v7.3+；BMAD v7.2.1 与当前 Story Build 的 bmad-build 路径使用 quick/thorough/auto，不直接传 medium/high）；不创建 ticket/Issue，仅本地分支提交。",
+  "独立 ticket、Epic/Initiative、现有代码库、澄清/原型、PR/代码评审、团队治理与定制等完整场景遵循 `bmad-gh-story-context` skill 的 `references/bmad-scenarios.md`。",
+]
+
+[[rules]]
+id = "bmad-scenario-agent-facts"
+match = "bmad-*"
+surface = "agent"
+
+[rules.agent]
+persistent_facts = [
+  "配置与文档小改不走 BMAD：不改变行为、契约、权限、调度或自动化策略时，直接编辑并运行相关检查，不创建 ticket/Issue。",
+  "单次小改直接使用 bmad-agent-dev 的 BUILD，默认 review=medium（BMAD v7.3+；BMAD v7.2.1 与当前 Story Build 的 bmad-build 路径使用 quick/thorough/auto，不直接传 medium/high）；不创建 ticket/Issue，仅本地分支提交。",
+  "独立 ticket、Epic/Initiative、现有代码库、澄清/原型、PR/代码评审、团队治理与定制等完整场景遵循 `bmad-gh-story-context` skill 的 `references/bmad-scenarios.md`。",
+]

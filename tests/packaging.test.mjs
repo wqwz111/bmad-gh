@@ -45,6 +45,10 @@ function readText(path) {
   return readFileSync(path, 'utf-8');
 }
 
+function wcLineCount(text) {
+  return (text.match(/\n/g) ?? []).length;
+}
+
 function readJson(path) {
   return JSON.parse(readText(path));
 }
@@ -134,6 +138,17 @@ function tomlTable(content, table) {
 
 function tomlString(content, table, key) {
   return tomlTable(content, table).match(new RegExp(`^${key}\\s*=\\s*"([^"]*)"`, 'm'))?.[1];
+}
+
+function parseTomlSource(source) {
+  const script = 'import json, sys, tomllib; print(json.dumps(tomllib.loads(sys.stdin.read())))';
+  const result = spawnSync('python3', ['-c', script], {
+    input: source,
+    encoding: 'utf-8',
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(result.stderr.trim() || 'tomllib rejected input');
+  return JSON.parse(result.stdout);
 }
 
 function fakeEditor(seed = []) {
@@ -553,6 +568,9 @@ describe('OpenCode package packaging', () => {
     expect(packaged.has('skills/bmad-gh-autopilot/scripts/autopilot.mjs')).toBe(true);
     expect(packaged.has('skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml')).toBe(true);
     expect(packaged.has('skills/bmad-gh-autopilot/assets/gh-autopilot.toml')).toBe(true);
+    expect(packaged.has('skills/bmad-gh-autopilot/references/autonomy-model.md')).toBe(true);
+    expect(packaged.has('skills/bmad-gh-story-context/references/bmad-scenarios.md')).toBe(true);
+    expect(packaged.has('skills/bmad-gh-story-context/references/rules-template.toml')).toBe(true);
     expect(packaged.has('skills/bmod-bmad-gh/help/routing.toml')).toBe(true);
     expect(packaged.has('package.json')).toBe(true);
     expect(packaged.has('README.md')).toBe(true);
@@ -786,6 +804,7 @@ describe('repository-native documentation', () => {
     'docs/development/review.md',
     'docs/reference/autopilot.md',
     'docs/reference/configuration.md',
+    'docs/guides/bmad-scenarios.md',
     'docs/guides/ticket-tree.md',
   ];
   const agentPointers = {
@@ -796,6 +815,7 @@ describe('repository-native documentation', () => {
     'docs/development/review.md': '提交评审',
     'docs/glossary.md': '领域名词',
     'docs/architecture.md': '宿主适配器',
+    'docs/guides/bmad-scenarios.md': '需要选择 BMAD 路径',
     'docs/guides/ticket-tree.md': '本地工单树',
     'docs/reference/autopilot.md': 'Autopilot 策略',
     'docs/reference/configuration.md': 'worktree',
@@ -880,6 +900,185 @@ describe('repository-native documentation', () => {
     expect(guide).not.toContain('Story Init/Autopilot');
   });
 
+  it('publishes shared BMAD scenario guidance while keeping the human guide as an entry point', () => {
+    const sharedPath = join(REPO_ROOT, 'skills/bmad-gh-story-context/references/bmad-scenarios.md');
+    const humanPath = join(REPO_ROOT, 'docs/guides/bmad-scenarios.md');
+    expect(existsSync(sharedPath)).toBe(true);
+    const shared = readText(sharedPath);
+    const human = readText(humanPath);
+
+    for (const token of [
+      '# BMAD 场景规范',
+      '## 版本与执行入口',
+      '## 场景判定',
+      '### 配置与文档小改',
+      '### 单次小改',
+      '### 独立 ticket 闭环',
+      '### Epic/Initiative',
+      '### 受控无人值守与 Autopilot',
+      '### 现有代码库',
+      '### 澄清、对话与原型',
+      '### PR 与代码评审',
+      '### 团队治理与定制',
+      'BMAD v7.3+ 的 `bmad-agent-dev`（`BUILD`/auto/`ORCHESTRATE`）与 `bmad-code-review`（`low|medium|high`，默认 `medium`）',
+      'BMAD v7.2.1 的 `bmad-code-review` 只接受 `quick|thorough` 且默认 `thorough`',
+      '`bmad-build`',
+      '`bmad-build`（包括 v7.3 中的兼容别名）只接受 `none|quick|thorough|auto`，不要直接传 `medium`/`high`',
+      '`quick`/`thorough`/`auto`',
+      'review=medium',
+      'review=high',
+      'bmad-agent-dev',
+      'bmad-agent-po',
+      'bmad-gh-story-init',
+      'bmad-gh-story-build',
+      'bmad-gh-story-open-pr',
+      'bmad-gh-story-review',
+      'bmad-gh-story-sync',
+      'bmad-retrospective',
+      'bmad-project-context',
+      'bmad-walkthrough',
+      'bmad-deep-recon',
+      'bmad-distill',
+      'bmad-code-review',
+      'bmad-review',
+      'lenses',
+      'bmad-customize',
+      'bmad-toolsmith',
+      'ORCHESTRATE',
+      'bmad-loop',
+      '`[stories] source = "tickets"`',
+      'worktree isolation',
+      'gh-autopilot.toml',
+      'guardrails',
+      'hitl',
+      'refined',
+      'Story Sync CI 只回写',
+      '不清理开发机 worktree',
+      'active container 前提',
+      '## 配置分层与校验',
+      'customize.toml',
+      'rules.toml',
+      'rules.user.toml',
+      '<skill>.toml',
+      '<skill>.user.toml',
+      'config.user.toml',
+      '所有团队层先按 root 顺序合并',
+      '## 官方来源',
+      'https://docs.bmad-method.org/start/how-bmad-works/',
+      'https://docs.bmad-method.org/build/autonomous-development-loops/',
+      'https://docs.bmad-method.org/existing-codebases/set-and-maintain-project-context/',
+      'https://docs.bmad-method.org/clarify/clarify-the-idea/',
+      'https://github.com/bmad-code-org/BMAD-METHOD',
+      'https://github.com/bmad-code-org/bmad-loop',
+    ]) {
+      expect(shared, token).toContain(token);
+    }
+    expect(shared).not.toContain('或在 PR 上追加 Story Review');
+    expect(shared).not.toMatch(/\bL[0-4]\b|分级|分档/);
+
+    for (const token of [
+      '# BMAD 场景使用指南',
+      '(../../skills/bmad-gh-story-context/references/bmad-scenarios.md)',
+      '(../../skills/bmad-gh-autopilot/references/autonomy-model.md)',
+      '配置与文档小改',
+      '单次小改',
+      '独立 ticket 闭环',
+      'Epic/Initiative',
+      '受控无人值守与 Autopilot',
+      '现有代码库',
+      '澄清、对话与原型',
+      'PR 与代码评审',
+      '团队治理与定制',
+      'review=medium',
+      'review=high',
+      'quick`/`thorough`/`auto',
+      'hitl',
+      'auto_merge',
+    ]) {
+      expect(human, token).toContain(token);
+    }
+    expect(human).not.toMatch(/\bL[0-4]\b|分级|分档/);
+    expect(wcLineCount(human)).toBeLessThan(wcLineCount(shared));
+    expect(wcLineCount(human)).toBeLessThanOrEqual(60);
+    expect(human).not.toContain('所有团队层先按 root 顺序合并');
+    expect(human).not.toContain('https://docs.bmad-method.org/start/how-bmad-works/');
+  });
+
+  it('declares the team scenario rules as agent and workflow persistent facts', () => {
+    const rules = readText(join(REPO_ROOT, '_bmad/custom/rules.toml'));
+    const expectedRepoFacts = [
+      '所有 BMAD 产物（tickets/GitHub issues、spec、plan、review 记录、result 文档、repo-native docs、README/docs 更新）默认使用简体中文；仓库级规则可覆盖。',
+      '简体中文 BMAD 产物中的代码、命令、标识符、路径、分支名、标签名与提交类型前缀保持英文或仓库原有写法。',
+      '配置与文档小改不走 BMAD；直接修改并运行相关检查，不创建 ticket/issue。',
+      '单次小改默认 review=medium（BMAD v7.3+ `bmad-agent-dev`/`bmad-code-review`）；BMAD v7.2.1 与当前 Story Build/Autopilot 的 `bmad-build` 路径使用 `quick`/`thorough`/`auto`，不要直接传 `medium`/`high`。高风险、共享契约或仓库治理要求可提高到 review=high。',
+      '完整场景遵循 skills/bmad-gh-story-context/references/bmad-scenarios.md 的场景判定与最小够用路径；Autopilot 自主执行与人工闸门遵循 skills/bmad-gh-autopilot/references/autonomy-model.md。',
+    ];
+    const parsed = parseTomlSource(rules);
+    expect(parsed.rules).toHaveLength(2);
+    for (const surface of ['workflow', 'agent']) {
+      const rule = parsed.rules.find((item) => item.surface === surface);
+      expect(rule, surface).toBeDefined();
+      expect(Object.keys(rule).sort()).toEqual(['id', 'match', 'surface', surface].sort());
+      expect(rule.match).toHaveLength(surface === 'workflow' ? 22 : 10);
+      expect(rule[surface].persistent_facts).toEqual(expectedRepoFacts);
+    }
+    expect(rules).not.toMatch(/\bL[0-4]\b|分级|分档/);
+  });
+
+  it('ships a valid mergeable scenario rules template without numeric levels', () => {
+    const templatePath = join(
+      REPO_ROOT,
+      'skills/bmad-gh-story-context/references/rules-template.toml',
+    );
+    expect(existsSync(templatePath)).toBe(true);
+    const template = readText(templatePath);
+    const parsed = parseTomlSource(template);
+    expect(parsed.rules).toHaveLength(2);
+    const expectedTemplateFacts = [
+      '配置与文档小改不走 BMAD：不改变行为、契约、权限、调度或自动化策略时，直接编辑并运行相关检查，不创建 ticket/Issue。',
+      '单次小改直接使用 bmad-agent-dev 的 BUILD，默认 review=medium（BMAD v7.3+；BMAD v7.2.1 与当前 Story Build 的 bmad-build 路径使用 quick/thorough/auto，不直接传 medium/high）；不创建 ticket/Issue，仅本地分支提交。',
+      '独立 ticket、Epic/Initiative、现有代码库、澄清/原型、PR/代码评审、团队治理与定制等完整场景遵循 `bmad-gh-story-context` skill 的 `references/bmad-scenarios.md`。',
+    ];
+    for (const surface of ['workflow', 'agent']) {
+      const rule = parsed.rules.find((item) => item.surface === surface);
+      expect(rule, surface).toBeDefined();
+      expect(Object.keys(rule).sort()).toEqual(['id', 'match', 'surface', surface].sort());
+      expect(rule.id).toBe(`bmad-scenario-${surface}-facts`);
+      expect(rule.match).toBe('bmad-*');
+      expect(rule[surface].persistent_facts).toEqual(expectedTemplateFacts);
+    }
+    expect(template).not.toMatch(/\bL[0-4]\b|分级|分档/);
+  });
+
+  it('routes installed skill references through active module rules', () => {
+    const routingPath = join(SKILLS_ROOT, 'bmod-bmad-gh/help/routing.toml');
+    const routing = readText(routingPath);
+    const parsed = parseTomlSource(routing);
+    expect(Array.isArray(parsed.module.rules)).toBe(true);
+    expect(
+      parsed.module.rules.some(
+        (rule) =>
+          rule.includes('bmad-gh-story-context') && rule.includes('references/bmad-scenarios.md'),
+      ),
+    ).toBe(true);
+    expect(
+      parsed.module.rules.some(
+        (rule) =>
+          rule.includes('bmad-gh-autopilot') && rule.includes('references/autonomy-model.md'),
+      ),
+    ).toBe(true);
+    expect(routing).not.toMatch(/\bL[0-4]\b|分级|分档/);
+  });
+
+  it('validates rules files with a real TOML parser and rejects malformed syntax', () => {
+    expect(() => parseTomlSource('[[rules]] garbage')).toThrow();
+    expect(() => parseTomlSource('[workflow]\npersistent_facts = [, "a"]\n')).toThrow();
+    expect(() =>
+      parseTomlSource('[workflow]\npersistent_facts = ["a"]\npersistent_facts = ["b"]\n'),
+    ).toThrow();
+    expect(parseTomlSource("[[rules]]\nsurface = 'workflow'\n").rules[0].surface).toBe('workflow');
+  });
+
   it('keeps the development guide project structure aligned with the docs layout', () => {
     const development = readText(join(REPO_ROOT, 'docs/development/development.md'));
     const structure = development.match(/## 项目结构\n\n```text\n([\s\S]*?)\n```/)?.[1] ?? '';
@@ -893,6 +1092,7 @@ describe('repository-native documentation', () => {
       '│   │   ├── testing.md',
       '│   │   └── review.md',
       '│   ├── guides/',
+      '│   │   ├── bmad-scenarios.md',
       '│   │   └── ticket-tree.md',
       '│   └── reference/',
       '│       ├── autopilot.md',
@@ -902,8 +1102,16 @@ describe('repository-native documentation', () => {
       '├── CONTRIBUTING.md',
       '├── .github/workflows/bmad-story-sync.yml',
       '├── .github/scripts/bmad-story-sync.mjs',
+      'references/autonomy-model.md',
+      'references/bmad-scenarios.md',
+      'references/rules-template.toml',
     ]) {
       expect(structure, token).toContain(token);
+    }
+    for (const file of readdirSync(join(REPO_ROOT, 'docs/guides')).filter((name) =>
+      name.endsWith('.md'),
+    )) {
+      expect(structure, file).toContain(file);
     }
     for (const obsolete of [
       'ARCHITECTURE.md',
@@ -961,8 +1169,8 @@ describe('repository-native documentation', () => {
 
   it('keeps AGENTS.md concise and links to the detailed repository guides', () => {
     const agents = readText(join(REPO_ROOT, 'AGENTS.md'));
-    const lines = agents.trimEnd().split('\n').length;
-    expect(lines).toBeGreaterThanOrEqual(50);
+    const lines = wcLineCount(agents);
+    expect(lines).toBeGreaterThanOrEqual(60);
     expect(lines).toBeLessThanOrEqual(120);
     const pointerSection = agents.split(/^## 按需阅读$/m)[1]?.split(/^## /m)[0] ?? '';
     for (const [target, trigger] of Object.entries(agentPointers)) {
@@ -978,10 +1186,40 @@ describe('repository-native documentation', () => {
     );
   });
 
+  it('keeps numbered or tier terminology out of documentation, skills, and rules', () => {
+    const files = new Set([
+      ...repositoryDocumentationFiles(),
+      ...filesUnder(SKILLS_ROOT),
+      join(REPO_ROOT, '_bmad/custom/rules.toml'),
+    ]);
+    for (const file of files) {
+      expect(readText(file), relative(REPO_ROOT, file)).not.toMatch(/\bL[0-4]\b|分级|分档/);
+    }
+  });
+
+  it('keeps README.md at 229 lines without expansion', () => {
+    const readme = readText(join(REPO_ROOT, 'README.md'));
+    expect(wcLineCount(readme)).toBe(229);
+    expect(readme.endsWith('\n')).toBe(true);
+  });
+
   it('documents the verified delivery workflow, commands, policies and architecture', () => {
     const content = Object.fromEntries(docs.map((name) => [name, readText(join(REPO_ROOT, name))]));
     const required = {
       'AGENTS.md': [
+        '配置与文档小改不走 BMAD',
+        '单次小改默认 review=medium',
+        'review=medium',
+        '非平凡改动先写',
+        'refined=true',
+        'hitl=false',
+        'Autopilot 获授权 `/bmad run`',
+        'BMAD v7.3+',
+        'quick`/`thorough`/`auto',
+        'docs/guides/bmad-scenarios.md',
+        'skills/bmad-gh-story-context/references/bmad-scenarios.md',
+        'skills/bmad-gh-autopilot/references/autonomy-model.md',
+        '受控无人值守',
         'npm ci',
         'npm run check',
         'npm test',
@@ -1025,6 +1263,7 @@ describe('repository-native documentation', () => {
         'autopilot-engine.test.mjs',
         'DEEPSEEK_API_KEY',
         '真实发布',
+        '五条团队持久事实',
       ],
       'docs/development/review.md': [
         '版本一致性',
@@ -1036,6 +1275,8 @@ describe('repository-native documentation', () => {
         'auto_merge',
         'CODEX_HOME',
         'review=high',
+        'skills/bmad-gh-story-context/references/bmad-scenarios.md',
+        'skills/bmad-gh-autopilot/references/autonomy-model.md',
       ],
       'docs/glossary.md': [
         'BMAD',
@@ -1078,6 +1319,9 @@ describe('repository-native documentation', () => {
         'bmad-gh-autopilot',
         'bmad-gh-autopilot.yml',
         '_bmad/custom/gh-autopilot.toml',
+        'skills/bmad-gh-story-context/references/bmad-scenarios.md',
+        'skills/bmad-gh-autopilot/references/autonomy-model.md',
+        '受控无人值守',
         '扩展新宿主',
       ],
     };

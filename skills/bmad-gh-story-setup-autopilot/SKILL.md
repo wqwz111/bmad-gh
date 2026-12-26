@@ -24,12 +24,12 @@ description: 'Use when installing the optional BMAD Autopilot workflow into the 
    - workflow 权限：`contents: write`、`issues: write`、`pull-requests: write`。
    - 默认 DeepSeek profile 需要 secret `DEEPSEEK_API_KEY`；OpenAI profile 需要 `OPENAI_API_KEY`；其他 profile 按 `api_key_env` 名称添加 secret 并注入 consume 步骤环境。需要让 Autopilot PR/push 触发其他 workflow 时，配置可选 secret `AUTOPILOT_GITHUB_TOKEN`（PAT 或 GitHub App token）；不要把它命名为 `api_key_env`。
    - 模型密钥只注入 consume job；plan job 不传模型密钥。
-6. 安装后的策略模板默认 `enabled = true`、`mode = "observe"`、`auto_merge = false`、`intake.require_labels = ["story"]`、`consume.scope_labels = []`、`lease_ttl_minutes = 180`、`execution_timeout_minutes = 120`，并包含北京时间 DeepSeek 峰谷窗口；它直接重用 BMAD 标准 `story` 标签，不需要自定义 `bmad` 标签。配置 `DEEPSEEK_API_KEY` 与确认 guardrails 后再由维护者切换模式。先运行：
+6. 安装后的策略模板默认 `enabled = true`、`mode = "observe"`、`auto_merge = false`、`require_ci_green = true`、`intake.require_labels = ["story"]`、`consume.scope_labels = []`、`lease_ttl_minutes = 180`、`execution_timeout_minutes = 120`，并包含北京时间 DeepSeek 峰谷窗口；它直接重用 BMAD 标准 `story` 标签，不需要自定义 `bmad` 标签。保守默认不会改 issue、不会 consume，交付也停在 PR 等待人工合并。先配置 `DEEPSEEK_API_KEY`、审阅 guardrails 并运行：
    ```bash
    node .github/scripts/bmad-gh-autopilot.mjs --check
    node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-28T04:30:00Z
    ```
-   确认计划与时间窗无误后，再由维护者切换到 `assist` 或 `auto`；本仓库自身策略当前已是 `auto`，但仍需配置 `DEEPSEEK_API_KEY`。
+   确认计划与时间窗无误后，再由维护者显式切换到 `mode = "assist"`（仅消费授权 `/bmad run` 的 issue）或 `mode = "auto"`，并按需显式开启 `auto_merge = true` 且保持 `require_ci_green = true`，才进入受控无人值守交付。本仓库自身策略当前已是 `auto` 与 `auto_merge = true`，但仍需配置 `DEEPSEEK_API_KEY`。
 
 ## 报告
 

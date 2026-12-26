@@ -9,6 +9,10 @@ The other bmad-gh skills invoke this internal skill by name in Codex and OpenCod
 Users do not call it directly. Resolve each value below, keep it for the calling skill, and return to that skill. Print
 nothing unless a step HALTs.
 
+Before selecting a BMAD workflow—especially when deciding whether a config/doc edit or small change uses BMAD, or when
+choosing review depth and tracking—read `references/bmad-scenarios.md`. It is the shared scenario guide distributed to
+consumer repositories.
+
 ---
 
 ## Step 1: Project and Paths
