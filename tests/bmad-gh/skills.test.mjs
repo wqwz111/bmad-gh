@@ -713,6 +713,11 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       '`max_daily_runs`',
       '`lease_ttl_minutes`',
       '`execution_timeout_minutes`',
+      '`implement_timeout_minutes`',
+      '`review_timeout_minutes`',
+      '`autopilot-recovery/`',
+      '`bmad-code-review`',
+      'high/thorough',
       '`models.roles`/`models.profiles`',
       'issue → consume → build → review → PR → CI 绿灯 → auto_merge → 关闭关联 issue 并回写 done',
       'hitl=false',
@@ -753,6 +758,7 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     ]) {
       expect(autonomy, token).toContain(token);
     }
+    expect(autonomy).not.toMatch(/implement.*review.*共享绝对截止时间|共享执行预算/);
     expect(autonomy).not.toMatch(/\bL[0-4]\b|分级|分档/);
 
     for (const token of [
@@ -1379,6 +1385,10 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       'yarn.lock',
       'node_modules',
       'previous_failure',
+      'implement_timeout_minutes',
+      'review_timeout_minutes',
+      'autopilot-recovery/',
+      'recovery_restore',
     ]) {
       expect(skillText, token).toContain(token);
       expect(reference, token).toContain(token);
@@ -1388,6 +1398,10 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       'package-lock.json',
       'node_modules',
       'previous_failure',
+      'implement_timeout_minutes',
+      'review_timeout_minutes',
+      'autopilot-recovery/',
+      'recovery_restore',
     ]) {
       expect(testing, token).toContain(token);
     }

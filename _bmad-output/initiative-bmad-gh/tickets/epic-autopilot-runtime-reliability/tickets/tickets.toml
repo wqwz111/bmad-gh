@@ -1,0 +1,14 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Autopilot 阶段预算、准确时间与失败现场恢复"
+description = "为 implement 与 review 提供独立且受租约约束的时间预算，修正超时和完成时间，保存并恢复超时/失败现场，消除重复完整评审并保留单次独立多代理评审。"
+verify = "使用真实 CLI 与 fake Codex/Git/GitHub 端到端测试验证阶段预算、租约上限、错误消息、完成时间、恢复分支复用、路径与密钥隔离、租约释放、分支冲突安全以及独立多代理评审路径。"
+covers = ["E05-REQ-01", "E05-REQ-02", "E05-REQ-03", "E05-REQ-04", "E05-REQ-05", "E05-REQ-06"]
+okrs = ["OKR-5"]
+invariants = ["INV-5", "INV-6"]
+context = ["skills/bmad-gh-autopilot/scripts/autopilot.mjs", "skills/bmad-gh-autopilot/assets/gh-autopilot.toml", "_bmad/custom/gh-autopilot.toml", "skills/bmad-gh-autopilot/SKILL.md", "skills/bmad-gh-autopilot/references/autonomy-model.md", "docs/reference/autopilot.md", "docs/development/review.md", "docs/development/testing.md", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/skills.test.mjs", "tests/bmad-gh/opencode-v2-host.test.mjs"]
+after = []
+hitl = true
+risk = "high"
+refine = true

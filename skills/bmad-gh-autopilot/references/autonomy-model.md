@@ -12,7 +12,7 @@
 - 不存在租约冲突、未获批准的人工 assignee，以及 `autopilot:paused`、`autopilot:failed` 或命中 `consume.exclude_labels` 的排除标签。安装模板的 `consume.exclude_labels` 包含 `needs-human`；只有列入 `consume.exclude_labels` 的标签（包括 `needs-human`）才会作为可配置排除标签阻断消费。
 - 命中策略允许的调度时间窗，并且未超过 `consume.max_parallel`、`consume.max_daily_runs` 与 `consume.max_attempts`。
 - 路径与规模 guardrails 已明确：`allowed_paths`、`forbid_paths`、`max_changed_files` 允许本次改动；默认禁止修改 Autopilot 控制面、CI、个人配置密钥等受保护路径。
-- 执行边界已配置：`lease_ttl_minutes`、`execution_timeout_minutes`、`max_parallel`、`max_daily_runs`、`retry_backoff_minutes` 与 `models.roles`/`models.profiles` 完整有效，且执行超时严格小于租约 TTL。
+- 执行边界已配置：`lease_ttl_minutes`、`implement_timeout_minutes`、`review_timeout_minutes`（或旧策略回退 `execution_timeout_minutes`）、`max_parallel`、`max_daily_runs`、`retry_backoff_minutes` 与 `models.roles`/`models.profiles` 完整有效，且每个阶段预算严格小于租约 TTL；阶段实际可用时间受当前租约剩余时间约束，并为恢复与释租预留 2 秒至 2 分钟清理余量（租约预算的 10%）。
 - 工单风险为低或中。高风险、安全、迁移、共享契约等变更不得默认视为可自主执行；维护者必须用 `hitl=true`、排除标签、暂停策略或明确的人工批准把它编码为人工闸门。当前策略 schema 没有独立 `risk` 放行字段，引擎本身不读取工单 `risk` 字段，因此仅写风险说明不会自动阻断消费。
 
 ## 受控无人值守交付路径
@@ -36,7 +36,7 @@
 以下情况会限制或打断单次自动尝试，但不立即要求人工决定：
 
 - 并发、每日真实尝试上限、调度窗口或退避时间未到属于排队与背压，系统等待下一窗口或下一次计划；短暂 `plan` 使用仓库级 concurrency，`consume` 使用按 `matrix.issue` 的独立 concurrency，避免长运行阻塞 PR/schedule plan 或同一 issue 恢复任务重叠；`pr-<n>` / `pr-<n>-<attempt>` 合成 CI/关闭失败 marker 不占每日额度。
-- guardrail 违反或 CI 失败/超时在剩余尝试内进入自动重试：引擎把 issue 退回 `backlog`，按 `retry_backoff_minutes` 退避，并在下一轮重新领取。
+- guardrail 违反或 CI 失败/超时在剩余尝试内进入自动重试：如果失败前存在允许路径内的本地改动或未推送提交，引擎先按路径与密钥 guardrails 生成增量快照，并在刷新确认当前租约仍唯一有效后使用 workflow token 保存到独立 `autopilot-recovery/` 分支，推送后再次确认租约仍归当前 run；若所有权丢失或失败 marker 写入失败，则不修改 issue 且不移除工作树；下一 attempt 校验 branch、head、父提交、文件数，并对累积恢复树相对当前 base 校验当前 guardrails 后继续，后续普通失败 marker 会保留该恢复元数据直至成功。现场恢复成功或没有改动时，引擎把 issue 退回 `backlog`，按 `retry_backoff_minutes` 退避并在下一轮重新领取。恢复分支缺失、metadata 不完整、head/base/文件数不一致、允许改动数超过 `max_changed_files`、不满足当前路径/密钥 guardrails、与可信 PR 分支合并冲突或快照推送失败时 fail-closed，不静默从零重跑。
 - 合并前 head 变化会跳过当次 `auto_merge`；后续计划重新读取 head、CI 与合并状态，只有新 head 仍满足全部条件才会合并。
 - PR 冲突会阻止自动合并并记录冲突生命周期；若分支状态恢复为可合并，后续计划可重新评估。
 
@@ -58,7 +58,7 @@
 
 ## Review 与人工参与解耦
 
-代码评审由代理独立执行，不依赖人工参与才能完成。BMAD v7.3+ 的 `bmad-agent-dev`/`bmad-code-review` 默认 `review=medium`，高风险、安全、迁移、共享契约或治理变更使用 `review=high`；BMAD v7.2.1 与当前 Story Build/Autopilot 的 `bmad-build` 路径接受 `none|quick|thorough|auto`，常规评审按风险使用 `quick` 或 `thorough`，不直接传 `medium`/`high`。`gh-autopilot.toml` 不设置 review depth。
+代码评审由代理独立执行，不依赖人工参与才能完成。BMAD v7.3+ 的 `bmad-agent-dev`/`bmad-code-review` 默认 `review=medium`，高风险、安全、迁移、共享契约或治理变更使用 `review=high`；BMAD v7.2.1 与当前 Story Build/Autopilot 的 `bmad-build` 路径接受 `none|quick|thorough|auto`，常规评审按风险使用 `quick` 或 `thorough`，不直接传 `medium`/`high`。`gh-autopilot.toml` 不设置 review depth。Autopilot 的 implement 阶段只执行计划、实现、验证和本地提交，明确不运行完整评审；专门的 review 阶段使用 `bmad-code-review` 的 high/thorough 多代理独立评审并修复确认问题。两阶段都不得关闭 subagent 或 collaboration 能力，只有宿主确实不提供 subagent 工具时才按 BMAD 规则记录 fallback；不要为了缩短时间而重复执行两轮完整评审或降低评审独立性。
 
 `bmad-gh-story-review` 调用 `bmad-code-review`；追加一轮 Story Review 不会自动把默认 `medium` 提升为 `high`，高风险变更必须确保使用 high 或对应的 thorough 级评审。
 
@@ -73,7 +73,7 @@
 | `consume.auto_merge` | 默认 `false`，交付停在 PR 等待人工合并；显式设为 `true` 后，仅在 CI 绿灯、目标默认分支、同仓库且分支匹配、可信所有权（已知 Autopilot 登录/可信 bot，或关联该 issue 的可信 succeeded run marker；策略 hash 变化不否定历史 PR）、非 draft、无冲突、路径 guardrails 与 head 重验均通过时自动合并；合入默认分支后在同一 plan 显式关闭关联 issue 并回写 `done`，历史合并 PR 不会重新关闭重开/活动租约或非 review 工单。 |
 | `consume.require_ci_green` | 保守默认 `true`；受控无人值守要求 CI 绿灯，自动合并前仍会重新读取 CI 与合并状态。 |
 | `consume.allowed_paths`、`forbid_paths`、`max_changed_files` | 限制可自动修改的范围与规模；违反时本次交付失败并进入失败恢复，无法自动重试时转人工。 |
-| `consume.max_parallel`、`max_daily_runs`、`max_attempts`、`lease_ttl_minutes`、`execution_timeout_minutes` | 限制并发、每日真实 consume 尝试（lease/run 按 `run_id` 去重，排除 `pr-*` 合成失败 marker）、重试、租约与执行预算，防止失控或重复消费。 |
+| `consume.max_parallel`、`max_daily_runs`、`max_attempts`、`lease_ttl_minutes`、`implement_timeout_minutes`、`review_timeout_minutes`、`execution_timeout_minutes` | 限制并发、每日真实 consume 尝试（lease/run 按 `run_id` 去重，排除 `pr-*` 合成失败 marker）、重试、租约与独立阶段预算。各阶段有效预算取配置与“当前租约剩余时间减清理余量”的较小值（清理余量为租约预算 10%，限制在 2 秒至 2 分钟）；旧 `execution_timeout_minutes` 仅作为未显式配置阶段字段时的回退。恢复现场只进入独立 `autopilot-recovery/` 分支，不进入 PR/main。 |
 | `consume.exclude_labels` | 命中列表中的标签时阻断自动消费；安装模板包含 `needs-human`，但该阻断依赖于它仍在策略列表中。 |
 | `models.roles`、`models.profiles` | 指定 triage/plan/implement/review 使用的 profile；确定性分诊不调用 `models.roles.triage`，模型密钥只注入 consume，review 阶段使用对应 `review_model`；`gh`、`uv` 与普通本地 `git` 子进程使用清理后的环境，不继承模型或 GitHub 密钥。 |
 | `schedule` | 限制自动执行的时间窗、周期与窗口外动作；高峰或窗口外按策略暂停。 |

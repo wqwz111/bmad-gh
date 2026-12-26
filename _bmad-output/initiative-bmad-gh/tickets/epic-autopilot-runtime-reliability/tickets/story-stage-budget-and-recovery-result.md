@@ -1,0 +1,91 @@
+---
+title: "Autopilot 阶段预算、准确时间与失败现场恢复"
+ticket: 1
+status: built
+interactive: false
+review: high
+review_model: "deepseek-flash (high reasoning; fresh read-only codex exec reviewers; no separate review_model)"
+baseline_revision: "db48a1f2875d5d30dfb4e1b8145635d48f269e68"
+branch: "fix/autopilot-timeout-budget-recovery"
+---
+
+# Autopilot 阶段预算、准确时间与失败现场恢复
+
+## Verification & AC Proof
+
+| ID | Implementation (file:line) | Executed Test / Command | Observed Result |
+|---|---|---|---|
+| E05-REQ-01 | `skills/bmad-gh-autopilot/scripts/autopilot.mjs:500,674,8497-8505,9241-9294`；`skills/bmad-gh-autopilot/assets/gh-autopilot.toml`；`_bmad/custom/gh-autopilot.toml` | `npx vitest run tests/bmad-gh/autopilot-policy.test.mjs tests/bmad-gh/autopilot-engine.test.mjs -t 'validates independent stage budgets|starts review with its own budget|gives implement its own stage budget|caps direct-consume stage budgets'`；`npx vitest run --testTimeout=15000` | 通过；implement/review 各自在阶段开始时取 `min(阶段预算, max(0, 当前租约剩余时间 - 清理余量))`（清理余量为租约预算 10%，限制在 2 秒至 2 分钟）；直接 consume 新建的租约 TTL 真实截断超长阶段预算；旧 `execution_timeout_minutes` 回退与非法预算校验保持有效。 |
+| E05-REQ-02 | `autopilot.mjs:7703-7735,8121-8270,8384-9745` | `npx vitest run tests/bmad-gh/autopilot-engine.test.mjs -t 'caps the review budget by the remaining lease|reports an in-budget Codex review timeout|reports an exhausted implement budget|reports positive setup elapsed'`；`npx vitest run --testTimeout=15000` | 通过；超时错误、失败评论与 report 记录阶段配置预算、有效预算、租约限制、清理余量与实际耗时；启动前预算耗尽也报告正的实际等待耗时；阶段预算预留恢复清理余量以保证租约内完成恢复与释租；租约到期或所有权丢失时按 fail-closed 跳过恢复发布与 issue 修改。 |
+| E05-REQ-03 | `autopilot.mjs:9480-9506` | `npx vitest run tests/bmad-gh/autopilot-engine.test.mjs -t 'records real completion times'`；`npx vitest run --testTimeout=15000` | 通过；成功 marker 同时保留 `started_at` 与真实 `finished_at`，`report.succeeded_at` 与 marker 一致。 |
+| E05-REQ-04 | `autopilot.mjs:6642-6650,7021-7078,7255-7305,8850-8890,9523-9745` | `npx vitest run tests/bmad-gh/autopilot-engine.test.mjs -t 'preserves a failed dirty worktree|revalidates cumulative inherited|fails recovery closed when inherited|uses a bounded canonical recovery branch|skips recovery publication and issue mutation|revalidates active lease ownership after publishing recovery|does not report a scheduled retry when recovery only partially succeeds'`；`npx vitest run --testTimeout=15000` | 通过；恢复分支使用定长安全哈希名，候选净增量先过滤并扫描密钥，继承内容须满足当前 guardrails，恢复前按累积树相对当前 base 重验；推送后再次刷新租约，过期租约、所有权丢失或 marker 写入失败时不发布/不改 issue/不删除工作树。 |
+| E05-REQ-05 | `autopilot.mjs:7820-7905,9270-9295` | `npx vitest run tests/bmad-gh/autopilot-engine.test.mjs -t 'escapes and bounds untrusted|commits guarded worktree changes|supports review_model|consumes end-to-end'`；`npx vitest run --testTimeout=15000` | 通过；issue 内容经 JSON 转义与长度截断后进入 prompt；implement 遗留脏改动在 review 前提交检查点；review prompt 覆盖 committed/staged/unstaged/untracked；Codex 调用未禁用 subagent 或多代理能力。 |
+| E05-REQ-06 (OKR-5) | `autopilot.mjs:2115-2150,2346-2510,8310-8383,9523-9745` | `npx vitest run tests/bmad-gh/autopilot-engine.test.mjs -t 'workflow token|force-with-lease when publishing|stale-snapshot recovery|recognized status|committed history|reuses an existing blob|raw recovery file count'`；`npx vitest run --testTimeout=15000` | 通过；恢复元数据跨失败 marker 保留；lease 丢失或过期时不会远端推送；恢复 push 使用 workflow token 与 `--force-with-lease`；路径、累计改动数、密钥与 metadata 全部 fail-closed。 |
+| OKR-5 | 本 epic 的 Story 5.1 全部实现与回归 | `uv run _bmad/method/scripts/tickets.py --project-root . trace _bmad-output/initiative-bmad-gh`；`npx vitest run --testTimeout=15000` | 通过；`OKR-5` 由 Story 5.1 覆盖，trace `clean=true`；全量测试 6 文件 512/512 通过。 |
+| INV-5 | `autopilot.mjs:7820-7905`；`autopilotSecretValues` 覆盖 GitHub/Deploy Key/模型/自定义 API key；`docs/reference/autopilot.md` | `npx vitest run tests/bmad-gh/autopilot-engine.test.mjs -t 'rejects known secrets|workflow token secrets|symlink targets|isolates automation|escapes and bounds untrusted'`；`npx vitest run --testTimeout=15000` | 通过；issue 内容与历史失败摘要按不可信数据转义；模型、GitHub、workflow token 文件、路径名、符号链接、历史 blob 与提交消息均在推送前脱敏/拒绝。 |
+| INV-6 | `autopilot.mjs:2115-2150,7021-7078,7255-7305,8850-8890,9523-9560` | `npx vitest run tests/bmad-gh/autopilot-engine.test.mjs -t 'literal pathspecs|rejects known secrets|fails recovery closed|revalidates restored recovery|parent head does not match|仅有本地分支且无可信 PR|skips recovery publication|revalidates active lease ownership after publishing recovery'`；`npx vitest run --testTimeout=15000` | 通过；恢复只写入独立 `autopilot-recovery/<ticket-hash>/<run-hash>` 分支，不写入 PR 分支或 `main`；所有权失败、过期租约、恢复后租约丢失或 marker 未持久化均不修改 issue 且保留本地工作树。 |
+| REQ-INT-01/02 | 变基至 `db48a1f`；保留 main 的 Epic 4 / Story 4.1 并顺延本分支为 Epic 5 / Story 5.1 / CAP-5 / OKR-5 / E05-REQ-* | `git diff --check`；`uv run _bmad/method/scripts/tickets.py --project-root . trace _bmad-output/initiative-bmad-gh` | 通过；全部冲突按双边语义解决，main 的 PR #26/#29 代码、工单、文档与测试保留；ticket tree `clean=true`，无重复编号或覆盖漂移。 |
+| REQ-INT-03/04 | main 自动合并/关闭链路与分支恢复/预算、workflow/token 边界、review 检查点与不可信 prompt 边界 | `npx vitest run tests/bmad-gh/autopilot-engine.test.mjs -t 'Autopilot 自动合并触发|恢复现场重试成功并打开 PR 后|CI 失败分支在 observe 与 dry-run|commits guarded worktree changes|escapes and bounds untrusted|revalidates active lease ownership|reports positive setup elapsed|does not report a scheduled retry'`；`npx vitest run --testTimeout=15000` | 通过；main 自动合并/关闭 16 项回归保留；新增恢复→重试→workflow_run 自动合并/关闭、恢复后租约复验、marker 失败保留工作树、清理余量与启动前正耗时、observe/dry-run CI 失败只读守卫、review 前检查点、不可信 issue 边界等集成回归并通过。 |
+| REQ-INT-05 | 全量验证与副本/协议检查 | `npm run check`；`npx vitest run --testTimeout=15000`；`node .github/scripts/bmad-gh-autopilot.mjs --check`；两项 `cmp`；`tickets.py trace`；BMAD validators；配置校验；固定版本 OpenCode v2 门禁 | 通过；见下方命令实跑记录。工作区全局 `opencode 2.6.7` 暴露额外内置 skill，使用仓库 CI 固定版本 `2.0.32` 隔离运行门禁通过。 |
+
+Executed verification commands:
+
+```text
+npm run check -> exit 0; 12 files checked; no fixes or warnings
+npx vitest run --testTimeout=15000 -> exit 0; 6 files, 512/512 passed; 573.78s
+node .github/scripts/bmad-gh-autopilot.mjs --check -> exit 0; ok=true, mode=auto
+uv run _bmad/scripts/resolve_config.py --project-root . --check -> exit 0; ok=true, errors=[], warnings=[]
+resolve_customization.py --check -> exit 0; all installed skills ok
+validate_manifests.py -> exit 0; bmod files valid
+validate_skills.py --strict skills/* -> exit 0; all skills pass
+uv run _bmad/method/scripts/tickets.py --project-root . trace _bmad-output/initiative-bmad-gh -> exit 0; clean=true
+cmp skills/bmad-gh-autopilot/scripts/autopilot.mjs .github/scripts/bmad-gh-autopilot.mjs -> exit 0
+cmp skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml .github/workflows/bmad-gh-autopilot.yml -> exit 0
+git diff --check -> exit 0
+OPENCODE_BIN=/tmp/opencode-v2-2.0.32/node_modules/.bin/opencode npm run test:opencode-v2 -> exit 0 (pinned OpenCode v2.0.32; default global v2.6.7 exposes extra host builtins and is outside the pinned CI contract)
+```
+
+RED baseline（集成）：在变基前 HEAD `9dceed2` 上运行 `origin/main` 的自动合并/关闭回归失败；修复阶段对累计恢复 guardrails、规范恢复分支名、所有权失败不恢复、过期租约清理、预算耗尽耗时、不可信 issue JSON 边界与 review 检查点新增/强化回归，均先在未修复代码上观察到失败，再统一修复。
+
+## Review
+
+### Integration rebase review (baseline db48a1f)
+
+- **Executed level:** `high`（4 条独立评审路径 + 风险专项 + 唯一一次 fresh gap sweep）。
+- **Reviewer target/model/fallback:** 使用隔离只读 `codex exec --ephemeral --sandbox read-only --no-subagents --no-read-memories --effort high`，继承 `deepseek-flash`（high reasoning），未配置单独 review model；`collaboration.spawn_agent(fork_turns=none)` 未投递任务正文（空闲回复要求补充任务），因此按既有 fallback 改用独立 CLI 会话，评审未修改工作树。
+- **Cold control-flow (`cold-control`):** Checked `.github/scripts/bmad-gh-autopilot.mjs`、逐字节一致副本、`validatePolicy`、`guardChangedFiles`、`issueRunSummary`、`executePlan`、`completeMergedIssue`、恢复快照/恢复函数、`runCodexPhase`、`recoverConsumeFailure`、`consumeIssue` 与 CLI 路由。CONFIRMED：多代恢复只校验增量 guardrails；恢复分支名过长或含特殊字符时与 marker 不一致，修复为定长 ticket/run 哈希；PLAUSIBLE：review 可能早于 implement 脏改动提交，改为 implement 后先提交检查点并让 review 覆盖完整 worktree。REFUTED：无。
+- **Cold cross-file (`cold-cross-file`):** Checked 两份引擎副本、GitHub adapter、workflow/模板/策略副本、ticket tree、`.gitignore`、docs/skills 与测试消费方。CONFIRMED：所有权失败前无 recoveryParent 时误推已有本地分支；继承快照文件绕过当前 guardrails；非 initiative 顶层 result 被暂存。修复为仅在有已校验 recoveryParent 后恢复、快照继承内容 fail-closed、将顶层 result 移出索引但保留本地忽略文件；REFUTED：无。
+- **Informed test gaps (`informed-tests`):** Checked `AGENTS.md`、测试/评审指南、两份 spec、Story 5.1/4.1 工单树、全部新增测试与 fake harness。CONFIRMED：链式恢复收紧策略、启动预算耗尽耗时、直接 consume 租约 TTL 截断、CI 失败分支 observe/dry-run、SIGTERM 后代等待与现场恢复；PLAUSIBLE：生产 `workflow_run` 失败 marker 继承恢复元数据。均已补齐为真实行为测试并验证。REFUTED：无。
+- **Informed contract/standards (`informed-contract`):** Checked `AGENTS.md`、`CONTRIBUTING.md`、architecture/development/review/testing/reference/glossary、README、getting-started、两份 spec、工单树与安装副本。CONFIRMED：issue 标题/正文未经 JSON 转义/截断进入 prompt；顶层 result 暂存；交付记录基线/测试数过期；`policy_hash` 所有权文案与 main 实现不一致；development.md intake 文案与 README/getting-started 同步缺口。均已修正，且 `tickets.py trace` 保持 clean。REFUTED：无。
+- **Risk specialist (`risk-specialist`):** Checked workflow/token/secret 隔离、event 触发、plan/consume concurrency、自动合并/关闭、lease 唯一性、恢复分支与 force-with-lease、路径/规模及独立多代理评审边界。CONFIRMED：累计恢复 guardrails 绕过；过期租约仍被 `latestOpenLease` 当作恢复所有权。均先补失败测试后修复；REFUTED：无。
+- **Resolved claims ruling:** 无被驳回的评审发现。`_bmad-output/autopilot-timeout-budget-recovery-result.md` 依用户要求在本地更新，但按仓库治理规则不进入 Git 索引；工单树内 result 保留全部验证与裁决记录。
+- **Fresh gap sweep (`gap-sweep`):** 唯一一次独立只读会话检查最终 staged diff，CONFIRMED 4 且全部修复并回归：恢复发布前后使用过期租约时间且发布后未复验；租约受限阶段超时缺少清理余量；失败 marker 写入失败仍强制删除 worktree；启动前预算耗尽报告 0 耗时。修复后再次全量验证通过，未重复执行第二次 sweep。Checked：最终 staged diff（baseline `db48a1f`）、两份引擎副本、workflow/模板/策略、全部测试、文档/spec/工单树及恢复/consume/executePlan 调用链。
+- **Coverage gaps / unverified risks:** 仓库 CI 固定的真实 OpenCode v2.0.32 门禁已通过（以临时 `OPENCODE_BIN` 运行）；本机全局 `opencode 2.6.7` 额外暴露 `browser`/`opencode`/`report` 内置 skill，未列为本项目固定支持证据；未执行真实 GitHub Actions/GraphQL/SSH 或真实 Codex 多代理运行，行为由 fake GitHub/Codex 与真实临时 Git 仓库覆盖。
+
+### Pre-rebase implementation review (1312bcd)
+
+- **Executed level:** `high` (four independent review angles + risk specialist + one fresh gap sweep; sweep run once).
+- **Reviewer target/model/fallback:** Fresh isolated read-only `codex exec --ephemeral --sandbox read-only --no-subagents --no-read-memories` sessions using the inherited `deepseek-flash` profile with high reasoning; no separate review model was configured. The initial `collaboration.spawn_agent(fork_turns="none")` batch was interrupted after it made unauthorized worktree edits; its five derived read-only review reports were retained as independent inputs only, and every claim was verified and re-tested by the builder. The single final gap sweep was a separate fresh read-only `codex exec` session. No reviewer claim was accepted without code inspection and a behavior regression.
+- **Cold control-flow (`cold-control`):** Checked full baseline diff and enclosing functions (`ensureWorktree`, recovery snapshot/publish/merge, `runCodexPhase`, `recoverConsumeFailure`, `consumeIssue`, CLI routing, workflows). CONFIRMED 3 and fixed: recovery metadata lost before a new snapshot; merge-base snapshots caused false conflicts on existing PR branches; history secret scanning failed to inspect intermediate commits. Refuted: none.
+- **Cold cross-file (`cold-cross-file`):** Checked engine/copy parity, policy/schema, docs, ticket tree, workflows, tests and callers. CONFIRMED 5 and fixed: Git pathspec expansion in recovery staging; history secret scan; POSIX backslash path sanitization; recovery push used automation PAT and triggered push workflows; later PR/CI failure markers dropped carried recovery metadata.
+- **Informed test gaps (`informed-tests`):** Checked spec/story, repository rules, all changed tests and callers. CONFIRMED gaps and added regressions for missing/changed/invalid recovery metadata, existing trusted PR success path, non-model secret sources, path/size guardrails, exact effective-budget calculation, real completion-time bounds, positive legacy short-lease policy, and recovery `--force-with-lease`; retained all prior assertions; tests were not weakened.
+- **Informed contract/standards (`informed-contract`):** Checked spec, policy schema, docs distribution, marker/report contracts and contributor docs. CONFIRMED 3 and fixed: implement budget was anchored to consume start instead of stage start; recovery base-conflict file names were dropped; `CONTRIBUTING.md` still described the old shared timeout and `require_labels = ["story"]` contract.
+- **Risk specialist (`risk-specialist`):** Checked permission/token routing, secret handling, recovery persistence, path/change-count guardrails, lease uniqueness and idempotency. CONFIRMED 4 and fixed: literal pathspec expansion; symlink/path/unreadable secret scan gaps; historical/net recovery file-set mismatch; recovery push after losing lease ownership. PLAUSIBLE 1 and fixed: recovery metadata with missing/unknown status now fails closed.
+- **Fresh gap sweep (`gap-sweep`):** Checked the final diff and resolved locations. CONFIRMED 6 and fixed: carried metadata lost source `run_id`; later excluded-only incremental work discarded a still-valid safe snapshot; reused blobs hid secret-bearing historical paths; redacted display paths could merge and break file-count validation; commit-message scanning could fail open on large output/errors; unused default `execution_timeout_minutes` rejected otherwise-valid short-lease policies. REFUTED: an apparent deleted schedule/store test was confirmed to be relocated, not removed. No second sweep was run.
+- **Coverage gaps / unverified risks:** real OpenCode v2 host gate remains `NOT VERIFIED` because `opencode` is not installed; live GitHub Actions/GraphQL/SSH behavior and live Codex multi-agent execution were not executed (fake Codex/Git/GitHub + real temporary Git repositories were used). The prompt and Codex arguments prove subagent/multi-agent capability is not disabled, while actual model-side subagent availability remains host-dependent.
+
+## Rulings
+
+- **Ruling — work item structure:** Added `epic-autopilot-runtime-reliability` (CAP-5 / OKR-5) under `initiative-bmad-gh` and one vertical Story 5.1, because stage budgets, execution timing, WIP recovery and review de-duplication form a distinct runtime-reliability capability rather than extending intake or sync epics.
+- **Ruling — backward compatibility:** `execution_timeout_minutes` remains a per-stage fallback for policies that omit `implement_timeout_minutes`/`review_timeout_minutes`; its implicit default is not validated when both new stage budgets are explicitly configured. Repo/template use lease 180, implement 90, review 60.
+- **Ruling — recovery format:** Recovery snapshots are incremental commits relative to the worktree's starting HEAD, pushed to immutable-run-scoped `autopilot-recovery/` branches with workflow token and `--force-with-lease`, only after confirming the current lease remains uniquely owned. Restore validates source run, branch/head, direct parent, raw file count and current guardrails.
+- **Ruling — review de-duplication:** implement phase plans, implements, verifies and commits only; the dedicated review phase owns the single high/thorough `bmad-code-review` independent multi-agent review. If implement cannot commit inside the sandbox, Autopilot commits a checkpoint before review so the single review covers the complete implementation. No subagent/multi-agent capability is disabled.
+- **Ruling — lease cleanup and recovery:** Effective stage budgets reserve a bounded cleanup margin (10% of the lease budget, clamped to 2 seconds–2 minutes); after a recovery push, the engine refreshes the issue again and requires the current run to remain the sole active lease. If lease ownership is lost or the failure marker cannot be persisted, the engine skips issue mutation and keeps the worktree.
+- **Ruling — ticket store:** The configured ticket store is GitHub, and no GitHub Issue/PR was created per user instruction; the local ticket tree carries the new epic/story and `tickets.toml`, while the local result frontmatter records `status: built`.
+
+## Delivery Notes
+
+- Branch: `fix/autopilot-timeout-budget-recovery`; rebased upstream baseline: `db48a1f2875d5d30dfb4e1b8145635d48f269e68`; pre-rebase deliverable: `9dceed26863d9509295d8c03a4946648a0899fe9`.
+- Ticket tree: main 的 Epic 4 / Story 4.1 保持原编号与状态；本分支新增能力顺延为 Epic 5 / Story 5.1 / CAP-5 / OKR-5 / E05-REQ-*。
+- Local commit only; no push, GitHub Issue/PR, tag, release, repository setting, ruleset, deploy key or secret change.
+- Skill source and `.github/scripts/bmad-gh-autopilot.mjs` remain byte-identical; workflow template and installed workflow remain byte-identical; repo policy and install policy template keep the same non-comment structure with only allowed mode/auto_merge/comment differences.
