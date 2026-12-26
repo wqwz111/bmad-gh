@@ -14,7 +14,7 @@ refined: true
 hitl: false
 risk: high
 remote: "https://github.com/wqwz111/bmad-gh/issues/5"
-tracker_status: in-progress
+tracker_status: review
 ---
 
 # Story Sync 边界场景回归测试
