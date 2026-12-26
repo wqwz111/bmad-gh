@@ -74,6 +74,17 @@ It prints one JSON report:
 | `changed_files` | The ticket files this run wrote, relative to `{project-root}` |
 | `adopted` | Only with `--adopt-v2`: `initiative`, `linked`, `unmatched`, `invalid`, `labels_moved` |
 
+When the sync fails after its preflight checks pass, the script exits non-zero and prints the four
+plan fields above plus `status: "failed"`, `retryable`, and an `error` object. `retryable` is `false`
+when the rollback left any file unrestored (`changed_files` then lists those unrestored paths);
+otherwise the tree is back to its pre-run bytes and the run can be retried safely. `error` holds:
+
+| Key | Meaning |
+|---|---|
+| `phase` | The stage that failed: `read_tickets`, `github`, `write_files`, or `labels` |
+| `message` | The error text (also echoed to stderr) |
+| `rollback` | The file transaction result: `restored_files`, `removed_files`, `unrestored_files`, `errors` |
+
 Keep the `changed_files` of every run without `--dry-run` for Phase 6.
 
 ## Phase 2: Issues Closed Without a Merged PR
