@@ -49,3 +49,8 @@ bmad-gh 通过 `uv run _bmad/scripts/resolve_config.py` 读取 `core.output_fold
 | `--adopt-v2 <path>` | 指定旧 `github-issue-map.json` 执行接管；与 `--dry-run` 组合时只输出接管计划。 |
 
 CI 工作流会运行脚本副本，因此需要把 `_bmad/` 和 `_bmad/custom/ticketing-store-config.toml` 提交到仓库。升级 bmad-gh 后重新运行 `bmad-gh-story-setup-ci` 以刷新副本。Story Sync 提交时只暂存脚本报告的 `changed_files`，不会把输出目录里的其他文件一并提交。
+
+## Autopilot intake 与分支保护推送
+
+- **类型映射与分诊：** `_bmad/custom/gh-autopilot.toml` 的 `[intake.type_labels]` 将 `story`/`spike`/`bug` 叶子类型与 `epic` 容器类型映射到仓库标签别名；`[intake.triage]` 的 `mode = "opt_in"` 仅在 `intake.mode = "labeled"`、显式配置 `type_labels`、issue 带显式 opt-in 标签、仓库所有者（owner）/成员（member）作者关联与确定性规则恰好命中一条时补类型标签。`epic` 不会自动建立叶子工单，模板默认 `mode = "observe"` 不修改 issue。旧策略的 `require_labels` 与 `intake.mode` 语义保持不变。
+- **受保护 `main` 的推送认证：** 配置可选 Actions secret `TICKET_SYNC_DEPLOY_KEY`（仅该仓库写权限 Deploy Key 的 SSH 私钥）后，Autopilot plan 的工单镜像推送与 Story Sync 的 `main` 提交会通过 `ssh-key` 认证并作为规则集 bypass actor 推送。未配置 secret 时保持现有 `GITHUB_TOKEN`/HTTPS 行为。完整创建、安装、规则集 bypass 与轮换步骤见 [BMAD Autopilot 参考](autopilot.md#完整分支保护下的-deploy-key-推送)。

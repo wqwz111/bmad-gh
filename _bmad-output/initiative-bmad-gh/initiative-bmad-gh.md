@@ -4,7 +4,7 @@ type: initiative
 title: "bmad-gh 插件持续演进"
 parent: ""
 covers: []
-okrs: ["OKR-1", "OKR-2"]
+okrs: ["OKR-1", "OKR-2", "OKR-3"]
 sources: []
 companions: []
 after: []
@@ -27,6 +27,7 @@ risk: high
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | OKR-1 | 宿主兼容验证的可重复性 | OpenCode v2 真实宿主加载仅能手工验证 | CI 对 OpenCode v2 执行真实宿主回归并阻断失败 | 全部已支持宿主都有自动回归入口 | 新宿主骨架必须通过统一 conformance suite 才可声明支持 | CI 报告与发布前门禁记录 | epic-host-compat |
 | OKR-2 | 同步与发布流程的防错覆盖 | Story Sync 有单测与 dry-run，但缺少故障恢复和统一发布门禁 | Story Sync 失败恢复与重复运行边界有自动化证明，0.2.0 发布前检查输出全部阻断项 | 本地与 CI 复用同一发布检查实现 | 任何未记录验证项都会阻止发布 | Story Sync dry-run 报告与发布检查报告 | epic-sync-release |
+| OKR-3 | Autopilot 受控 intake 与类型分诊的可审计性 | `intake.mode = "labeled"` 只接纳带 `story` 标签的 issue，缺类型标签的 issue 被静默忽略 | 类型标签映射覆盖 `story`/`spike`/`bug`，显式 opt-in 的授权分诊可补标签并进入工单树，`epic` 保持容器语义 | 类型冲突、未授权与无规则命中均 fail-closed，`observe` 无写操作 | 作者权限、显式 opt-in、幂等、最小权限与真实边界测试全部通过 | Autopilot plan 报告与回归测试 | epic-autopilot-intake |
 
 ## Capabilities
 
@@ -34,6 +35,7 @@ risk: high
 | --- | --- | --- | --- |
 | CAP-1 | 宿主兼容与质量保障：以真实宿主回归和可复用适配契约保持现有宿主稳定并降低新宿主接入风险 | epic-host-compat | OKR-1 |
 | CAP-2 | 同步可靠性与发布运营：以失败可恢复的 Story Sync 和发布前门禁降低状态漂移与发布遗漏 | epic-sync-release | OKR-2 |
+| CAP-3 | Autopilot 受控 Intake 与分诊：以可配置类型映射和授权确定性分诊降低错误接管与遗漏风险 | epic-autopilot-intake | OKR-3 |
 
 ## Invariants
 
@@ -41,20 +43,25 @@ risk: high
 - **INV-2 — 无静默漂移：** Story Sync shall 在 dry-run 与写回模式复用同一计划逻辑；IF GitHub 与工单树状态不一致，THEN Story Sync shall 输出明确差异或返回失败。
 - **INV-3 — 宿主隔离：** 宿主适配层 shall 保持 Codex 与 OpenCode v2 的现有清单、入口与启动契约不变。
 - **INV-4 — 发布授权：** 发布自动化 shall 不自动执行 push、tag 或 GitHub Release，并将这些操作保留为维护者显式步骤。
+- **INV-5 — 显式授权与最小暴露：** Autopilot 分诊 shall 仅在显式 opt-in、作者权限与确定性规则同时满足时修改 issue 或建立工单；模型密钥不得进入 plan 或不可信 issue 执行路径，推送密钥只允许进入 plan/sync checkout 认证，不得进入 plan/consume 引擎进程环境、Codex 子进程或 artifact。
 
 ## Done when
 
 - OKR-1 达到 Passable：CI 运行 OpenCode v2 真实宿主回归与参考适配器契约测试，任一项失败都会阻断合并，并保持 INV-1 与 INV-3。
-- OKR-2 达到 Passable：Story Sync 完成失败恢复、重复运行与 dry-run 等价性验证，0.2.0 发布前检查输出完整阻断项，并保持 INV-2 与 INV-4。
-- tickets.py trace 显示零未覆盖需求、OKR 与上下文；GitHub 上 2 个 epic 与 4 个 story 的父子关系、blocked-by、标签、milestone 与工单树一致。
+- OKR-2 达到 Passable：Story Sync 完成失败恢复、重复运行与 dry-run 等价性验证，Autopilot plan 与 Story Sync 推送支持可选 Deploy Key 且模板逐字节一致，0.2.0 发布前检查输出完整阻断项，并保持 INV-2、INV-4 与 INV-5。
+- OKR-3 达到 Passable：Autopilot 支持 `story`/`spike`/`bug` 类型映射、显式 opt-in 确定性分诊与 `epic` 容器跳过，`observe`/`assist`/`auto` 差异、授权、幂等与安全边界均通过真实边界测试。
+- tickets.py trace 显示零未覆盖需求、OKR 与上下文；本地工单树的父子关系、blocked-by 与工单元数据保持一致。
 
 ## Boundaries
 
 - Non-goal: 不在本 initiative 内实际创建 v0.2.0 tag、GitHub Release 或执行推送。
 - Non-goal: 不引入新的生产宿主声明；参考适配器骨架只提供后续宿主接入的可测试基线。
 - Non-goal: 不改变对 BMAD v7.2.1+ 与 OpenCode v2 的支持边界，也不声明 BMAD v6 兼容。
+- Non-goal: 不在本 initiative 内实际创建 Deploy Key、修改 GitHub 规则集，或启用模型分诊。
 - Touch point: .opencode/plugins/bmad-gh.js — OpenCode v2 技能注册入口；owner: epic-host-compat。
 - Touch point: .github/scripts/bmad-story-sync.mjs — Story Sync 执行入口；owner: epic-sync-release。
+- Touch point: .github/workflows/bmad-gh-autopilot.yml 与 .github/workflows/bmad-story-sync.yml — 可选 Deploy Key 推送认证；owner: epic-sync-release。
+- Touch point: skills/bmad-gh-autopilot/scripts/autopilot.mjs 与 _bmad/custom/gh-autopilot.toml — 类型映射与受控分诊策略；owner: epic-autopilot-intake。
 - Touch point: 版本清单与 CI — 发布一致性检查与自动化门禁；owner: epic-sync-release。
 
 ## References
@@ -71,3 +78,5 @@ risk: high
 - Decision (2026-12-25): Story 1.2 依赖 Story 1.1，Story 2.2 依赖 Story 2.1；两个 epic 之间不设置整段阻塞。
 - Decision (2026-12-25): 下一个宿主适配层先交付宿主无关契约与参考骨架，生产宿主接入另建 story；本 initiative 不新增生产宿主清单。
 - Decision (2026-12-25): initiative 初始 risk 取子项最高值 high，因为同步失败或发布检查缺口可能造成持久化状态漂移。
+- Decision (2026-12-26): 新增 `epic-autopilot-intake` 承接 Autopilot intake/分诊能力；Deploy Key 推送认证归入 `epic-sync-release` 的 Story 2.3，避免把权限改造混入分诊策略。
+- Decision (2026-12-26): 分诊采用 plan 阶段的确定性规则与显式 opt-in，不调用 `models.roles.triage`，确保模型密钥不进入 plan 或不可信 issue 内容路径。

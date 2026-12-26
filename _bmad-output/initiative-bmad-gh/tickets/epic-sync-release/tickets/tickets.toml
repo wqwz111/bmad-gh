@@ -27,3 +27,18 @@ after = [1]
 hitl = true
 risk = "high"
 refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Deploy Key 推送认证支持"
+description = "为 Autopilot plan 的工单镜像推送与 Story Sync 的提交推送增加可选 SSH Deploy Key 认证；未配置时保持现有 GITHUB_TOKEN/HTTPS 行为，并覆盖模板一致性与密钥隔离。"
+verify = "在 fake checkout/git 环境中验证 secret 存在时选择 SSH Deploy Key、缺失时选择 GITHUB_TOKEN/HTTPS；运行模板一致性与工作流安全边界测试，确认密钥不进入 consume/Codex/artifact。"
+covers = ["E02-REQ-10", "E02-REQ-11", "E02-REQ-12", "E02-REQ-13"]
+okrs = ["OKR-2"]
+invariants = ["INV-2", "INV-5"]
+context = [".github/workflows/bmad-gh-autopilot.yml", ".github/workflows/bmad-story-sync.yml", "skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml", "skills/bmad-gh-story-sync/assets/bmad-story-sync.yml", "skills/bmad-gh-autopilot/SKILL.md", "skills/bmad-gh-story-sync/SKILL.md", "skills/bmad-gh-story-setup-ci/SKILL.md", "skills/bmad-gh-story-setup-autopilot/SKILL.md", "tests/bmad-gh/skills.test.mjs", "docs/reference/autopilot.md", "docs/development/testing.md"]
+after = []
+hitl = true
+risk = "high"
+refine = true

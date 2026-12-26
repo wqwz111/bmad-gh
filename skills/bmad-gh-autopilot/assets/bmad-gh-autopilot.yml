@@ -41,6 +41,17 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+          # 可选仓库 secret：配置时 checkout 通过 SSH Deploy Key 认证；未配置时保持默认 GITHUB_TOKEN/HTTPS。
+          ssh-key: ${{ secrets.TICKET_SYNC_DEPLOY_KEY }}
+
+      - name: Select ticket mirror push authentication
+        run: |
+          ORIGIN_URL=$(git remote get-url origin)
+          case "$ORIGIN_URL" in
+            git@*|ssh://*) echo "Ticket tree push authentication: SSH deploy key." ;;
+            https://*) echo "Ticket tree push authentication: GITHUB_TOKEN/HTTPS." ;;
+            *) echo "::error::Unsupported origin URL for ticket mirror push: $ORIGIN_URL" >&2; exit 1 ;;
+          esac
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:

@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -175,6 +176,36 @@ function policy(overrides = {}) {
   });
 }
 
+function typedIntake(overrides = {}) {
+  return {
+    mode: 'labeled',
+    require_labels: [],
+    issue_edit: 'warn',
+    type_labels: {
+      story: ['story', 'type:story'],
+      spike: ['spike', 'type:spike'],
+      bug: ['bug', 'type:bug'],
+      epic: ['epic', 'type:epic'],
+    },
+    triage: {
+      mode: 'opt_in',
+      opt_in_labels: ['triage'],
+      author_associations: ['OWNER', 'MEMBER'],
+      rules: [
+        { type: 'bug', title_contains: ['bug:', '[bug]', '崩溃'], body_contains: ['stack trace'] },
+        { type: 'spike', title_contains: ['spike:', '[spike]'], body_contains: ['prototype'] },
+        { type: 'epic', title_contains: ['epic:', '[epic]'], body_contains: ['epic container'] },
+        {
+          type: 'story',
+          title_contains: ['story:', '[story]'],
+          body_contains: ['acceptance criteria'],
+        },
+      ],
+    },
+    ...overrides,
+  };
+}
+
 function openIssue(number, extra = {}) {
   return {
     number,
@@ -230,6 +261,12 @@ function markerData(body, kind) {
   if (!String(body).startsWith(prefix)) return null;
   const end = String(body).indexOf(' -->', prefix.length);
   return JSON.parse(String(body).slice(prefix.length, end));
+}
+
+function issueContentHash(issue) {
+  return createHash('sha256')
+    .update(JSON.stringify({ title: issue.title ?? '', body: issue.body ?? '' }))
+    .digest('hex');
 }
 
 function visibleComment(body) {
@@ -332,6 +369,42 @@ describe('issue mapping, intake and commands', () => {
         validatePolicy(policy({ intake: { mode: 'all', require_labels: ['missing'] } })),
       ),
     ).toBe(false);
+  });
+
+  it('maps configured story/spike/bug labels and keeps epic as a container', () => {
+    const typed = policy({ intake: typedIntake() });
+    expect(shouldIntake(openIssue(30, { labels: [{ name: 'story' }] }), typed)).toBe(true);
+    expect(shouldIntake(openIssue(31, { labels: [{ name: 'type:spike' }] }), typed)).toBe(true);
+    expect(shouldIntake(openIssue(32, { labels: [{ name: 'bug' }] }), typed)).toBe(true);
+    expect(
+      shouldIntake(openIssue(33, { labels: [{ name: 'story' }, { name: 'bug' }] }), typed),
+    ).toBe(false);
+    expect(shouldIntake(openIssue(34, { labels: [{ name: 'epic' }] }), typed)).toBe(false);
+    expect(
+      shouldIntake(openIssue(35, { labels: [{ name: 'epic' }, { name: 'story' }] }), typed),
+    ).toBe(false);
+    expect(shouldIntake(openIssue(36, { labels: [{ name: 'enhancement' }] }), typed)).toBe(false);
+
+    const legacy = policy({ intake: { mode: 'labeled', require_labels: [], issue_edit: 'warn' } });
+    expect(legacy.intake.enforce_type_labels).toBe(false);
+    expect(shouldIntake(openIssue(37, { labels: [{ name: 'enhancement' }] }), legacy)).toBe(true);
+    expect(
+      shouldIntake(
+        openIssue(38, { labels: [{ name: 'story' }] }),
+        policy({ intake: { mode: 'labeled', require_labels: ['story'], issue_edit: 'warn' } }),
+      ),
+    ).toBe(true);
+    expect(
+      shouldIntake(
+        openIssue(41, { labels: [{ name: 'story' }, { name: 'bug' }] }),
+        policy({ intake: { mode: 'labeled', require_labels: ['story'], issue_edit: 'warn' } }),
+      ),
+    ).toBe(true);
+    const gated = policy({ intake: typedIntake({ require_labels: ['triage'] }) });
+    expect(shouldIntake(openIssue(39, { labels: [{ name: 'triage' }] }), gated)).toBe(false);
+    expect(
+      shouldIntake(openIssue(40, { labels: [{ name: 'triage' }, { name: 'bug' }] }), gated),
+    ).toBe(true);
   });
 
   it('parses all /bmad commands and enforces command_users', () => {
@@ -704,7 +777,14 @@ const identity = (cfg.tokenIdentities || {})[ghToken] || null;
 const viewerLogin = () => identity?.viewer || cfg.viewerLogin || 'github-actions[bot]';
 const commentAuthor = () => identity?.login || cfg.commentAuthorLogin || viewerLogin();
 const commentAssociation = () => identity?.authorAssociation || cfg.commentAuthorAssociation || 'NONE';
-const log = (args, stdin = null) => { cfg.calls.push({ cmd: 'gh', args, stdin, ghToken: ghToken || null }); save(); };
+const secretEnv = () => ({
+  AUTOPILOT_GITHUB_TOKEN: process.env.AUTOPILOT_GITHUB_TOKEN || null,
+  TICKET_SYNC_DEPLOY_KEY: process.env.TICKET_SYNC_DEPLOY_KEY || null,
+  BMAD_GH_GIT_TOKEN: process.env.BMAD_GH_GIT_TOKEN || null,
+  DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY || null,
+  OPENAI_API_KEY: process.env.OPENAI_API_KEY || null,
+});
+const log = (args, stdin = null) => { cfg.calls.push({ cmd: 'gh', args, stdin, ghToken: ghToken || null, secretEnv: secretEnv() }); save(); };
 log(args);
 if (cfg.ghDelayMs && ((args[0] === 'issue' && args[1] === 'view') || (args[0] === 'api' && args[1] === 'user'))) {
   const until = Date.now() + cfg.ghDelayMs;
@@ -795,6 +875,13 @@ if (args[0] === 'api') {
 }
 if (args[0] === 'api' && args[1] === 'graphql') {
   const query = opt('query') || args.join(' ');
+  if (query.includes('authorAssociation')) {
+    const num = Number((allOpts('-F').find((v) => v.startsWith('num=')) || opt('-F') || '').replace('num=', '') || opt('num') || 0);
+    if (cfg.authorAssociationErrors?.[String(num)]) fail(cfg.authorAssociationErrors[String(num)]);
+    const issue = cfg.issues.find((item) => Number(item.number) === num);
+    out((issue?.authorAssociation || 'NONE') + '\n');
+    process.exit(0);
+  }
   if (query.includes('CLOSED_EVENT')) {
     const num = Number((allOpts('-F').find((v) => v.startsWith('num=')) || opt('-F') || '').replace('num=', '') || opt('num') || 0);
     const pr = (cfg.mergedPrs || {})[num];
@@ -869,7 +956,14 @@ const args = process.argv.slice(2);
 const fail = (message) => { process.stderr.write(message + '\n'); process.exit(1); };
 const save = () => writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
 const stdin = readFileSync(0, 'utf8');
-cfg.calls.push({ cmd: 'uv', args, stdin });
+const secretEnv = () => ({
+  AUTOPILOT_GITHUB_TOKEN: process.env.AUTOPILOT_GITHUB_TOKEN || null,
+  TICKET_SYNC_DEPLOY_KEY: process.env.TICKET_SYNC_DEPLOY_KEY || null,
+  BMAD_GH_GIT_TOKEN: process.env.BMAD_GH_GIT_TOKEN || null,
+  DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY || null,
+  OPENAI_API_KEY: process.env.OPENAI_API_KEY || null,
+});
+cfg.calls.push({ cmd: 'uv', args, stdin, secretEnv: secretEnv() });
 save();
 const script = args.find((arg) => arg.endsWith('.py')) || '';
 const projectIndex = args.indexOf('--project-root');
@@ -1010,8 +1104,12 @@ cfg.codexCalls.push({
     DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY || null,
     OPENAI_API_KEY: process.env.OPENAI_API_KEY || null,
     CUSTOM_API_KEY: process.env.CUSTOM_API_KEY || null,
+    MODEL_AUTH: process.env.MODEL_AUTH || null,
     GH_TOKEN: process.env.GH_TOKEN || null,
     GITHUB_TOKEN: process.env.GITHUB_TOKEN || null,
+    AUTOPILOT_GITHUB_TOKEN: process.env.AUTOPILOT_GITHUB_TOKEN || null,
+    TICKET_SYNC_DEPLOY_KEY: process.env.TICKET_SYNC_DEPLOY_KEY || null,
+    BMAD_GH_GIT_TOKEN: process.env.BMAD_GH_GIT_TOKEN || null,
     HOME: process.env.HOME || null,
   },
 });
@@ -1152,6 +1250,30 @@ function makeProjectPolicy(overrides = {}) {
     `require_labels = ${JSON.stringify(p.intake.require_labels)}`,
     `issue_edit = "${p.intake.issue_edit}"`,
   );
+  if (p.intake.enforce_type_labels) {
+    sections.push('', '[intake.type_labels]');
+    for (const type of ['story', 'spike', 'bug', 'epic']) {
+      sections.push(`${type} = ${JSON.stringify(p.intake.type_labels[type])}`);
+    }
+  }
+  if (p.intake.triage && (p.intake.triage.mode !== 'off' || p.intake.triage.rules.length > 0)) {
+    sections.push(
+      '',
+      '[intake.triage]',
+      `mode = "${p.intake.triage.mode}"`,
+      `opt_in_labels = ${JSON.stringify(p.intake.triage.opt_in_labels)}`,
+      `author_associations = ${JSON.stringify(p.intake.triage.author_associations)}`,
+    );
+    for (const rule of p.intake.triage.rules) {
+      sections.push('', '[[intake.triage.rules]]', `type = "${rule.type}"`);
+      if (rule.title_contains?.length) {
+        sections.push(`title_contains = ${JSON.stringify(rule.title_contains)}`);
+      }
+      if (rule.body_contains?.length) {
+        sections.push(`body_contains = ${JSON.stringify(rule.body_contains)}`);
+      }
+    }
+  }
   sections.push('', '[consume]');
   for (const [key, value] of Object.entries(p.consume)) {
     sections.push(
@@ -2217,6 +2339,7 @@ describe('autopilot CLI boundary', () => {
       {
         DEEPSEEK_API_KEY: 'sk-deepseek-secret',
         OPENAI_API_KEY: 'sk-openai-secret',
+        TICKET_SYNC_DEPLOY_KEY: 'ssh-private-deploy-key-secret',
         RUNNER_TEMP: runnerTemp,
         BMAD_GH_AUTOPILOT_TMP_ROOT: '/tmp',
         XDG_CACHE_HOME: '/tmp',
@@ -2267,6 +2390,7 @@ describe('autopilot CLI boundary', () => {
     expect(call.configToml).not.toContain('sk-deepseek-secret');
     expect(call.env.DEEPSEEK_API_KEY).toBe('sk-deepseek-secret');
     expect(call.env.OPENAI_API_KEY).toBeNull();
+    expect(call.env.TICKET_SYNC_DEPLOY_KEY).toBeNull();
     const prompt = call.args.at(-1);
     expect(prompt).toMatch(/untrusted|不可信|data/i);
     expect(prompt).toContain('Body 3');
@@ -2494,6 +2618,774 @@ describe('autopilot CLI boundary', () => {
       .map((call) => JSON.parse(call.stdin || '{}').title);
     expect(addedTitles).toEqual(['New intake issue']);
   });
+
+  it('intakes mapped story/spike/bug labels and never creates a leaf for epic', () => {
+    const fixture = makeFixture({
+      policyOverrides: { mode: 'auto', intake: typedIntake() },
+      issues: [
+        openIssue(8, { title: 'Story label', labels: [{ name: 'story' }] }),
+        openIssue(9, { title: 'Spike alias', labels: [{ name: 'type:spike' }] }),
+        openIssue(10, { title: 'Bug label', labels: [{ name: 'bug' }] }),
+        openIssue(11, { title: 'Epic container', labels: [{ name: 'epic' }] }),
+        openIssue(12, {
+          title: 'Conflicting typed labels',
+          labels: [{ name: 'story' }, { name: 'bug' }],
+        }),
+      ],
+      tickets: [],
+    });
+    const result = fixture.run(['plan', '--now', NOW]);
+    expect(result.status, result.stderr).toBe(0);
+    const cfg = fixture.readConfig();
+    expect(cfg.tickets.map((ticket) => [ticket.tracker_id, ticket.type]).sort()).toEqual([
+      ['10', 'bug'],
+      ['8', 'story'],
+      ['9', 'spike'],
+    ]);
+    expect(cfg.tickets.some((ticket) => ticket.tracker_id === '11')).toBe(false);
+    expect(cfg.tickets.some((ticket) => ticket.tracker_id === '12')).toBe(false);
+    expect(result.json.actions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'container_skip',
+          issue: 11,
+          issue_type: 'epic',
+          applied: false,
+        }),
+        expect.objectContaining({
+          type: 'triage_skip',
+          issue: 12,
+          reason: 'type_conflict',
+          applied: false,
+        }),
+      ]),
+    );
+  });
+
+  it('triages opt-in unlabeled issues only for authorized authors and unique rules', () => {
+    const fixture = makeFixture({
+      policyOverrides: { mode: 'auto', intake: typedIntake() },
+      issues: [
+        openIssue(20, {
+          title: 'Bug: crash on start',
+          body: 'Stack trace follows',
+          authorAssociation: 'OWNER',
+          labels: [{ name: 'triage' }],
+        }),
+        openIssue(21, {
+          title: 'Bug: contributor report',
+          body: 'Stack trace follows',
+          authorAssociation: 'CONTRIBUTOR',
+          labels: [{ name: 'triage' }],
+        }),
+        openIssue(22, {
+          title: 'Question',
+          body: 'Nothing matches any deterministic rule',
+          authorAssociation: 'MEMBER',
+          labels: [{ name: 'triage' }],
+        }),
+        openIssue(23, {
+          title: 'Bug: without opt-in',
+          body: 'Stack trace follows',
+          authorAssociation: 'OWNER',
+          labels: [],
+        }),
+        openIssue(24, {
+          title: 'Bug: [spike] ambiguous match',
+          body: 'Stack trace follows',
+          authorAssociation: 'OWNER',
+          labels: [{ name: 'triage' }],
+        }),
+      ],
+      tickets: [],
+    });
+    const result = fixture.run(['plan', '--now', NOW]);
+    expect(result.status, result.stderr).toBe(0);
+    const cfg = fixture.readConfig();
+    expect(cfg.tickets.map((ticket) => [ticket.tracker_id, ticket.type])).toEqual([['20', 'bug']]);
+    const issue20 = cfg.issues.find((issue) => issue.number === 20);
+    expect(issue20.labels.map((label) => label.name)).toContain('bug');
+    expect(issue20.title).toBe('Bug: crash on start');
+    expect(issue20.body).toBe('Stack trace follows');
+    const triageComment = issue20.comments.find((comment) =>
+      comment.body.includes('bmad-gh-autopilot:triage'),
+    );
+    expect(triageComment).toBeTruthy();
+    expect(mainVisibleComment(triageComment.body)).toContain('补充类型标签');
+    expect(mainVisibleComment(triageComment.body)).toContain('bug');
+    expect(markerData(triageComment.body, 'triage')).toMatchObject({
+      type: 'bug',
+      label: 'bug',
+    });
+    for (const number of [21, 22, 23, 24]) {
+      const issue = cfg.issues.find((item) => item.number === number);
+      expect(issue.labels.map((label) => label.name)).toEqual(number === 23 ? [] : ['triage']);
+      expect(
+        issue.comments.some((comment) => comment.body.includes('bmad-gh-autopilot:triage')),
+      ).toBe(false);
+    }
+    expect(result.json.actions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'triage_assign',
+          issue: 20,
+          issue_type: 'bug',
+          applied: true,
+        }),
+        expect.objectContaining({
+          type: 'triage_skip',
+          issue: 21,
+          reason: 'unauthorized_author',
+          applied: false,
+        }),
+        expect.objectContaining({
+          type: 'triage_skip',
+          issue: 22,
+          reason: 'no_matching_rule',
+          applied: false,
+        }),
+        expect.objectContaining({
+          type: 'triage_skip',
+          issue: 24,
+          reason: 'ambiguous_rules',
+          applied: false,
+        }),
+      ]),
+    );
+    expect(
+      result.json.actions.some((action) => action.issue === 23 && action.type === 'triage_assign'),
+    ).toBe(false);
+  });
+
+  it('labels rule-inferred epic issues as containers without creating leaf tickets', () => {
+    const fixture = makeFixture({
+      policyOverrides: { mode: 'auto', intake: typedIntake() },
+      issues: [
+        openIssue(30, {
+          title: '[epic] Multi-part migration',
+          body: 'Split into several stories',
+          authorAssociation: 'OWNER',
+          labels: [{ name: 'triage' }],
+        }),
+        openIssue(31, { title: 'Explicit epic', labels: [{ name: 'epic' }] }),
+        openIssue(32, {
+          title: 'Conflicting epic leaf',
+          labels: [{ name: 'epic' }, { name: 'story' }],
+        }),
+      ],
+      tickets: [],
+    });
+    const result = fixture.run(['plan', '--now', NOW]);
+    expect(result.status, result.stderr).toBe(0);
+    const cfg = fixture.readConfig();
+    expect(cfg.tickets).toEqual([]);
+    const issue30 = cfg.issues.find((issue) => issue.number === 30);
+    expect(issue30.labels.map((label) => label.name)).toContain('epic');
+    const epicComment = issue30.comments.find((comment) =>
+      comment.body.includes('bmad-gh-autopilot:triage'),
+    );
+    expect(epicComment).toBeTruthy();
+    expect(mainVisibleComment(epicComment.body)).toContain('容器');
+    expect(mainVisibleComment(epicComment.body)).toContain('不会');
+    expect(result.json.actions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'triage_assign',
+          issue: 30,
+          issue_type: 'epic',
+          applied: true,
+        }),
+        expect.objectContaining({
+          type: 'container_skip',
+          issue: 31,
+          issue_type: 'epic',
+          applied: false,
+        }),
+        expect.objectContaining({ type: 'triage_skip', issue: 32, reason: 'type_conflict' }),
+      ]),
+    );
+  });
+
+  it('keeps observe read-only, assist approval-gated, auto consumable, and triage idempotent', () => {
+    const make = (mode) =>
+      makeFixture({
+        policyOverrides: { mode, intake: typedIntake() },
+        issues: [
+          openIssue(40, {
+            title: 'Bug: repeated crash',
+            body: 'Stack trace follows',
+            authorAssociation: 'OWNER',
+            labels: [{ name: 'triage' }],
+          }),
+        ],
+        tickets: [],
+      });
+
+    const observe = make('observe');
+    const observed = observe.run(['plan', '--now', NOW]);
+    expect(observed.status, observed.stderr).toBe(0);
+    const observedCfg = observe.readConfig();
+    expect(observedCfg.issues[0].labels).toEqual([{ name: 'triage' }]);
+    expect(observedCfg.issues[0].comments).toEqual([]);
+    expect(observedCfg.tickets).toEqual([]);
+    expect(observedCfg.calls.some((call) => call.cmd === 'uv' && call.args.includes('add'))).toBe(
+      false,
+    );
+    expect(observed.json.actions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'triage_assign', issue: 40, applied: false }),
+        expect.objectContaining({ type: 'intake_add', issue: 40, applied: false }),
+      ]),
+    );
+
+    const assist = make('assist');
+    const assistFirst = assist.run(['plan', '--now', NOW]);
+    expect(assistFirst.status, assistFirst.stderr).toBe(0);
+    expect(assistFirst.json.selected).toEqual([]);
+    let assisted = assist.readConfig();
+    expect(assisted.tickets.map((ticket) => [ticket.tracker_id, ticket.type])).toEqual([
+      ['40', 'bug'],
+    ]);
+    expect(assisted.issues[0].labels.map((label) => label.name)).toContain('bug');
+    const commentCount = assisted.issues[0].comments.length;
+    const addCount = assisted.calls.filter(
+      (call) => call.cmd === 'uv' && call.args.includes('add'),
+    ).length;
+    const assistSecond = assist.run(['plan', '--now', NOW]);
+    expect(assistSecond.status, assistSecond.stderr).toBe(0);
+    expect(assistSecond.json.selected).toEqual([]);
+    expect(assistSecond.json.queue).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ issue: 40, eligible: false, reason: 'assist_approval_required' }),
+      ]),
+    );
+    assisted = assist.readConfig();
+    expect(assisted.tickets).toHaveLength(1);
+    expect(assisted.issues[0].comments).toHaveLength(commentCount);
+    expect(
+      assisted.calls.filter((call) => call.cmd === 'uv' && call.args.includes('add')).length,
+    ).toBe(addCount);
+
+    const auto = make('auto');
+    const autoFirst = auto.run(['plan', '--now', NOW]);
+    expect(autoFirst.status, autoFirst.stderr).toBe(0);
+    expect(autoFirst.json.selected).toEqual(
+      expect.arrayContaining([expect.objectContaining({ issue: 40 })]),
+    );
+  }, 20000);
+
+  it('applies triage gates before any GitHub or ticket side effects', () => {
+    const gated = makeFixture({
+      policyOverrides: {
+        mode: 'auto',
+        intake: typedIntake({ require_labels: ['story'] }),
+      },
+      issues: [
+        openIssue(50, {
+          title: 'Bug: blocked by require_labels',
+          body: 'Stack trace follows',
+          authorAssociation: 'OWNER',
+          labels: [{ name: 'triage' }],
+        }),
+      ],
+      tickets: [],
+    });
+    const gatedResult = gated.run(['plan', '--now', NOW]);
+    expect(gatedResult.status, gatedResult.stderr).toBe(0);
+    const gatedCfg = gated.readConfig();
+    expect(gatedCfg.issues[0].labels).toEqual([{ name: 'triage' }]);
+    expect(gatedCfg.issues[0].comments).toEqual([]);
+    expect(gatedCfg.tickets).toEqual([]);
+    expect(
+      gatedCfg.calls.some(
+        (call) => call.cmd === 'gh' && call.args[0] === 'issue' && call.args[1] === 'edit',
+      ),
+    ).toBe(false);
+    expect(gatedCfg.calls.some((call) => call.cmd === 'uv' && call.args.includes('add'))).toBe(
+      false,
+    );
+    expect(
+      gatedResult.json.actions.some(
+        (action) => action.issue === 50 && ['triage_assign', 'triage_skip'].includes(action.type),
+      ),
+    ).toBe(false);
+
+    const ignored = makeFixture({
+      policyOverrides: { mode: 'auto', intake: typedIntake() },
+      issues: [
+        openIssue(51, {
+          title: 'Bug: no explicit opt-in',
+          body: 'Stack trace follows',
+          authorAssociation: 'OWNER',
+          labels: [],
+        }),
+      ],
+      tickets: [],
+    });
+    const ignoredResult = ignored.run(['plan', '--now', NOW]);
+    expect(ignoredResult.status, ignoredResult.stderr).toBe(0);
+    const ignoredCfg = ignored.readConfig();
+    expect(ignoredCfg.issues[0].labels).toEqual([]);
+    expect(ignoredCfg.issues[0].comments).toEqual([]);
+    expect(ignoredCfg.tickets).toEqual([]);
+    expect(
+      ignoredResult.json.actions.some(
+        (action) => action.issue === 51 && ['triage_assign', 'triage_skip'].includes(action.type),
+      ),
+    ).toBe(false);
+  });
+
+  it('preserves an existing human type label on an opt-in issue', () => {
+    const fixture = makeFixture({
+      policyOverrides: { mode: 'auto', intake: typedIntake() },
+      issues: [
+        openIssue(52, {
+          title: '[bug] human labeled story',
+          body: 'Stack trace follows',
+          authorAssociation: 'OWNER',
+          labels: [{ name: 'triage' }, { name: 'story' }],
+        }),
+      ],
+      tickets: [],
+    });
+    const result = fixture.run(['plan', '--now', NOW]);
+    expect(result.status, result.stderr).toBe(0);
+    const cfg = fixture.readConfig();
+    const labels = cfg.issues[0].labels.map((label) => label.name);
+    expect(labels).toContain('story');
+    expect(labels).not.toContain('bug');
+    expect(cfg.tickets.map((ticket) => [ticket.tracker_id, ticket.type])).toEqual([
+      ['52', 'story'],
+    ]);
+    expect(
+      cfg.issues[0].comments.some((comment) => comment.body.includes('bmad-gh-autopilot:triage')),
+    ).toBe(false);
+    expect(
+      result.json.actions.some((action) => action.issue === 52 && action.type === 'triage_assign'),
+    ).toBe(false);
+  });
+
+  it('keeps triage read-only under auto --dry-run', () => {
+    const fixture = makeFixture({
+      policyOverrides: { mode: 'auto', intake: typedIntake() },
+      issues: [
+        openIssue(53, {
+          title: 'Bug: dry run',
+          body: 'Stack trace follows',
+          authorAssociation: 'OWNER',
+          labels: [{ name: 'triage' }],
+        }),
+      ],
+      tickets: [],
+    });
+    const result = fixture.run(['plan', '--dry-run', '--now', NOW]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.dry_run).toBe(true);
+    const cfg = fixture.readConfig();
+    expect(cfg.issues[0].labels).toEqual([{ name: 'triage' }]);
+    expect(cfg.issues[0].comments).toEqual([]);
+    expect(cfg.tickets).toEqual([]);
+    expect(
+      cfg.calls.some(
+        (call) =>
+          call.cmd === 'gh' &&
+          ((call.args[0] === 'issue' && ['edit', 'comment'].includes(call.args[1])) ||
+            (call.args[0] === 'label' && call.args[1] === 'create')),
+      ),
+    ).toBe(false);
+    expect(cfg.calls.some((call) => call.cmd === 'uv' && call.args.includes('add'))).toBe(false);
+    expect(result.json.actions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'triage_assign', issue: 53, applied: false }),
+        expect.objectContaining({ type: 'intake_add', issue: 53, applied: false }),
+      ]),
+    );
+  });
+
+  it('treats more than one matching rule as ambiguous even for the same type', () => {
+    const fixture = makeFixture({
+      policyOverrides: {
+        mode: 'auto',
+        intake: typedIntake({
+          triage: {
+            mode: 'opt_in',
+            opt_in_labels: ['triage'],
+            author_associations: ['OWNER'],
+            rules: [
+              { type: 'bug', title_contains: ['crash'] },
+              { type: 'bug', body_contains: ['stack trace'] },
+            ],
+          },
+        }),
+      },
+      issues: [
+        openIssue(54, {
+          title: 'Crash at startup',
+          body: 'Stack trace follows',
+          authorAssociation: 'OWNER',
+          labels: [{ name: 'triage' }],
+        }),
+      ],
+      tickets: [],
+    });
+    const result = fixture.run(['plan', '--now', NOW]);
+    expect(result.status, result.stderr).toBe(0);
+    const cfg = fixture.readConfig();
+    expect(cfg.issues[0].labels).toEqual([{ name: 'triage' }]);
+    expect(cfg.issues[0].comments).toEqual([]);
+    expect(cfg.tickets).toEqual([]);
+    expect(result.json.actions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'triage_skip',
+          issue: 54,
+          reason: 'ambiguous_rules',
+          applied: false,
+        }),
+      ]),
+    );
+  });
+
+  it('recovers from triage audit comment failure and retries without partial state', () => {
+    const fixture = makeFixture({
+      policyOverrides: { mode: 'assist', intake: typedIntake() },
+      issues: [
+        openIssue(55, {
+          title: 'Bug: audit comment failure',
+          body: 'Stack trace follows',
+          authorAssociation: 'OWNER',
+          labels: [{ name: 'triage' }],
+        }),
+      ],
+      tickets: [],
+    });
+    const cfg = fixture.readConfig();
+    cfg.failOnComment = 'bmad-gh-autopilot:triage';
+    writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
+
+    const failed = fixture.run(['plan', '--now', NOW]);
+    expect(failed.status, failed.stderr).toBe(0);
+    expect(failed.json.warnings.join('\n')).toMatch(/Triage comment failed/);
+    let after = fixture.readConfig();
+    expect(after.issues[0].labels).toEqual([{ name: 'triage' }]);
+    expect(after.issues[0].comments).toEqual([]);
+    expect(after.tickets).toEqual([]);
+    expect(failed.json.actions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'triage_skip',
+          issue: 55,
+          reason: 'comment_failed',
+          applied: false,
+        }),
+      ]),
+    );
+
+    const retryCfg = fixture.readConfig();
+    delete retryCfg.failOnComment;
+    writeFileSync(fixture.cfgPath, JSON.stringify(retryCfg, null, 2));
+    const retried = fixture.run(['plan', '--now', NOW]);
+    expect(retried.status, retried.stderr).toBe(0);
+    after = fixture.readConfig();
+    expect(after.issues[0].labels.map((label) => label.name)).toContain('bug');
+    expect(after.tickets.map((ticket) => [ticket.tracker_id, ticket.type])).toEqual([
+      ['55', 'bug'],
+    ]);
+    expect(
+      after.issues[0].comments.filter((comment) =>
+        comment.body.includes('bmad-gh-autopilot:triage'),
+      ),
+    ).toHaveLength(1);
+
+    const repeated = fixture.run(['plan', '--now', NOW]);
+    expect(repeated.status, repeated.stderr).toBe(0);
+    after = fixture.readConfig();
+    expect(after.tickets).toHaveLength(1);
+    expect(
+      after.issues[0].comments.filter((comment) =>
+        comment.body.includes('bmad-gh-autopilot:triage'),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('handles author-association failures per issue and recovers marker-backed labels', () => {
+    const failing = makeFixture({
+      policyOverrides: { mode: 'auto', intake: typedIntake() },
+      issues: [
+        openIssue(56, {
+          title: 'Bug: lookup failure',
+          body: 'Stack trace follows',
+          authorAssociation: 'OWNER',
+          labels: [{ name: 'triage' }],
+        }),
+        openIssue(57, {
+          title: 'Bug: unaffected issue',
+          body: 'Stack trace follows',
+          authorAssociation: 'OWNER',
+          labels: [{ name: 'triage' }],
+        }),
+      ],
+      tickets: [],
+    });
+    const failingCfg = failing.readConfig();
+    failingCfg.authorAssociationErrors = { 56: 'simulated GraphQL failure' };
+    writeFileSync(failing.cfgPath, JSON.stringify(failingCfg, null, 2));
+    const result = failing.run(['plan', '--now', NOW]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.warnings.join('\n')).toMatch(/Triage author lookup failed for issue #56/);
+    expect(result.json.actions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'triage_skip',
+          issue: 56,
+          reason: 'author_lookup_failed',
+        }),
+      ]),
+    );
+    const failedCfg = failing.readConfig();
+    expect(failedCfg.issues.find((issue) => issue.number === 56).labels).toEqual([
+      { name: 'triage' },
+    ]);
+    expect(failedCfg.tickets.map((ticket) => ticket.tracker_id)).toEqual(['57']);
+
+    const issue = openIssue(58, {
+      title: 'Bug: marker recovery',
+      body: 'Stack trace follows',
+      authorAssociation: 'OWNER',
+      labels: [{ name: 'triage' }],
+    });
+    issue.comments = [
+      botComment(
+        700,
+        marker('triage', {
+          version: 1,
+          issue: 58,
+          type: 'bug',
+          label: 'bug',
+          source_hash: issueContentHash(issue),
+          assigned_at: '2026-12-24T00:00:00Z',
+        }),
+      ),
+    ];
+    const recovery = makeFixture({
+      policyOverrides: { mode: 'assist', intake: typedIntake() },
+      issues: [issue],
+      tickets: [],
+    });
+    const recovered = recovery.run(['plan', '--now', NOW]);
+    expect(recovered.status, recovered.stderr).toBe(0);
+    const recoveredCfg = recovery.readConfig();
+    expect(recoveredCfg.issues[0].labels.map((label) => label.name)).toContain('bug');
+    expect(recoveredCfg.tickets.map((ticket) => [ticket.tracker_id, ticket.type])).toEqual([
+      ['58', 'bug'],
+    ]);
+    expect(
+      recoveredCfg.issues[0].comments.filter((comment) =>
+        comment.body.includes('bmad-gh-autopilot:triage'),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('matches body-only triage rules and uses the configured primary alias', () => {
+    const fixture = makeFixture({
+      policyOverrides: {
+        mode: 'auto',
+        intake: typedIntake({
+          type_labels: {
+            story: ['story'],
+            spike: ['spike'],
+            bug: ['defect'],
+            epic: ['epic'],
+          },
+          triage: {
+            mode: 'opt_in',
+            opt_in_labels: ['triage'],
+            author_associations: ['OWNER'],
+            rules: [{ type: 'bug', body_contains: ['stack trace'] }],
+          },
+        }),
+      },
+      issues: [
+        openIssue(59, {
+          title: 'Unexpected shutdown',
+          body: 'Stack trace follows the shutdown',
+          authorAssociation: 'OWNER',
+          labels: [{ name: 'triage' }],
+        }),
+      ],
+      tickets: [],
+    });
+    const result = fixture.run(['plan', '--now', NOW]);
+    expect(result.status, result.stderr).toBe(0);
+    const cfg = fixture.readConfig();
+    expect(cfg.issues[0].labels.map((label) => label.name)).toContain('defect');
+    const triageComment = cfg.issues[0].comments.find((comment) =>
+      comment.body.includes('bmad-gh-autopilot:triage'),
+    );
+    expect(triageComment).toBeTruthy();
+    expect(markerData(triageComment.body, 'triage')).toMatchObject({
+      type: 'bug',
+      label: 'defect',
+    });
+    expect(cfg.tickets.map((ticket) => [ticket.tracker_id, ticket.type])).toEqual([['59', 'bug']]);
+  });
+
+  it('rejects configured status-label collisions before any side effects', () => {
+    const fixture = makeFixture({
+      policyOverrides: {
+        mode: 'auto',
+        intake: typedIntake({
+          type_labels: {
+            story: ['queued'],
+            spike: ['spike'],
+            bug: ['bug'],
+            epic: ['epic'],
+          },
+        }),
+      },
+      issues: [openIssue(3)],
+      tickets: [],
+    });
+    writeFileSync(
+      join(fixture.project, '_bmad/custom/ticketing-store-config.toml'),
+      '[tickets]\nstore = "github"\n[tickets.status]\nbacklog = "queued"\n',
+    );
+    const result = fixture.run(['plan', '--now', NOW]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/overlap|status label/i);
+    expect(
+      fixture
+        .readConfig()
+        .calls.some(
+          (call) => call.cmd === 'gh' && call.args[0] === 'issue' && call.args[1] === 'edit',
+        ),
+    ).toBe(false);
+  });
+
+  it('isolates automation, deploy, and model secrets from child processes and reports', () => {
+    const runnerTemp = makeSafeTestRoot('secret-boundary-');
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: { file: 'src/secret-isolated.txt', content: 'isolated\n' },
+    });
+    const sentinels = {
+      AUTOPILOT_GITHUB_TOKEN: 'gh-automation-sentinel',
+      TICKET_SYNC_DEPLOY_KEY: 'ssh-deploy-key-sentinel',
+      DEEPSEEK_API_KEY: 'model-key-sentinel',
+    };
+    const plan = fixture.run(['plan', '--now', NOW], sentinels);
+    expect(plan.status, plan.stderr).toBe(0);
+    for (const value of Object.values(sentinels)) {
+      expect(plan.stdout).not.toContain(value);
+      expect(plan.stderr).not.toContain(value);
+      expect(JSON.stringify(plan.json)).not.toContain(value);
+    }
+    for (const call of fixture.readConfig().calls) {
+      if (!['gh', 'uv'].includes(call.cmd)) continue;
+      expect(call.secretEnv).toEqual({
+        AUTOPILOT_GITHUB_TOKEN: null,
+        TICKET_SYNC_DEPLOY_KEY: null,
+        BMAD_GH_GIT_TOKEN: null,
+        DEEPSEEK_API_KEY: null,
+        OPENAI_API_KEY: null,
+      });
+    }
+
+    const selected = plan.json.selected[0];
+    expect(selected.issue).toBe(3);
+    const consumed = fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', selected.run_id],
+      {
+        ...sentinels,
+        RUNNER_TEMP: runnerTemp,
+        BMAD_GH_AUTOPILOT_TMP_ROOT: '/tmp',
+        XDG_CACHE_HOME: '/tmp',
+        TMPDIR: '/tmp',
+      },
+    );
+    expect(consumed.status, consumed.stderr).toBe(0);
+    for (const value of Object.values(sentinels)) {
+      expect(consumed.stdout).not.toContain(value);
+      expect(consumed.stderr).not.toContain(value);
+      expect(JSON.stringify(consumed.json)).not.toContain(value);
+    }
+    const cfg = fixture.readConfig();
+    for (const call of cfg.calls) {
+      if (!['gh', 'uv'].includes(call.cmd)) continue;
+      expect(call.secretEnv).toEqual({
+        AUTOPILOT_GITHUB_TOKEN: null,
+        TICKET_SYNC_DEPLOY_KEY: null,
+        BMAD_GH_GIT_TOKEN: null,
+        DEEPSEEK_API_KEY: null,
+        OPENAI_API_KEY: null,
+      });
+    }
+    for (const call of cfg.codexCalls) {
+      expect(call.env.AUTOPILOT_GITHUB_TOKEN).toBeNull();
+      expect(call.env.TICKET_SYNC_DEPLOY_KEY).toBeNull();
+      expect(call.env.BMAD_GH_GIT_TOKEN).toBeNull();
+      expect(call.env.DEEPSEEK_API_KEY).toBe('model-key-sentinel');
+    }
+  }, 20000);
+
+  it('keeps custom model-key environment names out of git subprocesses', () => {
+    const runnerTemp = makeSafeTestRoot('custom-model-secret-git-');
+    const basePolicy = policy();
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: {
+        mode: 'auto',
+        models: {
+          roles: basePolicy.models.roles,
+          profiles: {
+            deepseek: {
+              ...basePolicy.models.profiles.deepseek,
+              api_key_env: 'MODEL_AUTH',
+            },
+          },
+        },
+      },
+      codex: { file: 'src/custom-secret-safe.txt', content: 'isolated\n' },
+    });
+    const realGit = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
+    const gitLog = join(fixture.root, 'git-secret-env.log');
+    writeFileSync(
+      join(fixture.bin, 'git'),
+      `#!/bin/sh\nif [ -n "$MODEL_AUTH" ]; then printf 'present\\n' >> "$GIT_ENV_LOG"; else printf 'absent\\n' >> "$GIT_ENV_LOG"; fi\nexec "${realGit}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    chmodSync(join(fixture.bin, 'git'), 0o755);
+    const env = {
+      MODEL_AUTH: 'custom-model-secret-sentinel',
+      GIT_ENV_LOG: gitLog,
+    };
+    const plan = fixture.run(['plan', '--now', NOW], env);
+    expect(plan.status, plan.stderr).toBe(0);
+    const planGitLines = readFileSync(gitLog, 'utf8').trim().split('\n').filter(Boolean);
+    expect(planGitLines.length).toBeGreaterThan(0);
+    expect(planGitLines.every((line) => line === 'absent')).toBe(true);
+
+    const selected = plan.json.selected[0];
+    writeFileSync(gitLog, '');
+    const consumed = fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', selected.run_id],
+      {
+        ...env,
+        RUNNER_TEMP: runnerTemp,
+        BMAD_GH_AUTOPILOT_TMP_ROOT: '/tmp',
+        XDG_CACHE_HOME: '/tmp',
+        TMPDIR: '/tmp',
+      },
+    );
+    expect(consumed.status, consumed.stderr).toBe(0);
+    const consumeGitLines = readFileSync(gitLog, 'utf8').trim().split('\n').filter(Boolean);
+    expect(consumeGitLines.length).toBeGreaterThan(0);
+    expect(consumeGitLines.every((line) => line === 'absent')).toBe(true);
+    expect(fixture.readConfig().codexCalls[0].env.MODEL_AUTH).toBe('custom-model-secret-sentinel');
+    expect(consumed.stdout).not.toContain('custom-model-secret-sentinel');
+    expect(consumed.stderr).not.toContain('custom-model-secret-sentinel');
+  }, 20000);
 
   it('reports issue edits according to sync/warn/pause instead of silently overwriting', () => {
     const editComment = (hash = 'old-hash') =>

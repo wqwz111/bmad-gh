@@ -208,10 +208,11 @@ The workflow, `./assets/bmad-story-sync.yml`, triggers when an issue is closed a
    cp "{skill-root}/assets/bmad-story-sync.yml" .github/workflows/bmad-story-sync.yml
    cp "{skill-root}/scripts/sync-github-status.mjs" .github/scripts/bmad-story-sync.mjs
    ```
-4. **Check BMad is committed:** `git ls-files _bmad/scripts/resolve_config.py _bmad/method/scripts/tickets.py
+4. **受保护 `main` 的可选 Deploy Key：** 当仓库要求对 `main` 强制 PR、必需检查或对话解决时，添加仅有该仓库写权限的 Deploy Key，把其 SSH 私钥存入 Actions secret `TICKET_SYNC_DEPLOY_KEY`，并将该 Deploy Key 加入 `Protect main` 规则集（ruleset）bypass 列表。workflow 把 secret 作为 `ssh-key` 传给 `actions/checkout`，随后通过 SSH 推送；未配置 secret 时保持现有 `GITHUB_TOKEN`/HTTPS 行为。不要把私钥写入文件、日志、artifact 或提交信息；怀疑泄露时应轮换或撤销密钥，并同步更新 secret 与规则集 bypass。
+5. **Check BMad is committed:** `git ls-files _bmad/scripts/resolve_config.py _bmad/method/scripts/tickets.py
    _bmad/custom/ticketing-store-config.toml` must list all three. Name any that is missing: the workflow fails without
    it.
-5. Report:
+6. Report:
    ```
    Installed .github/workflows/bmad-story-sync.yml and .github/scripts/bmad-story-sync.mjs
 
@@ -219,6 +220,7 @@ The workflow, `./assets/bmad-story-sync.yml`, triggers when an issue is closed a
      - Marks the ticket whose tracker_id is the issue done, when a merged PR closed it
      - Removes the issue's status label (also on a closed issue that is not a ticket)
      - Commits and pushes the ticket file to main
+     - 配置 TICKET_SYNC_DEPLOY_KEY 时使用 SSH Deploy Key；未配置时保持 GITHUB_TOKEN/HTTPS
      - Warns, and writes nothing, when the issue closed without a merged PR
 
    Commit both files, and BMad's _bmad/ folder with _bmad/custom/ticketing-store-config.toml. Story Sync
