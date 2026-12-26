@@ -35,7 +35,7 @@
 
 以下情况会限制或打断单次自动尝试，但不立即要求人工决定：
 
-- 并发、每日上限、调度窗口或退避时间未到属于排队与背压，系统等待下一窗口或下一次计划。
+- 并发、每日真实尝试上限、调度窗口或退避时间未到属于排队与背压，系统等待下一窗口或下一次计划；`pr-<n>` / `pr-<n>-<attempt>` 合成 CI/关闭失败 marker 不占每日额度。
 - guardrail 违反或 CI 失败/超时在剩余尝试内进入自动重试：引擎把 issue 退回 `backlog`，按 `retry_backoff_minutes` 退避，并在下一轮重新领取。
 - 合并前 head 变化会跳过当次 `auto_merge`；后续计划重新读取 head、CI 与合并状态，只有新 head 仍满足全部条件才会合并。
 - PR 冲突会阻止自动合并并记录冲突生命周期；若分支状态恢复为可合并，后续计划可重新评估。
@@ -69,10 +69,10 @@
 | 字段或属性 | 对自主执行与人工闸门的作用 |
 |---|---|
 | `mode` | `observe` 只计划与同步，不修改 issue、不消费；`assist` 仅消费授权 `/bmad run` 的 issue；`auto` 才在策略窗口与 guardrails 内自动消费。 |
-| `consume.auto_merge` | 默认 `false`，交付停在 PR 等待人工合并；显式设为 `true` 后，仅在 CI 绿灯、可信作者、非 draft、无冲突、路径 guardrails 与 head 重验均通过时自动合并。 |
+| `consume.auto_merge` | 默认 `false`，交付停在 PR 等待人工合并；显式设为 `true` 后，仅在 CI 绿灯、同仓库且分支匹配、可信所有权（已知 Autopilot 登录/可信 bot，或关联该 issue 的可信 succeeded run marker；策略 hash 变化不否定历史 PR）、非 draft、无冲突、路径 guardrails 与 head 重验均通过时自动合并。 |
 | `consume.require_ci_green` | 保守默认 `true`；受控无人值守要求 CI 绿灯，自动合并前仍会重新读取 CI 与合并状态。 |
 | `consume.allowed_paths`、`forbid_paths`、`max_changed_files` | 限制可自动修改的范围与规模；违反时本次交付失败并进入失败恢复，无法自动重试时转人工。 |
-| `consume.max_parallel`、`max_daily_runs`、`max_attempts`、`lease_ttl_minutes`、`execution_timeout_minutes` | 限制并发、每日运行、重试、租约与执行预算，防止失控或重复消费。 |
+| `consume.max_parallel`、`max_daily_runs`、`max_attempts`、`lease_ttl_minutes`、`execution_timeout_minutes` | 限制并发、每日真实 consume 尝试（lease/run 按 `run_id` 去重，排除 `pr-*` 合成失败 marker）、重试、租约与执行预算，防止失控或重复消费。 |
 | `consume.exclude_labels` | 命中列表中的标签时阻断自动消费；安装模板包含 `needs-human`，但该阻断依赖于它仍在策略列表中。 |
 | `models.roles`、`models.profiles` | 指定 triage/plan/implement/review 使用的 profile；模型密钥只注入 consume，review 阶段使用对应 `review_model`。 |
 | `schedule` | 限制自动执行的时间窗、周期与窗口外动作；高峰或窗口外按策略暂停。 |

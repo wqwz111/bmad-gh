@@ -2666,6 +2666,9 @@ describe('autopilot CLI boundary', () => {
         mergeable: 'MERGEABLE',
         mergeStateStatus: 'CLEAN',
         headRefName: 'story/1.1-story-1-1',
+        isCrossRepository: false,
+        headRepositoryOwner: { login: 'acme' },
+        author: { login: 'github-actions[bot]' },
         baseRefName: 'main',
         body: 'Closes #3',
         title: 'Story 1.1',
@@ -2716,6 +2719,9 @@ describe('autopilot CLI boundary', () => {
         mergeable: 'MERGEABLE',
         mergeStateStatus: 'CLEAN',
         headRefName: 'story/1.1-story-1-1',
+        isCrossRepository: false,
+        headRepositoryOwner: { login: 'acme' },
+        author: { login: 'github-actions[bot]' },
         baseRefName: 'main',
         body: 'Closes #3',
         title: 'Story 1.1',
@@ -3287,6 +3293,327 @@ describe('Autopilot PR CI 自动修复与分支刷新', () => {
     expect(
       (issue.comments ?? []).some((comment) => comment.body.includes('CI failed on PR #93')),
     ).toBe(false);
+  });
+
+  it('策略 hash 变更后仍信任可信 succeeded run 证据，并拒绝无证据、缺作者、跨仓库和分支不匹配', () => {
+    const oldPolicyHash = '0'.repeat(64);
+    const successComment = (prNumber) =>
+      botComment(
+        'IC_old_policy_success',
+        marker('run', {
+          version: 1,
+          run_id: 'autopilot-3-1-331366d1',
+          status: 'succeeded',
+          attempt: 1,
+          pr: prNumber,
+          finished_at: '2026-12-24T18:20:00Z',
+          policy_hash: oldPolicyHash,
+        }),
+      );
+    const makePrFixture = ({ author = 'wqwz111', comments = [], prOverrides = {} } = {}) => {
+      const issue = reviewIssue();
+      issue.comments = comments;
+      const fixture = makeFixture({
+        policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+        issues: [issue],
+        tickets: [reviewTicket()],
+      });
+      const cfg = fixture.readConfig();
+      cfg.prs = [
+        openPr(94, branch, 'sha-ci-old', {
+          author: author === null ? null : { login: author },
+          statusCheckRollup: [
+            {
+              __typename: 'CheckRun',
+              name: 'unit-tests',
+              status: 'COMPLETED',
+              conclusion: 'FAILURE',
+            },
+          ],
+          ...prOverrides,
+        }),
+      ];
+      writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
+      return fixture;
+    };
+    const runPlan = (fixture) =>
+      fixture.run([
+        'plan',
+        '--now',
+        NOW,
+        '--event-type',
+        'check_suite',
+        '--event-path',
+        writeCheckSuiteEvent(fixture),
+      ]);
+
+    const trusted = makePrFixture({ comments: [successComment(94)] });
+    const trustedResult = runPlan(trusted);
+    expect(trustedResult.status, trustedResult.stderr).toBe(0);
+    expect(trustedResult.json.prs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ number: 94, issue: 3, ci: 'failed', action: 'retry' }),
+      ]),
+    );
+    expect(trustedResult.json.lifecycle).toEqual(
+      expect.arrayContaining([expect.objectContaining({ type: 'ci_retry', pr: 94, issue: 3 })]),
+    );
+    const trustedIssue = trusted.readConfig().issues[0];
+    expect(trustedIssue.labels.map((label) => label.name)).toContain('backlog');
+    expect(
+      trustedIssue.comments.some(
+        (comment) =>
+          markerData(comment.body, 'run')?.run_id === 'pr-94-1' &&
+          markerData(comment.body, 'run')?.failure_kind === 'ci_failed',
+      ),
+    ).toBe(true);
+
+    const rejectedCases = [
+      ['无 succeeded run 证据', { author: 'wqwz111' }],
+      ['PR 缺失作者且无证据', { author: null }],
+      [
+        '跨仓库 PR 即使有证据',
+        {
+          comments: [successComment(94)],
+          prOverrides: {
+            isCrossRepository: true,
+            headRepositoryOwner: { login: 'outsider' },
+          },
+        },
+      ],
+      [
+        '已知 Autopilot 作者但分支不匹配',
+        { author: 'github-actions[bot]', prOverrides: { headRefName: 'story/9.9-wrong' } },
+      ],
+      [
+        '成功运行证据但分支不匹配',
+        { comments: [successComment(94)], prOverrides: { headRefName: 'story/9.9-wrong' } },
+      ],
+    ];
+    for (const [name, options] of rejectedCases) {
+      const fixture = makePrFixture(options);
+      const result = runPlan(fixture);
+      expect(result.status, `${name}: ${result.stderr}`).toBe(0);
+      expect(result.json.prs, name).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            number: 94,
+            action: 'skip',
+            reasons: expect.arrayContaining(['PR is not owned by this Autopilot policy']),
+          }),
+        ]),
+      );
+      expect(result.json.lifecycle, name).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ type: 'ci_ignored_untrusted', pr: 94, applied: false }),
+        ]),
+      );
+      const issue = fixture.readConfig().issues[0];
+      expect(
+        issue.labels.map((label) => label.name),
+        name,
+      ).toContain('review');
+      expect(
+        issue.labels.map((label) => label.name),
+        name,
+      ).not.toContain('backlog');
+      expect(
+        (issue.comments ?? []).some((comment) => {
+          const data = markerData(comment.body, 'run');
+          return data?.run_id === 'pr-94-1' || data?.failure_kind === 'ci_failed';
+        }),
+        name,
+      ).toBe(false);
+    }
+  }, 20000);
+
+  it('同一真实 run_id 在 lease 与 run marker 间去重，且不把 pr-* 合成失败 marker 计入每日上限', () => {
+    const comments = [
+      botComment(
+        'IC_lease_1',
+        marker('lease', {
+          version: 1,
+          run_id: 'autopilot-3-1-11111111',
+          status: 'claimed',
+          attempt: 1,
+          created_at: '2026-12-24T16:30:00Z',
+          expires_at: '2026-12-24T17:30:00Z',
+        }),
+      ),
+      botComment(
+        'IC_run_1',
+        marker('run', {
+          version: 1,
+          run_id: 'autopilot-3-1-11111111',
+          status: 'failed',
+          failure_kind: 'execution_failed',
+          attempt: 1,
+          started_at: '2026-12-24T16:30:00Z',
+          retry_after: '2026-12-24T16:50:00Z',
+        }),
+      ),
+      botComment(
+        'IC_lease_2',
+        marker('lease', {
+          version: 1,
+          run_id: 'autopilot-3-2-22222222',
+          status: 'claimed',
+          attempt: 2,
+          created_at: '2026-12-24T17:30:00Z',
+          expires_at: '2026-12-24T18:30:00Z',
+        }),
+      ),
+      botComment(
+        'IC_run_2',
+        marker('run', {
+          version: 1,
+          run_id: 'autopilot-3-2-22222222',
+          status: 'failed',
+          failure_kind: 'execution_failed',
+          attempt: 2,
+          started_at: '2026-12-24T17:30:00Z',
+          retry_after: '2026-12-24T17:50:00Z',
+        }),
+      ),
+      ...[1, 2].map((attempt) =>
+        botComment(
+          `IC_ci_failure_${attempt}`,
+          marker('run', {
+            version: 1,
+            run_id: `pr-9-${attempt}`,
+            status: 'failed',
+            failure_kind: 'ci_failed',
+            attempt,
+            started_at: `2026-12-24T18:${String(attempt * 10).padStart(2, '0')}:00Z`,
+            retry_after: '2026-12-24T18:45:00Z',
+            pr: 9,
+          }),
+        ),
+      ),
+      botComment(
+        'IC_pr_closed',
+        marker('run', {
+          version: 1,
+          run_id: 'pr-9',
+          status: 'failed',
+          failure_kind: 'pr_closed_unmerged',
+          attempt: 2,
+          started_at: '2026-12-24T18:30:00Z',
+          retry_after: '2026-12-24T18:50:00Z',
+          pr: 9,
+        }),
+      ),
+    ];
+    const fixture = makeFixture({
+      issues: [openIssue(3, { comments })],
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-demo.md',
+          title: 'Story 1.1',
+          tracker_id: '3',
+          tracker_status: 'backlog',
+          assignee: '',
+          state: 'backlog',
+        },
+      ],
+    });
+    const result = fixture.run(['plan', '--now', NOW]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.queue.find((item) => item.issue === 3)).toMatchObject({
+      attempt: 3,
+      reason: 'ready',
+      selected: true,
+    });
+    expect(result.json.selected.map((item) => item.issue)).toEqual([3]);
+  });
+
+  it('真实 autopilot-* 运行仍计入每日上限，并保留同 run_id 去重', () => {
+    const comments = [
+      botComment(
+        'IC_real_lease_1',
+        marker('lease', {
+          version: 1,
+          run_id: 'autopilot-3-1-aaaa1111',
+          status: 'claimed',
+          attempt: 1,
+          created_at: '2026-12-24T16:30:00Z',
+          expires_at: '2026-12-24T17:30:00Z',
+        }),
+      ),
+      botComment(
+        'IC_real_run_1',
+        marker('run', {
+          version: 1,
+          run_id: 'autopilot-3-1-aaaa1111',
+          status: 'failed',
+          failure_kind: 'execution_failed',
+          attempt: 1,
+          started_at: '2026-12-24T16:30:00Z',
+          retry_after: '2026-12-24T16:50:00Z',
+        }),
+      ),
+      botComment(
+        'IC_real_run_2',
+        marker('run', {
+          version: 1,
+          run_id: 'autopilot-3-2-bbbb2222',
+          status: 'failed',
+          failure_kind: 'execution_failed',
+          attempt: 2,
+          started_at: '2026-12-24T17:30:00Z',
+          retry_after: '2026-12-24T18:00:00Z',
+        }),
+      ),
+      botComment(
+        'IC_real_run_3',
+        marker('run', {
+          version: 1,
+          run_id: 'autopilot-3-3-cccc3333',
+          status: 'failed',
+          failure_kind: 'execution_failed',
+          attempt: 3,
+          started_at: '2026-12-24T18:00:00Z',
+          retry_after: '2026-12-24T18:30:00Z',
+        }),
+      ),
+      botComment(
+        'IC_synthetic_failure',
+        marker('run', {
+          version: 1,
+          run_id: 'pr-9-1',
+          status: 'failed',
+          failure_kind: 'ci_failed',
+          attempt: 3,
+          started_at: '2026-12-24T18:10:00Z',
+          retry_after: '2026-12-24T18:40:00Z',
+          pr: 9,
+        }),
+      ),
+    ];
+    const fixture = makeFixture({
+      policyOverrides: { consume: { ...policy().consume, max_daily_runs: 3, max_attempts: 5 } },
+      issues: [openIssue(3, { comments })],
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-demo.md',
+          title: 'Story 1.1',
+          tracker_id: '3',
+          tracker_status: 'backlog',
+          assignee: '',
+          state: 'backlog',
+        },
+      ],
+    });
+    const result = fixture.run(['plan', '--now', NOW]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.selected).toEqual([]);
+    expect(result.json.queue.find((item) => item.issue === 3)).toMatchObject({
+      attempt: 4,
+      reason: 'max_daily_runs',
+      selected: false,
+    });
   });
 
   it('把 CI 失败 marker 中的失败检查与摘要安全传入下一次 consume prompt', () => {
@@ -4232,6 +4559,9 @@ describe('review-driven regression coverage', () => {
         mergeStateStatus: 'CLEAN',
         headRefName: 'story/1.1-story-1-1',
         headRefOid: 'sha-1',
+        isCrossRepository: false,
+        headRepositoryOwner: { login: 'acme' },
+        author: { login: 'github-actions[bot]' },
         baseRefName: 'main',
         body: 'Closes #3',
         title: 'Story 1.1',
@@ -4273,7 +4603,7 @@ describe('review-driven regression coverage', () => {
     );
   });
 
-  it('only auto-merges owned same-repository PRs with a matching policy hash and pins the head commit', () => {
+  it('auto-merges owned same-repository PRs across policy hash changes while rejecting missing evidence, forks, and branch mismatches', () => {
     const mergePolicy = policy({ consume: { ...policy().consume, auto_merge: true } });
     const policyHash = computePolicyHash(mergePolicy);
     const makeAuto = (author, { head = 'sha-green', prOverrides = {}, comments = [] } = {}) => {
@@ -4338,7 +4668,13 @@ describe('review-driven regression coverage', () => {
       expect(result.status, result.stderr).toBe(0);
       expect(mergeCalls(fixture)).toEqual([]);
       expect(result.json.prs).toEqual(
-        expect.arrayContaining([expect.objectContaining({ number: 96, action: 'skip' })]),
+        expect.arrayContaining([
+          expect.objectContaining({
+            number: 96,
+            action: 'skip',
+            reasons: expect.arrayContaining(['PR is not owned by this Autopilot policy']),
+          }),
+        ]),
       );
     };
     const successMarker = (hash) =>
@@ -4355,17 +4691,34 @@ describe('review-driven regression coverage', () => {
       );
 
     expectSkipped(makeAuto('outsider'));
+    expectSkipped(makeAuto('maintainer'));
     expectSkipped(makeAuto('github-actions[bot]', { prOverrides: { isCrossRepository: true } }));
     expectSkipped(
       makeAuto('github-actions[bot]', {
         prOverrides: { headRepositoryOwner: { login: 'other-owner' } },
       }),
     );
-    expectSkipped(makeAuto('app-user', { comments: [successMarker('0'.repeat(64))] }));
+    expectSkipped(
+      makeAuto('maintainer', {
+        comments: [successMarker('0'.repeat(64))],
+        prOverrides: { isCrossRepository: true, headRepositoryOwner: { login: 'outsider' } },
+      }),
+    );
+    expectSkipped(
+      makeAuto('github-actions[bot]', { prOverrides: { headRefName: 'story/9.9-wrong' } }),
+    );
+    expectSkipped(
+      makeAuto('maintainer', {
+        comments: [successMarker('0'.repeat(64))],
+        prOverrides: { headRefName: 'story/9.9-wrong' },
+      }),
+    );
 
     for (const fixture of [
       makeAuto('github-actions[bot]'),
       makeAuto('app-user', { comments: [successMarker(policyHash)] }),
+      makeAuto('maintainer', { comments: [successMarker('0'.repeat(64))] }),
+      makeAuto('wqwz111', { comments: [successMarker('f'.repeat(64))] }),
     ]) {
       const result = fixture.run(['plan', '--now', NOW]);
       expect(result.status, result.stderr).toBe(0);

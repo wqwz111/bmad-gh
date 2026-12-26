@@ -3099,46 +3099,33 @@ function isSameRepositoryPr(pr, checkoutRepo) {
   return checkout.owner.toLowerCase() === String(headOwner).toLowerCase();
 }
 
-function isAutopilotOwnedPr(pr, checkoutRepo, summary, policyHash) {
+function hasSucceededAutopilotPrRun(summary, prNumber) {
+  const number = Number(prNumber);
+  if (!Number.isInteger(number) || number <= 0) return false;
+  return Boolean(
+    summary?.markers?.runs?.some(
+      (run) => String(run.status ?? '').toLowerCase() === 'succeeded' && Number(run.pr) === number,
+    ),
+  );
+}
+
+function isAutopilotOwnedPr(pr, checkoutRepo, summary) {
   if (!isSameRepositoryPr(pr, checkoutRepo)) return false;
   if (isKnownAutopilotLogin(pr?.author?.login)) return true;
-  return Boolean(
-    summary?.markers.runs.some(
-      (run) =>
-        String(run.status).toLowerCase() === 'succeeded' &&
-        Number(run.pr) === Number(pr?.number) &&
-        (!policyHash || !run.policy_hash || run.policy_hash === policyHash),
-    ),
-  );
+  return hasSucceededAutopilotPrRun(summary, pr?.number);
 }
 
-function hasTrustedCiOwnership(pr, checkoutRepo, summary, policyHash) {
-  if (pr?.isCrossRepository === true) return false;
-  const checkout = parseRepo(checkoutRepo);
-  const headOwner = pr?.headRepositoryOwner?.login ?? pr?.headRepositoryOwner?.name ?? '';
-  if (checkout && headOwner && checkout.owner.toLowerCase() !== String(headOwner).toLowerCase()) {
-    return false;
-  }
-  const author = pr?.author?.login;
-  if (!author) return true;
-  if (isKnownAutopilotLogin(author)) return true;
-  return Boolean(
-    summary?.markers.runs.some(
-      (run) =>
-        String(run.status).toLowerCase() === 'succeeded' &&
-        Number(run.pr) === Number(pr?.number) &&
-        (!policyHash || !run.policy_hash || run.policy_hash === policyHash),
-    ),
-  );
+function hasTrustedCiOwnership(pr, checkoutRepo, summary) {
+  return isAutopilotOwnedPr(pr, checkoutRepo, summary);
 }
 
-function isTrustedOpenPrForBranch(pr, { branch, baseBranch, checkoutRepo, summary, policyHash }) {
+function isTrustedOpenPrForBranch(pr, { branch, baseBranch, checkoutRepo, summary }) {
   if (!pr) return false;
   return (
     String(pr.state ?? '').toUpperCase() === 'OPEN' &&
     pr.headRefName === branch &&
     pr.baseRefName === baseBranch &&
-    isAutopilotOwnedPr(pr, checkoutRepo, summary, policyHash)
+    isAutopilotOwnedPr(pr, checkoutRepo, summary)
   );
 }
 
@@ -3743,14 +3730,23 @@ function localDateKey(date, timeZone) {
   return `${parts.year}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}`;
 }
 
+function isSyntheticPrRunId(runId) {
+  return /^pr-\d+(?:-\d+)?$/.test(String(runId ?? ''));
+}
+
 function countDailyRuns(issues, nowDate, timeZone, markerOptions = {}) {
   const today = localDateKey(nowDate, timeZone);
   const seen = new Set();
   let count = 0;
   for (const issue of issues) {
     const markers = readAutopilotMarkers(issue.comments ?? [], markerOptions);
-    for (const run of [...markers.leases, ...markers.runs]) {
-      const started = run.started_at ?? run.created_at;
+    const candidates = [
+      ...markers.leases.map((run) => ({ run, started: run.created_at })),
+      ...markers.runs
+        .filter((run) => !isSyntheticPrRunId(run.run_id))
+        .map((run) => ({ run, started: run.started_at ?? run.created_at })),
+    ];
+    for (const { run, started } of candidates) {
       if (!started) continue;
       const date = new Date(started);
       if (Number.isNaN(date.getTime()) || localDateKey(date, timeZone) !== today) continue;
@@ -5133,8 +5129,9 @@ function executePlan(options = {}) {
         });
         continue;
       }
-      const owned = isAutopilotOwnedPr(pr, checkoutRepo, summary, loaded.hash);
-      const ciOwned = hasTrustedCiOwnership(pr, checkoutRepo, summary, loaded.hash);
+      const branchMatched = branchMatchesTicket(pr.headRefName ?? '', ticket, rows);
+      const owned = branchMatched && isAutopilotOwnedPr(pr, checkoutRepo, summary);
+      const ciOwned = branchMatched && hasTrustedCiOwnership(pr, checkoutRepo, summary);
       let ci = evaluateCi(pr);
       const updatedMs = new Date(pr.updatedAt ?? pr.createdAt ?? 0).getTime();
       if (
@@ -6597,7 +6594,6 @@ async function consumeIssue(options = {}) {
               baseBranch,
               checkoutRepo,
               summary,
-              policyHash: loaded.hash,
             })
           ) {
             rejectBranchRefresh(
@@ -6830,7 +6826,6 @@ async function consumeIssue(options = {}) {
           baseBranch,
           checkoutRepo,
           summary,
-          policyHash: loaded.hash,
         });
       if (!stillTrusted) {
         report.lifecycle.push({
