@@ -1,7 +1,7 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
   "files": {
-    "includes": [".opencode/**/*.js", "skills/**/*.mjs", "tests/**/*.mjs"]
+    "includes": [".opencode/**/*.js", "scripts/**/*.mjs", "skills/**/*.mjs", "tests/**/*.mjs"]
   },
   "linter": {
     "enabled": true

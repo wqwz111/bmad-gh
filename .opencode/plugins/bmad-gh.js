@@ -235,29 +235,57 @@ export function parseSkill(filePath, id = path.basename(path.dirname(filePath)))
     : parseYamlScalar(descriptionField?.raw);
   if (!description) throw new Error(`Missing description in ${id}/SKILL.md`);
 
-  return { id, name, description, path: filePath, content: match[2] };
+  return { id, name, description, path: path.resolve(filePath), content: match[2] };
+}
+
+function listSkillIds(root = skillsDir) {
+  return readdirSync(root, { withFileTypes: true })
+    .filter((entry) => {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) return false;
+      try {
+        return (
+          statSync(path.join(root, entry.name, 'SKILL.md'), { throwIfNoEntry: false })?.isFile() ===
+          true
+        );
+      } catch {
+        return true;
+      }
+    })
+    .map((entry) => entry.name)
+    .sort();
 }
 
 export function loadSkills(root = skillsDir) {
-  return readdirSync(root)
-    .filter((entry) =>
-      statSync(path.join(root, entry, 'SKILL.md'), { throwIfNoEntry: false })?.isFile(),
-    )
-    .sort()
-    .map((id) => parseSkill(path.join(root, id, 'SKILL.md'), id));
+  return listSkillIds(root).map((id) => parseSkill(path.join(root, id, 'SKILL.md'), id));
+}
+
+function errorMessage(error) {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  const message = sanitizeControlChars(raw).trim().replace(/\s+/g, ' ');
+  return message || 'unknown error';
+}
+
+function sanitizeControlChars(value) {
+  return Array.from(String(value ?? ''), (char) => {
+    const code = char.codePointAt(0);
+    return code <= 0x1f || (code >= 0x7f && code <= 0x9f) ? '?' : char;
+  }).join('');
 }
 
 export default {
   id: 'bmad-gh',
 
   async setup(ctx) {
-    const skills = loadSkills(skillsDir);
+    const skillIds = listSkillIds(skillsDir);
     await ctx.skill.transform((editor) => {
-      for (const skill of skills) {
+      for (const id of skillIds) {
         try {
+          const skill = parseSkill(path.join(skillsDir, id, 'SKILL.md'), id);
           editor.add({ ...skill });
         } catch (error) {
-          console.error(`[bmad-gh] skipped skill ${skill.id}:`, error);
+          console.error(
+            `[bmad-gh] skipped skill ${sanitizeControlChars(id)}: ${errorMessage(error)}`,
+          );
         }
       }
     });

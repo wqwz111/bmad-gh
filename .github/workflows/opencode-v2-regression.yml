@@ -1,0 +1,43 @@
+name: OpenCode v2 Host Regression
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+jobs:
+  opencode-v2-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 26
+
+      - name: Install OpenCode v2.0.32 host
+        id: install_opencode
+        continue-on-error: true
+        env:
+          OPENCODE_V2_VERSION: ${{ vars.OPENCODE_V2_VERSION || '2.0.32' }}
+        run: npm install --global "@opencode/cli@${OPENCODE_V2_VERSION}"
+
+      - name: Run isolated OpenCode v2 host regression
+        env:
+          OPENCODE_INSTALL_OUTCOME: ${{ steps.install_opencode.outcome }}
+        run: node scripts/opencode-v2-regression.mjs --report opencode-v2-report.json
+
+      - name: Upload OpenCode v2 regression report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: opencode-v2-regression-${{ github.run_id }}
+          path: opencode-v2-report.json
+          retention-days: 14
