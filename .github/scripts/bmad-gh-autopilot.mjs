@@ -1866,6 +1866,15 @@ function issueLabels(issue) {
   );
 }
 
+function hasExcludedAutopilotLabel(issue, policy) {
+  const excluded = new Set(
+    [...INTERNAL_LABELS, ...(policy?.consume?.exclude_labels ?? [])].map((label) =>
+      String(label).toLowerCase(),
+    ),
+  );
+  return issueLabels(issue).some((label) => excluded.has(label.toLowerCase()));
+}
+
 function normalizedLabelSet(issue) {
   return new Set(issueLabels(issue).map((label) => label.toLowerCase()));
 }
@@ -2395,6 +2404,7 @@ function issueRunSummary(issue, nowMs, markerOptions = {}) {
     previousFailure,
     retryAt: Number.isFinite(retryAt) ? retryAt : 0,
     latestFailedAt: Number.isFinite(latestFailedAt) ? latestFailedAt : 0,
+    latestRunAt,
     modelOverride,
     accepted,
     approved,
@@ -3136,6 +3146,25 @@ function createGitHub({ repo = '', checkoutRepo = '', sensitiveEnvNames = [] } =
       mergedCache.set(key, value);
       return value;
     },
+    issueReopenedAt(number) {
+      const target = targetRepo();
+      const out = gh([
+        'api',
+        'graphql',
+        ...(target.host ? ['--hostname', target.host] : []),
+        '-f',
+        `owner=${target.owner}`,
+        '-f',
+        `repo=${target.name}`,
+        '-F',
+        `num=${Number(number)}`,
+        '-f',
+        'query=query($owner: String!, $repo: String!, $num: Int!) { repository(owner: $owner, name: $repo) { issue(number: $num) { timelineItems(itemTypes: [REOPENED_EVENT], last: 1) { nodes { ... on ReopenedEvent { createdAt } } } } } }',
+        '--jq',
+        '.data.repository.issue.timelineItems.nodes[0].createdAt // empty',
+      ]).trim();
+      return out || null;
+    },
     blockedBy(number) {
       const target = targetRepo();
       const out = gh([
@@ -3211,12 +3240,13 @@ function createGitHub({ repo = '', checkoutRepo = '', sensitiveEnvNames = [] } =
       const match = String(url).match(/\/(\d+)$/);
       return { number: match ? Number(match[1]) : null, url };
     },
-    editPr(number, { addLabels = [], removeLabels = [], body = null } = {}) {
+    editPr(number, { addLabels = [], removeLabels = [], body = null, title = null } = {}) {
       if (addLabels.length) this.ensureLabels(addLabels, { issueRepo: false });
       const args = ['pr', 'edit', String(number)];
       for (const label of addLabels) args.push('--add-label', label);
       for (const label of removeLabels) args.push('--remove-label', label);
       if (body !== null) args.push('--body', body);
+      if (title !== null) args.push('--title', title);
       gh(args);
     },
     commentPr(number, body) {
@@ -3344,6 +3374,18 @@ function sanitizePullRequestText(value, limit = 100) {
   return normalized ? truncatePullRequestText(normalized, limit) : '';
 }
 
+function neutralizePullRequestClosingReferences(value) {
+  return String(value ?? '').replace(
+    /\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(\s*:\s*|\s+)((?:[\w.-]+\/[\w.-]+)?#\d+)/gi,
+    (_match, keyword, separator, reference) =>
+      `${keyword}${separator.includes(':') ? ':' : ''} (${reference})`,
+  );
+}
+
+function safePullRequestTitle(value, fallback = '本次改动') {
+  return neutralizePullRequestClosingReferences(sanitizePullRequestText(value, 120)) || fallback;
+}
+
 function sanitizePullRequestPath(value, limit = 80) {
   const normalized = replacePullRequestControlChars(value)
     .replaceAll('\\', '/')
@@ -3423,10 +3465,11 @@ function buildPullRequestBody({
     byGroup.get(group).push(file);
   }
 
-  const title =
+  const rawTitle =
     sanitizePullRequestText(ticket?.title, 100) ||
     sanitizePullRequestText(issue?.title, 100) ||
     '本次改动';
+  const title = neutralizePullRequestClosingReferences(rawTitle);
   const areaLabels = [...new Set(groups.map((group) => pullRequestAreaLabel(group)))];
   const shownAreaLabels = areaLabels.slice(0, 4);
   const areaText = shownAreaLabels.length
@@ -3556,21 +3599,21 @@ function isTrustedOpenPrForBranch(pr, { branch, baseBranch, checkoutRepo, summar
 }
 
 function branchMatchesTicket(branch, ticket, allTickets = []) {
-  if (branch === `story/${ticketKeyForRow(ticket, allTickets)}`) return true;
-  if (allTickets.length > 0) {
-    const base = baseTicketKeyForRow(ticket);
-    if (allTickets.filter((candidate) => baseTicketKeyForRow(candidate) === base).length > 1) {
-      return false;
-    }
-  }
-  for (const pattern of branchPatterns(ticket)) {
-    if (pattern.endsWith('*')) {
-      if (String(branch).startsWith(pattern.slice(0, -1))) return true;
-    } else if (branch === pattern) {
-      return true;
-    }
-  }
-  return false;
+  const candidates = allTickets?.length ? allTickets : [ticket];
+  const normalizedBranch = String(branch ?? '');
+  const exactMatches = candidates.filter(
+    (candidate) => normalizedBranch === `story/${ticketKeyForRow(candidate, candidates)}`,
+  );
+  if (exactMatches.length === 1) return exactMatches[0] === ticket;
+  if (exactMatches.length > 1) return false;
+  const wildcardMatches = candidates.filter((candidate) =>
+    branchPatterns(candidate).some((pattern) =>
+      pattern.endsWith('*')
+        ? normalizedBranch.startsWith(pattern.slice(0, -1))
+        : normalizedBranch === pattern,
+    ),
+  );
+  return wildcardMatches.length === 1 && wildcardMatches[0] === ticket;
 }
 
 function describeMode(mode) {
@@ -4415,15 +4458,37 @@ function executePlan(options = {}) {
       issues.push(wanted);
   }
   const issuesByNumber = new Map(issues.map((issue) => [Number(issue.number), issue]));
+  const mergedPrIsCurrentForIssue = ({ issueNumber, mergedAt }) => {
+    const issue = issuesByNumber.get(Number(issueNumber));
+    if (!issue) return true;
+    const mergedAtMs = new Date(mergedAt ?? 0).getTime();
+    if (!Number.isFinite(mergedAtMs)) return true;
+    const summary = summaryFor(issue);
+    if (summary.latestReopenAt > 0 && mergedAtMs <= summary.latestReopenAt) return false;
+    if (summary.latestRunAt > 0 && mergedAtMs <= summary.latestRunAt) return false;
+    let reopenedAt = null;
+    try {
+      reopenedAt = github.issueReopenedAt(Number(issueNumber));
+    } catch {
+      return false;
+    }
+    const reopenedAtMs = reopenedAt ? new Date(reopenedAt).getTime() : 0;
+    return !(Number.isFinite(reopenedAtMs) && reopenedAtMs > 0 && mergedAtMs <= reopenedAtMs);
+  };
 
-  // Resolve merged PR events before issue lifecycle processing.
+  // Resolve the event PR before issue lifecycle processing.
   const mergedIssues = new Map();
   let eventPr = null;
   if (options.prNumber) {
     eventPr = github.pr(options.prNumber);
     if (eventPr.state === 'MERGED' || eventPr.mergedAt) {
-      for (const issueNumber of closeRefsFromPr(eventPr, { issueRepo: ticketRepo, checkoutRepo }))
-        mergedIssues.set(issueNumber, eventPr.number);
+      for (const issueNumber of closeRefsFromPr(eventPr, {
+        issueRepo: ticketRepo,
+        checkoutRepo,
+      })) {
+        if (!mergedPrIsCurrentForIssue({ issueNumber, mergedAt: eventPr.mergedAt })) continue;
+        mergedIssues.set(Number(issueNumber), Number(eventPr.number));
+      }
     }
   }
 
@@ -5066,6 +5131,84 @@ function executePlan(options = {}) {
   const mirrorGroups = new Map();
   const newlyFinished = new Set();
   const recoveredIssues = new Set();
+  const defaultBranch = github.defaultBranch();
+  const autoMergedIssues = new Map();
+  if (policy.consume.auto_merge) {
+    const mergedPrCandidates = [];
+    if (eventPr && (eventPr.state === 'MERGED' || eventPr.mergedAt)) {
+      mergedPrCandidates.push(eventPr);
+    }
+    const needsMergedPrReconcile = issues.some((issue) => {
+      const ticket = ticketsByTracker.get(Number(issue.number));
+      if (!ticket) return false;
+      const issueState = String(issue.state).toUpperCase();
+      const ticketStatus = String(ticket.tracker_status ?? '').toLowerCase();
+      if (issueState === 'OPEN') {
+        const liveStatus = trackerStatusForIssue(issue, statusLabels);
+        return liveStatus === 'review' || (liveStatus === 'backlog' && ticketStatus === 'review');
+      }
+      const reason = String(issue.stateReason ?? 'COMPLETED').toUpperCase();
+      return (
+        issueState === 'CLOSED' &&
+        !['NOT_PLANNED', 'DUPLICATE'].includes(reason) &&
+        !['done', 'dropped'].includes(ticketStatus)
+      );
+    });
+    if (needsMergedPrReconcile) {
+      try {
+        for (const pr of github.listPrs({ state: 'merged' })) mergedPrCandidates.push(pr);
+      } catch (error) {
+        report.warnings.push(`Merged PR reconciliation lookup failed: ${error.message}`);
+      }
+    }
+    const seenMergedPrs = new Set();
+    for (const pr of mergedPrCandidates) {
+      if (!pr || (String(pr.state ?? '').toUpperCase() !== 'MERGED' && !pr.mergedAt)) continue;
+      const prNumber = Number(pr.number);
+      if (!Number.isInteger(prNumber) || prNumber <= 0 || seenMergedPrs.has(prNumber)) continue;
+      seenMergedPrs.add(prNumber);
+      if (String(pr.baseRefName ?? '') !== String(defaultBranch)) continue;
+      for (const rawIssueNumber of closeRefsFromPr(pr, {
+        issueRepo: ticketRepo,
+        checkoutRepo,
+      })) {
+        const issueNumber = Number(rawIssueNumber);
+        const ticket = ticketsByTracker.get(issueNumber);
+        const issue = issuesByNumber.get(issueNumber);
+        if (!ticket || !issue) continue;
+        const issueState = String(issue.state).toUpperCase();
+        const ticketStatus = String(ticket.tracker_status ?? '').toLowerCase();
+        const summary = summaryFor(issue);
+        if (issueState === 'OPEN') {
+          const liveStatus = trackerStatusForIssue(issue, statusLabels);
+          const canReconcileOpen =
+            !hasExcludedAutopilotLabel(issue, policy) &&
+            (liveStatus === 'review' || (liveStatus === 'backlog' && ticketStatus === 'review'));
+          if (!canReconcileOpen || summary.activeLease) continue;
+          if (
+            options.eventType === 'issues' &&
+            options.eventAction === 'reopened' &&
+            Number(options.issueNumber) === issueNumber
+          ) {
+            continue;
+          }
+          const mergedAtMs = new Date(pr.mergedAt ?? 0).getTime();
+          if (!Number.isFinite(mergedAtMs)) continue;
+        } else if (issueState === 'CLOSED') {
+          const reason = String(issue.stateReason ?? 'COMPLETED').toUpperCase();
+          if (['NOT_PLANNED', 'DUPLICATE'].includes(reason)) continue;
+        } else {
+          continue;
+        }
+        if (!mergedPrIsCurrentForIssue({ issueNumber, mergedAt: pr.mergedAt })) {
+          continue;
+        }
+        if (!branchMatchesTicket(pr.headRefName ?? '', ticket, rows)) continue;
+        if (!isAutopilotOwnedPr(pr, checkoutRepo, summary)) continue;
+        autoMergedIssues.set(issueNumber, prNumber);
+      }
+    }
+  }
   const addMirrorItem = (container, item) => {
     if (!container) return;
     const containerPath = isAbsolute(container)
@@ -5079,6 +5222,89 @@ function executePlan(options = {}) {
       });
     }
     mirrorGroups.get(containerPath).items.push({ ...item, container: basename(containerPath) });
+  };
+  const completeMergedIssue = ({ issue, ticket, prNumber, source = 'merged_pr' }) => {
+    const number = Number(issue.number);
+    const previousStatus = String(ticket.tracker_status ?? '');
+    if (
+      String(issue.state ?? '').toUpperCase() !== 'OPEN' ||
+      ['done', 'dropped'].includes(previousStatus)
+    ) {
+      return false;
+    }
+    if (!canMutateGitHub) {
+      report.lifecycle.push({
+        type: 'completed_close',
+        issue: number,
+        ticket_ref: ticket.ref,
+        merged_pr: Number(prNumber) || null,
+        accepted: false,
+        source,
+        applied: false,
+      });
+      return false;
+    }
+    github.close(number, 'completed');
+    const remove = statusLabelsOn(issue, statusLabels);
+    if (remove.length) github.editIssue(number, { removeLabels: remove });
+    issue.state = 'CLOSED';
+    issue.stateReason = 'COMPLETED';
+    const removed = new Set(remove.map((label) => String(label).toLowerCase()));
+    issue.labels = (issue.labels ?? []).filter(
+      (label) => !removed.has(String(label?.name ?? label).toLowerCase()),
+    );
+    if (canMutateTickets && previousStatus !== 'done') {
+      const container = ticket.container ?? activeFolder;
+      const containerPath =
+        ticket.container_path ?? resolveTicketContainer(outputFolder, container);
+      mirrorTicketItems({
+        bmad,
+        report,
+        projectRoot,
+        rows,
+        container,
+        containerPath,
+        items: [
+          {
+            ref: ticket.ref,
+            tracker_id: String(number),
+            tracker_status: 'done',
+          },
+        ],
+        canMutate: canMutateTickets,
+      });
+      ticket.tracker_status = 'done';
+      ticket.state = 'done';
+      const row = rows.find((candidate) => Number(candidate.tracker_id) === number);
+      if (row) {
+        row.tracker_status = 'done';
+        row.state = 'done';
+      }
+      newlyFinished.add(number);
+      bmadChanged = true;
+    }
+    report.lifecycle.push({
+      type: 'completed_close',
+      issue: number,
+      ticket_ref: ticket.ref,
+      merged_pr: Number(prNumber) || null,
+      accepted: false,
+      source,
+      applied: true,
+    });
+    report.cleanup_suggestions.push({
+      issue: number,
+      ref: ticket.ref,
+      branches: branchPatterns(ticket),
+      reason: 'done',
+    });
+    appendAction(report, {
+      type: 'close_merged_issue',
+      issue: number,
+      pr: Number(prNumber) || null,
+      applied: true,
+    });
+    return true;
   };
 
   for (const issue of issues) {
@@ -5124,6 +5350,18 @@ function executePlan(options = {}) {
       ref: ticket.ref,
       ...(ticket.tracker_id ? { tracker_id: String(ticket.tracker_id) } : {}),
     };
+
+    const reconciledMergedPr = mergedIssues.get(number) ?? null;
+    const autoMergedPr = autoMergedIssues.get(number) ?? null;
+    if (policy.consume.auto_merge && autoMergedPr && String(issue.state).toUpperCase() === 'OPEN') {
+      const completed = completeMergedIssue({
+        issue,
+        ticket,
+        prNumber: autoMergedPr,
+        source: 'merged_pr',
+      });
+      if (completed) continue;
+    }
 
     if (issue.state === 'OPEN') {
       let changed = false;
@@ -5300,7 +5538,7 @@ function executePlan(options = {}) {
           reason: 'dropped',
         });
       } else {
-        let mergedPr = mergedIssues.get(number) ?? null;
+        let mergedPr = autoMergedPr ?? reconciledMergedPr;
         if (!mergedPr) {
           try {
             mergedPr = github.mergedPrForIssue(number);
@@ -5310,7 +5548,8 @@ function executePlan(options = {}) {
         }
         const accepted =
           acceptedIssues.has(number) || summary.accepted || policy.consume.accept_unmerged_close;
-        if (mergedPr || accepted) {
+        const alreadyDone = String(ticket.tracker_status ?? '') === 'done';
+        if (mergedPr || accepted || alreadyDone) {
           if (ticket.tracker_status !== 'done') {
             mirrorItem.tracker_status = 'done';
             addMirrorItem(containerPath, mirrorItem);
@@ -5323,6 +5562,7 @@ function executePlan(options = {}) {
             ticket_ref: ticket.ref,
             merged_pr: mergedPr ? Number(mergedPr) : null,
             accepted: Boolean(accepted),
+            ...(alreadyDone && !mergedPr && !accepted ? { already_synced: true } : {}),
             applied: canMutateGitHub,
           });
           report.cleanup_suggestions.push({
@@ -5373,7 +5613,9 @@ function executePlan(options = {}) {
       report.leases.active.push({ issue: number, ...activeLease });
     } else if (latestLease && new Date(latestLease.expires_at ?? 0).getTime() <= nowMs) {
       report.leases.expired.push({ issue: number, ...latestLease });
+      if (String(issue.state ?? '').toUpperCase() !== 'OPEN') continue;
       recoveredIssues.add(number);
+      let willRetry = false;
       if (canMutateGitHub) {
         const attempt = Number(latestLease.attempt) || 1;
         const retryAfter = new Date(
@@ -5382,7 +5624,7 @@ function executePlan(options = {}) {
         const eligibility = recoveryRetryEligibility(issue, policy, attempt, [
           latestLease.assignee,
         ]);
-        const willRetry = eligibility.canRetry;
+        willRetry = eligibility.canRetry;
         github.editIssue(number, {
           addLabels: willRetry ? [statusLabels.backlog] : [INTERNAL_FAILED_LABEL],
           removeLabels: [
@@ -5416,7 +5658,7 @@ function executePlan(options = {}) {
           applied: true,
         });
       }
-      if (canMutateGitHub) {
+      if (canMutateGitHub && willRetry) {
         const ticket = ticketsByTracker.get(number);
         if (ticket) {
           addMirrorItem(ticket.container_path ?? ticket.container ?? activeFolder, {
@@ -5744,6 +5986,28 @@ function executePlan(options = {}) {
         });
         continue;
       }
+      const linkedIssueState = issue ? String(issue.state ?? '').toUpperCase() : '';
+      const linkedTicketStatus = String(ticket.tracker_status ?? '').toLowerCase();
+      if (
+        !issue ||
+        linkedIssueState !== 'OPEN' ||
+        ['done', 'dropped'].includes(linkedTicketStatus)
+      ) {
+        report.prs.push({
+          number: Number(pr.number),
+          issue: linkedIssue,
+          ci: evaluateCi(pr),
+          action: 'skip',
+          reasons: [
+            !issue
+              ? 'linked issue is unavailable'
+              : linkedIssueState !== 'OPEN'
+                ? 'linked issue is not open'
+                : `ticket is ${linkedTicketStatus}`,
+          ],
+        });
+        continue;
+      }
       const branchMatched = branchMatchesTicket(pr.headRefName ?? '', ticket, rows);
       const owned = branchMatched && isAutopilotOwnedPr(pr, checkoutRepo, summary);
       const ciOwned = branchMatched && hasTrustedCiOwnership(pr, checkoutRepo, summary);
@@ -5880,6 +6144,93 @@ function executePlan(options = {}) {
         });
         continue;
       }
+      const liveStatus = trackerStatusForIssue(issue, statusLabels);
+      const excluded = hasExcludedAutopilotLabel(issue, policy);
+      if (liveStatus !== 'review' || linkedTicketStatus !== 'review' || excluded) {
+        report.prs.push({
+          number: Number(pr.number),
+          issue: linkedIssue,
+          ci,
+          action: 'skip',
+          reasons: [
+            excluded
+              ? 'linked issue has an excluded or internal label'
+              : 'linked issue and ticket must both be in review',
+          ],
+        });
+        continue;
+      }
+      if (
+        options.eventType === 'issues' &&
+        options.eventAction === 'reopened' &&
+        Number(options.issueNumber) === Number(linkedIssue)
+      ) {
+        report.prs.push({
+          number: Number(pr.number),
+          issue: linkedIssue,
+          ci,
+          action: 'skip',
+          reasons: ['linked issue was reopened in this event'],
+        });
+        continue;
+      }
+      const prActivityValues = [pr.createdAt, pr.updatedAt]
+        .map((value) => new Date(value ?? 0).getTime())
+        .filter((value) => Number.isFinite(value) && value > 0);
+      const prActivityMs = prActivityValues.length ? Math.max(...prActivityValues) : 0;
+      if (
+        (summary.latestReopenAt > 0 &&
+          prActivityMs > 0 &&
+          prActivityMs <= summary.latestReopenAt) ||
+        (summary.latestRunAt > 0 && prActivityMs > 0 && prActivityMs <= summary.latestRunAt)
+      ) {
+        report.prs.push({
+          number: Number(pr.number),
+          issue: linkedIssue,
+          ci,
+          action: 'skip',
+          reasons: ['PR predates the latest reopen or run'],
+        });
+        continue;
+      }
+      let reopenedAt = null;
+      try {
+        reopenedAt = github.issueReopenedAt(Number(linkedIssue));
+      } catch {
+        report.prs.push({
+          number: Number(pr.number),
+          issue: linkedIssue,
+          ci,
+          action: 'skip',
+          reasons: ['reopen history lookup failed'],
+        });
+        continue;
+      }
+      const reopenedAtMs = reopenedAt ? new Date(reopenedAt).getTime() : 0;
+      if (
+        Number.isFinite(reopenedAtMs) &&
+        reopenedAtMs > 0 &&
+        (!prActivityMs || prActivityMs <= reopenedAtMs)
+      ) {
+        report.prs.push({
+          number: Number(pr.number),
+          issue: linkedIssue,
+          ci,
+          action: 'skip',
+          reasons: ['PR predates the latest issue reopen'],
+        });
+        continue;
+      }
+      if (String(pr.baseRefName ?? '') !== String(defaultBranch)) {
+        report.prs.push({
+          number: Number(pr.number),
+          issue: linkedIssue,
+          ci,
+          action: 'skip',
+          reasons: ['PR base is not the default branch'],
+        });
+        continue;
+      }
       let headOid = pr.headRefOid ?? null;
       if (!headOid) {
         try {
@@ -5908,6 +6259,7 @@ function executePlan(options = {}) {
         files,
         ownedByAutopilot: owned && Boolean(headOid),
       });
+      let verifiedBaseRefName = pr.baseRefName ?? null;
       if (decision.allowed) {
         let fresh = null;
         try {
@@ -5918,18 +6270,50 @@ function executePlan(options = {}) {
         if (
           !fresh?.headRefOid ||
           fresh.headRefOid !== headOid ||
+          fresh.baseRefName !== defaultBranch ||
+          fresh.headRefName !== pr.headRefName ||
           evaluateCi(fresh) !== 'green' ||
           fresh.mergeable !== 'MERGEABLE' ||
           fresh.isDraft
         ) {
           decision = {
             allowed: false,
-            reasons: ['PR head, CI, or merge state changed before merge'],
+            reasons: ['PR head, base, CI, or merge state changed before merge'],
           };
+        } else {
+          verifiedBaseRefName = fresh.baseRefName ?? verifiedBaseRefName;
         }
       }
       if (decision.allowed) {
-        if (canMutateGitHub) github.mergePr(pr.number, headOid);
+        let closedIssues = [];
+        if (canMutateGitHub) {
+          github.mergePr(pr.number, headOid);
+          if (String(verifiedBaseRefName ?? '') === String(defaultBranch)) {
+            const mergedIssue = issuesByNumber.get(Number(linkedIssue));
+            if (mergedIssue && ticket) {
+              const completed = completeMergedIssue({
+                issue: mergedIssue,
+                ticket,
+                prNumber: Number(pr.number),
+                source: 'auto_merge',
+              });
+              if (completed) closedIssues = [Number(linkedIssue)];
+            }
+          }
+          report.lifecycle.push({
+            type: 'pr_merged',
+            pr: Number(pr.number),
+            issues: closedIssues,
+            applied: true,
+            source: 'auto_merge',
+          });
+          report.cleanup_suggestions.push({
+            issue: closedIssues[0] ?? null,
+            ref: ticket?.ref ?? null,
+            branches: pr.headRefName ? [pr.headRefName] : [],
+            reason: 'pr_merged',
+          });
+        }
         report.prs.push({
           number: Number(pr.number),
           issue: linkedIssue,
@@ -5938,6 +6322,7 @@ function executePlan(options = {}) {
           head: headOid,
           action: 'merge',
           applied: canMutateGitHub,
+          ...(closedIssues.length ? { closed_issues: closedIssues } : {}),
         });
         appendAction(report, {
           type: 'merge_pr',
@@ -7751,10 +8136,13 @@ async function consumeIssue(options = {}) {
         ),
       ];
       const body = buildPullRequestBody(prBodyContext);
+      const titlePrefix = ticket.type
+        ? ticket.type[0].toUpperCase() + ticket.type.slice(1)
+        : 'Story';
       pr = github.createPr({
         head: branch,
         base: baseBranch,
-        title: `${ticket.type ? ticket.type[0].toUpperCase() + ticket.type.slice(1) : 'Story'} ${ticket.ref}: ${ticket.title}`,
+        title: safePullRequestTitle(`${titlePrefix} ${ticket.ref}: ${ticket.title}`),
         body,
         labels: sharedLabels,
       });
@@ -7766,15 +8154,26 @@ async function consumeIssue(options = {}) {
         throw new Error('PR creation did not return a pull request number.');
       }
     }
-    if (pr.body !== undefined) {
-      const updatedBody = updatePullRequestBody({
-        ...prBodyContext,
-        existingBody: pr.body,
-      });
-      if (updatedBody !== pr.body) {
-        github.editPr(pr.number, { body: updatedBody });
-        pr.body = updatedBody;
+    if (pr.body !== undefined || pr.title !== undefined) {
+      const updates = {};
+      if (pr.body !== undefined) {
+        const updatedBody = updatePullRequestBody({
+          ...prBodyContext,
+          existingBody: pr.body,
+        });
+        if (updatedBody !== pr.body) {
+          updates.body = updatedBody;
+          pr.body = updatedBody;
+        }
       }
+      if (typeof pr.title === 'string' && pr.title) {
+        const safeTitle = safePullRequestTitle(pr.title, pr.title);
+        if (safeTitle !== pr.title) {
+          updates.title = safeTitle;
+          pr.title = safeTitle;
+        }
+      }
+      if (Object.keys(updates).length > 0) github.editPr(pr.number, updates);
     }
     github.editIssue(issueNumber, {
       addLabels: [storeConfig.statusLabels.review],

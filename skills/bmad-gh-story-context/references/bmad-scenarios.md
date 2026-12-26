@@ -54,7 +54,7 @@ BMAD v7 通过 skill 名称调用能力；不同宿主可使用 `/skill`、`$ski
 1. **规划**：调用 `bmad-agent-po`（Sofia）创建 `epic-<slug>/` 或 `initiative-<slug>/`，维护 requirements、invariants、`tickets.toml`、依赖、顺序、风险与 `hitl`。需要产品、UX 或架构输入时，分别先调用 John（`bmad-agent-pm`）、Sally（`bmad-agent-ux-designer`）或 Winston（`bmad-agent-architect`），再交回 Sofia 切片。
 2. **发布**：运行 `bmad-gh-story-init`。Initiative 发布为 milestone，Epic 发布为父 issue，story/bug/spike 发布为子 issue，并建立 blocked-by 关系与状态标签。
 3. **逐 story 构建**：对每个就绪 story 运行 `bmad-gh-story-build`；它领取 Issue、创建 `story/<ticket_key>` worktree、调用 `bmad-build`，并打开关联 Issue 的 PR。需要第二轮意见时叠加 `bmad-gh-story-review`。
-4. **合并与同步**：每个 PR 合并后由本地 `bmad-gh-story-sync` 回写 `done` 并清理已合并 PR 的 worktree/分支；Story Sync CI 只回写工单状态，不清理开发机 worktree。同步报告会指出已完成的 Epic。
+4. **合并与同步**：Autopilot 自动合并的受信任 PR 会在同一 plan 显式关闭关联 issue 并回写 `done`；人工或外部合并后由本地 `bmad-gh-story-sync` 回写 `done` 并清理已合并 PR 的 worktree/分支；Story Sync CI 只回写工单状态，不清理开发机 worktree。同步报告会指出已完成的 Epic。
 5. **回顾与关闭**：Epic 的所有叶子工单完成后，运行 `bmad-retrospective` 产出回顾与 verdict，再由 Sofia 执行完成检查并关闭 Epic；所有 Epic 完成后由 Sofia 关闭 Initiative。
 
 - **默认 review**：普通 story 默认 `review=medium`（BMAD v7.3+ 口径），`bmad-build` 路径使用 `quick`/`thorough`；涉及共享 API/数据契约、迁移、安全、权限、并发、Autopilot 控制面、跨区域变更或高业务风险时，在 v7.3+ 入口使用 `review=high`，在 `bmad-build` 路径使用 `thorough`。
@@ -65,10 +65,10 @@ BMAD v7 通过 skill 名称调用能力；不同宿主可使用 `/skill`、`$ski
 
 适用于已经细化、依赖明确、需要后台执行或按 GitHub Issue 队列持续交付的工单。无人值守不跳过规划与细化。
 
-- **执行入口**：`bmad-agent-dev` auto（BMAD v7.3+，正常停在 `built`，遇缺失信息、`hitl` 或规格冲突应停下）；`ORCHESTRATE`（多 story 或 Epic，由父会话委派 fresh workers，编排深度限制为 1，`hitl` 工单不授予写权限）；`bmad-loop`（外部确定性循环，先配置 policy/hooks，`[stories] source = "tickets"`，运行 validate 与 `run --dry-run`，无人写入建议启用 worktree isolation）；`bmad-gh-autopilot`（从 GitHub Issue 队列消费、评审、开 PR，并按策略 auto_merge 与 Story Sync）。
+- **执行入口**：`bmad-agent-dev` auto（BMAD v7.3+，正常停在 `built`，遇缺失信息、`hitl` 或规格冲突应停下）；`ORCHESTRATE`（多 story 或 Epic，由父会话委派 fresh workers，编排深度限制为 1，`hitl` 工单不授予写权限）；`bmad-loop`（外部确定性循环，先配置 policy/hooks，`[stories] source = "tickets"`，运行 validate 与 `run --dry-run`，无人写入建议启用 worktree isolation）；`bmad-gh-autopilot`（从 GitHub Issue 队列消费、评审、开 PR，并按策略 auto_merge、显式关闭关联 issue 与同运行回写 `done`）。
 - **就绪前提**：`refined=true`，验收条件可验证且无阻塞开放问题，`after`/blocked-by 已满足，`tickets.py next --synced` 可识别为 `ready_to_start`；默认 `hitl=false`，`hitl=true` 工单需授权 `/bmad run` 或人工处理；无租约冲突、暂停/排除标签与未批准人工 assignee。
 - **Autopilot 策略**：一仓一策位于 `_bmad/custom/gh-autopilot.toml`；先用 `--check` 与 `plan --dry-run` 审阅。`observe` 只计划不消费，`assist` 仅消费授权 `/bmad run` 的 issue，`auto` 在时间窗、并发、租约、模型与 guardrails 内消费。安装模板保持保守默认，显式配置后才进入受控无人值守。
-- **无人交付与人工闸门**：受控路径为 issue → consume → build → review → PR → CI 绿灯 → auto_merge → Story Sync；`hitl=true`、高风险/安全/迁移/共享契约未获放行、未细化、guardrail 或 CI 失败无法恢复、冲突、head 变化后仍不能通过、超过重试、`mode="assist"`、`autopilot:paused` 或策略排除标签会阻断或转人工。详细字段与引擎边界见 `bmad-gh-autopilot` skill 的发行参考。
+- **无人交付与人工闸门**：受控路径为 issue → consume → build → review → PR → CI 绿灯 → auto_merge → 关闭关联 issue 并回写 `done`；`hitl=true`、高风险/安全/迁移/共享契约未获放行、未细化、guardrail 或 CI 失败无法恢复、冲突、head 变化后仍不能通过、超过重试、`mode="assist"`、`autopilot:paused` 或策略排除标签会阻断或转人工。详细字段与引擎边界见 `bmad-gh-autopilot` skill 的发行参考。
 
 ### 现有代码库
 
@@ -107,7 +107,7 @@ BMAD v7 通过 skill 名称调用能力；不同宿主可使用 `/skill`、`$ski
 - BMAD v7.2.1 与当前 Story Build/Autopilot 的 `bmad-build` 路径只接受 `none|quick|thorough|auto`；不要向 `bmad-build` 传 `medium`/`high`，按风险选用 `quick` 或 `thorough`。
 - `bmad-gh-story-review` 调用 `bmad-code-review` 时不会自动提高 review depth；高风险 PR 必须使用 `review=high` 或等价的 thorough 配置。
 - `gh-autopilot.toml` 不设置 review depth。Autopilot 的 implement/review 两阶段由代理独立执行 review，策略只通过 `models.roles`/`models.profiles` 选择模型 profile。
-- `bmad-agent-dev auto` 正常停在 `built`；端到端无人交付由 Autopilot 的 `auto_merge` 与 Story Sync 完成，自主执行前提与人工闸门遵循其发行参考。
+- `bmad-agent-dev auto` 正常停在 `built`；端到端无人交付由 Autopilot 的 `auto_merge`、同运行关闭关联 issue 与 `done` 回写完成，人工或外部关闭仍由 Story Sync 同步，自主执行前提与人工闸门遵循其发行参考。
 
 ## 工单、Issue 与 PR 跟踪
 

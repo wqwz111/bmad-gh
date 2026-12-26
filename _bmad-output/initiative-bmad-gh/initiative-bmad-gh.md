@@ -4,7 +4,7 @@ type: initiative
 title: "bmad-gh 插件持续演进"
 parent: ""
 covers: []
-okrs: ["OKR-1", "OKR-2", "OKR-3"]
+okrs: ["OKR-1", "OKR-2", "OKR-3", "OKR-4"]
 sources: []
 companions: []
 after: []
@@ -28,6 +28,7 @@ risk: high
 | OKR-1 | 宿主兼容验证的可重复性 | OpenCode v2 真实宿主加载仅能手工验证 | CI 对 OpenCode v2 执行真实宿主回归并阻断失败 | 全部已支持宿主都有自动回归入口 | 新宿主骨架必须通过统一 conformance suite 才可声明支持 | CI 报告与发布前门禁记录 | epic-host-compat |
 | OKR-2 | 同步与发布流程的防错覆盖 | Story Sync 有单测与 dry-run，但缺少故障恢复和统一发布门禁 | Story Sync 失败恢复与重复运行边界有自动化证明，0.2.0 发布前检查输出全部阻断项 | 本地与 CI 复用同一发布检查实现 | 任何未记录验证项都会阻止发布 | Story Sync dry-run 报告与发布检查报告 | epic-sync-release |
 | OKR-3 | Autopilot 受控 intake 与类型分诊的可审计性 | `intake.mode = "labeled"` 只接纳带 `story` 标签的 issue，缺类型标签的 issue 被静默忽略 | 类型标签映射覆盖 `story`/`spike`/`bug`，显式 opt-in 的授权分诊可补标签并进入工单树，`epic` 保持容器语义 | 类型冲突、未授权与无规则命中均 fail-closed，`observe` 无写操作 | 作者权限、显式 opt-in、幂等、最小权限与真实边界测试全部通过 | Autopilot plan 报告与回归测试 | epic-autopilot-intake |
+| OKR-4 | Autopilot 自动合并闭环可靠性 | PR #24 CI 绿灯后没有新的 plan；自动合并后的 issue #5/#22 保持 OPEN，工单停在 `review` | PR 打开与 CI 完成后可靠触发 plan；受控自动合并后关联 issue 关闭且工单在同一运行回写 `done` | 仓库关闭自动关闭设置、长 consume 占用或关闭中断后，下一轮 plan 仍能幂等补齐 | 触发、互斥、关闭与回写边界均由真实行为测试覆盖，且不扩大 plan token 权限 | plan/consume report、fake GitHub 边界测试与工作流契约 | epic-autopilot-lifecycle |
 
 ## Capabilities
 
@@ -36,6 +37,7 @@ risk: high
 | CAP-1 | 宿主兼容与质量保障：以真实宿主回归和可复用适配契约保持现有宿主稳定并降低新宿主接入风险 | epic-host-compat | OKR-1 |
 | CAP-2 | 同步可靠性与发布运营：以失败可恢复的 Story Sync 和发布前门禁降低状态漂移与发布遗漏 | epic-sync-release | OKR-2 |
 | CAP-3 | Autopilot 受控 Intake 与分诊：以可配置类型映射和授权确定性分诊降低错误接管与遗漏风险 | epic-autopilot-intake | OKR-3 |
+| CAP-4 | Autopilot 自动合并生命周期：以可靠触发、短暂 plan 互斥和合并后同运行回写完成受控交付闭环 | epic-autopilot-lifecycle | OKR-4 |
 
 ## Invariants
 
@@ -50,6 +52,7 @@ risk: high
 - OKR-1 达到 Passable：CI 运行 OpenCode v2 真实宿主回归与参考适配器契约测试，任一项失败都会阻断合并，并保持 INV-1 与 INV-3。
 - OKR-2 达到 Passable：Story Sync 完成失败恢复、重复运行与 dry-run 等价性验证，Autopilot plan 与 Story Sync 推送支持可选 Deploy Key 且模板逐字节一致，0.2.0 发布前检查输出完整阻断项，并保持 INV-2、INV-4 与 INV-5。
 - OKR-3 达到 Passable：Autopilot 支持 `story`/`spike`/`bug` 类型映射、显式 opt-in 确定性分诊与 `epic` 容器跳过，`observe`/`assist`/`auto` 差异、授权、幂等与安全边界均通过真实边界测试。
+- OKR-4 达到 Passable：PR 打开、CI 工作流完成与 schedule 均能触发自动合并评估；自动合并后关联 issue 显式关闭并在同一 plan 回写 `done`，且 plan 继续使用最小权限 `GITHUB_TOKEN`。
 - tickets.py trace 显示零未覆盖需求、OKR 与上下文；本地工单树的父子关系、blocked-by 与工单元数据保持一致。
 
 ## Boundaries
@@ -62,6 +65,7 @@ risk: high
 - Touch point: .github/scripts/bmad-story-sync.mjs — Story Sync 执行入口；owner: epic-sync-release。
 - Touch point: .github/workflows/bmad-gh-autopilot.yml 与 .github/workflows/bmad-story-sync.yml — 可选 Deploy Key 推送认证；owner: epic-sync-release。
 - Touch point: skills/bmad-gh-autopilot/scripts/autopilot.mjs 与 _bmad/custom/gh-autopilot.toml — 类型映射与受控分诊策略；owner: epic-autopilot-intake。
+- Touch point: .github/workflows/bmad-gh-autopilot.yml、skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml 与 skills/bmad-gh-autopilot/scripts/autopilot.mjs — 自动合并触发、plan 互斥与合并后 issue/工单闭环；owner: epic-autopilot-lifecycle。
 - Touch point: 版本清单与 CI — 发布一致性检查与自动化门禁；owner: epic-sync-release。
 
 ## References
@@ -80,3 +84,4 @@ risk: high
 - Decision (2026-12-25): initiative 初始 risk 取子项最高值 high，因为同步失败或发布检查缺口可能造成持久化状态漂移。
 - Decision (2026-12-26): 新增 `epic-autopilot-intake` 承接 Autopilot intake/分诊能力；Deploy Key 推送认证归入 `epic-sync-release` 的 Story 2.3，避免把权限改造混入分诊策略。
 - Decision (2026-12-26): 分诊采用 plan 阶段的确定性规则与显式 opt-in，不调用 `models.roles.triage`，确保模型密钥不进入 plan 或不可信 issue 内容路径。
+- Decision (2026-12-26): 新增 `epic-autopilot-lifecycle`（CAP-4 / OKR-4），独立承接 PR/CI 触发、plan 互斥与自动合并后 issue/工单闭环；该能力不复用已完成的 intake 工单。

@@ -19,13 +19,13 @@
 
 在 `mode = "auto"`、工单 `hitl=false`、风险为低或中、依赖与 guardrails 全部满足、`auto_merge = true` 且 `require_ci_green = true` 时，受控无人值守的正常路径为：
 
-`issue → consume → build → review → PR → CI 绿灯 → auto_merge → Story Sync`
+`issue → consume → build → review → PR → CI 绿灯 → auto_merge → 关闭关联 issue 并回写 done`
 
 1. `plan` 从 `tickets.py next --synced` 就绪队列选择 issue，并领取租约。
 2. `consume` 在独立 worktree 中运行 implement 与 review 阶段，完成构建、验证和独立评审。
 3. 父进程校验路径与规模 guardrails 后推送分支，创建带 `Closes #N` 的 PR。
-4. CI 绿灯且自动合并 guardrails 通过时，Autopilot 在重新确认 head commit 未变化后执行 `auto_merge`。
-5. PR 合并并关闭 issue 后，Story Sync 按相同字段把本地工单回写为 `done`。
+4. PR 打开和显式 PR CI 工作流完成后，`workflow_run` 触发短暂 `plan`；CI 绿灯且自动合并 guardrails 通过时，Autopilot 在重新确认 head commit 未变化后执行 `auto_merge`。
+5. 自动合并后，同一 plan 使用现有 `GITHUB_TOKEN` 显式关闭关联 issue、移除状态标签并按与 Story Sync 相同字段把本地工单回写为 `done`；中断时后续 plan 会依据已合并 PR 幂等补齐。Story Sync 继续负责人工或外部关闭的同步。
 
 满足上述条件时，这条正常路径无需人工闸门。`auto_merge = false` 时路径停在 PR 与 CI 之后，等待人工合并；`require_ci_green = false` 不属于受控无人值守的保守默认，模板保持 `true`。
 
@@ -35,7 +35,7 @@
 
 以下情况会限制或打断单次自动尝试，但不立即要求人工决定：
 
-- 并发、每日真实尝试上限、调度窗口或退避时间未到属于排队与背压，系统等待下一窗口或下一次计划；`pr-<n>` / `pr-<n>-<attempt>` 合成 CI/关闭失败 marker 不占每日额度。
+- 并发、每日真实尝试上限、调度窗口或退避时间未到属于排队与背压，系统等待下一窗口或下一次计划；短暂 `plan` 使用仓库级 concurrency，`consume` 使用按 `matrix.issue` 的独立 concurrency，避免长运行阻塞 PR/schedule plan 或同一 issue 恢复任务重叠；`pr-<n>` / `pr-<n>-<attempt>` 合成 CI/关闭失败 marker 不占每日额度。
 - guardrail 违反或 CI 失败/超时在剩余尝试内进入自动重试：引擎把 issue 退回 `backlog`，按 `retry_backoff_minutes` 退避，并在下一轮重新领取。
 - 合并前 head 变化会跳过当次 `auto_merge`；后续计划重新读取 head、CI 与合并状态，只有新 head 仍满足全部条件才会合并。
 - PR 冲突会阻止自动合并并记录冲突生命周期；若分支状态恢复为可合并，后续计划可重新评估。
@@ -62,7 +62,7 @@
 
 `bmad-gh-story-review` 调用 `bmad-code-review`；追加一轮 Story Review 不会自动把默认 `medium` 提升为 `high`，高风险变更必须确保使用 high 或对应的 thorough 级评审。
 
-`bmad-agent-dev auto` 只负责实现、验证与独立评审，正常停在 `built`，不会自行完成端到端交付。端到端无人交付由 Autopilot 的 implement/review 两阶段、PR 创建、CI 绿灯、`auto_merge` 与 Story Sync 回写共同完成；人工参与只在人工闸门触发或策略显式关闭自动合并时介入。
+`bmad-agent-dev auto` 只负责实现、验证与独立评审，正常停在 `built`，不会自行完成端到端交付。端到端无人交付由 Autopilot 的 implement/review 两阶段、PR 创建、CI 绿灯、`auto_merge`、显式关闭关联 issue 与同运行 `done` 回写共同完成；人工参与只在人工闸门触发或策略显式关闭自动合并时介入。
 
 ## 策略字段与保守模板默认
 
@@ -70,7 +70,7 @@
 |---|---|
 | `mode` | `observe` 只计划与同步，不修改 issue、不消费；`assist` 仅消费授权 `/bmad run` 的 issue；`auto` 才在策略窗口与 guardrails 内自动消费。 |
 | `intake.mode`、`require_labels`、`intake.type_labels`、`intake.triage` | `require_labels` 保持既有 AND 门禁；显式 `type_labels` 白名单映射 `story`/`spike`/`bug` 叶子类型与 `epic` 容器类型。`triage.mode = "opt_in"` 仅在 `intake.mode = "labeled"` 且显式配置 `type_labels` 时有效，只对带显式 opt-in 标签、作者关联允许且恰好命中一条规则的无类型 issue 补标签；未授权、无规则、类型冲突或 `epic` 均 fail-closed，`observe` 不修改 issue。 |
-| `consume.auto_merge` | 默认 `false`，交付停在 PR 等待人工合并；显式设为 `true` 后，仅在 CI 绿灯、同仓库且分支匹配、可信所有权（已知 Autopilot 登录/可信 bot，或关联该 issue 的可信 succeeded run marker；策略 hash 变化不否定历史 PR）、非 draft、无冲突、路径 guardrails 与 head 重验均通过时自动合并。 |
+| `consume.auto_merge` | 默认 `false`，交付停在 PR 等待人工合并；显式设为 `true` 后，仅在 CI 绿灯、目标默认分支、同仓库且分支匹配、可信所有权（已知 Autopilot 登录/可信 bot，或关联该 issue 的可信 succeeded run marker；策略 hash 变化不否定历史 PR）、非 draft、无冲突、路径 guardrails 与 head 重验均通过时自动合并；合入默认分支后在同一 plan 显式关闭关联 issue 并回写 `done`，历史合并 PR 不会重新关闭重开/活动租约或非 review 工单。 |
 | `consume.require_ci_green` | 保守默认 `true`；受控无人值守要求 CI 绿灯，自动合并前仍会重新读取 CI 与合并状态。 |
 | `consume.allowed_paths`、`forbid_paths`、`max_changed_files` | 限制可自动修改的范围与规模；违反时本次交付失败并进入失败恢复，无法自动重试时转人工。 |
 | `consume.max_parallel`、`max_daily_runs`、`max_attempts`、`lease_ttl_minutes`、`execution_timeout_minutes` | 限制并发、每日真实 consume 尝试（lease/run 按 `run_id` 去重，排除 `pr-*` 合成失败 marker）、重试、租约与执行预算，防止失控或重复消费。 |

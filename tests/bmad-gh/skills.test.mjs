@@ -714,7 +714,7 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       '`lease_ttl_minutes`',
       '`execution_timeout_minutes`',
       '`models.roles`/`models.profiles`',
-      'issue → consume → build → review → PR → CI 绿灯 → auto_merge → Story Sync',
+      'issue → consume → build → review → PR → CI 绿灯 → auto_merge → 关闭关联 issue 并回写 done',
       'hitl=false',
       'auto_merge = true',
       'require_ci_green = true',
@@ -929,35 +929,100 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     }
   });
 
-  it('triggers issue, comment, PR check suite, schedule, and manual workflows with per-repository concurrency', () => {
+  it('triggers issue, comment, PR lifecycle, verified CI workflow completion, schedule, and manual plans', () => {
     for (const token of [
       'issues:',
       'types: [opened, edited, labeled, unlabeled, reopened, closed, assigned, unassigned]',
       'issue_comment:',
       'pull_request:',
-      'types: [closed, synchronize, reopened, ready_for_review]',
-      'check_suite:',
+      'types: [opened, synchronize, reopened, ready_for_review, closed]',
+      'workflow_run:',
+      'workflows: [CI, OpenCode v2 Host Regression]',
       'types: [completed]',
       'schedule:',
       'cron:',
       'workflow_dispatch:',
-      `group: bmad-gh-autopilot-${ghExpr('github.repository')}`,
+      `group: bmad-gh-autopilot-plan-${ghExpr('github.repository')}`,
+      `group: bmad-gh-autopilot-consume-${ghExpr('github.repository')}-${ghExpr('matrix.issue')}`,
       'cancel-in-progress: false',
     ]) {
       expect(template, token).toContain(token);
     }
     expect(template).toMatch(/cron: ['"]\*\/(?:15|20|30) /);
+    expect(template).not.toContain('check_suite:');
+    expect(template).not.toMatch(/workflows:\s*\[[^\]]*BMAD Autopilot/);
+    expect(template.match(/^concurrency:/m)).toBeNull();
+    const [planJob, consumeJob] = template.split(/^jobs:\s*$/m)[1].split(/^\s{2}consume:\s*$/m);
+    const planHeader = planJob;
+    const consumeHeader = consumeJob.split(/^\s{4}steps:\s*$/m)[0];
+    expect(planHeader).toContain('    concurrency:');
+    expect(planHeader).toContain(
+      `      group: bmad-gh-autopilot-plan-${ghExpr('github.repository')}`,
+    );
+    expect(planHeader).toContain('      cancel-in-progress: false');
+    expect(consumeHeader).toContain('    concurrency:');
+    expect(consumeHeader).toContain(
+      `      group: bmad-gh-autopilot-consume-${ghExpr('github.repository')}-${ghExpr('matrix.issue')}`,
+    );
+    expect(consumeHeader).toContain('      cancel-in-progress: false');
     const planCondition = template.match(/^ {4}if: (.+)$/m)?.[1];
     expect(planCondition).toContain(
       "github.event_name != 'issue_comment' || !github.event.issue.pull_request",
     );
-    expect(planCondition).toContain("github.event_name != 'check_suite'");
-    expect(planCondition).toContain("github.event.check_suite.status == 'completed'");
-    expect(planCondition).toContain('github.event.check_suite.head_branch &&');
+    expect(planCondition).toContain("github.event_name != 'workflow_run'");
+    expect(planCondition).toContain("github.event.workflow_run.event == 'pull_request'");
+    expect(planCondition).toContain("github.event.workflow_run.event == 'push'");
+    expect(planCondition).toContain('github.event.workflow_run.head_branch &&');
     expect(planCondition).toContain(
-      'github.event.check_suite.head_branch != github.event.repository.default_branch',
+      'github.event.workflow_run.head_branch != github.event.repository.default_branch',
     );
-    expect(template).toContain('Autopilot 自身在默认分支运行产生的 check suite 会被过滤');
+    expect(planCondition).toContain("github.event.workflow_run.status == 'completed'");
+    expect(planCondition).toContain("github.event.workflow_run.conclusion != 'cancelled'");
+    expect(planCondition).toContain("github.event.workflow_run.name != 'BMAD Autopilot'");
+    const evaluatePlanCondition = (context) =>
+      Function('context', `return (${planCondition.replace(/\bgithub\./g, 'context.')});`)(context);
+    const eventContext = (eventName, event = {}) => ({
+      event_name: eventName,
+      event: {
+        repository: { default_branch: 'main' },
+        ...event,
+      },
+    });
+    const workflowRunContext = (workflowRun) =>
+      eventContext('workflow_run', {
+        workflow_run: {
+          status: 'completed',
+          conclusion: 'success',
+          name: 'CI',
+          event: 'pull_request',
+          head_branch: 'story/4.1-test',
+          ...workflowRun,
+        },
+      });
+    expect(
+      evaluatePlanCondition(
+        eventContext('issue_comment', {
+          issue: { pull_request: { url: 'https://api.github.com/repos/acme/demo/pulls/1' } },
+        }),
+      ),
+    ).toBe(false);
+    expect(evaluatePlanCondition(eventContext('issue_comment', { issue: { number: 1 } }))).toBe(
+      true,
+    );
+    expect(evaluatePlanCondition(workflowRunContext({}))).toBe(true);
+    expect(
+      evaluatePlanCondition(workflowRunContext({ event: 'push', head_branch: 'story/4.1-test' })),
+    ).toBe(true);
+    expect(evaluatePlanCondition(workflowRunContext({ event: 'push', head_branch: 'main' }))).toBe(
+      false,
+    );
+    expect(evaluatePlanCondition(workflowRunContext({ conclusion: 'cancelled' }))).toBe(false);
+    expect(evaluatePlanCondition(workflowRunContext({ name: 'BMAD Autopilot' }))).toBe(false);
+    expect(evaluatePlanCondition(workflowRunContext({ status: 'in_progress' }))).toBe(false);
+    expect(evaluatePlanCondition(workflowRunContext({ event: 'schedule' }))).toBe(false);
+    expect(evaluatePlanCondition(eventContext('schedule'))).toBe(true);
+    expect(template).toContain('closing issue');
+    expect(template).toContain('plan job 只串行短暂的计划阶段');
   });
 
   it('declares the required permissions and skips consume in observe mode', () => {

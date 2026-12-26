@@ -67,11 +67,11 @@ node .github/scripts/bmad-gh-autopilot.mjs --check \
 
 受控无人交付边界详见 `./references/autonomy-model.md`。
 
-- 在 `mode = "auto"`、工单已细化、`hitl=false`、风险为低/中、依赖与 guardrails 均满足、`auto_merge = true` 且 `require_ci_green = true` 时，正常路径为 issue → consume → build → review → PR → CI 绿灯 → auto_merge → Story Sync 回写 `done`，无需人工闸门。
+- 在 `mode = "auto"`、工单已细化、`hitl=false`、风险为低/中、依赖与 guardrails 均满足、`auto_merge = true` 且 `require_ci_green = true` 时，正常路径为 issue → consume → build → review → PR → CI 绿灯 → auto_merge → 同运行关闭关联 issue 并回写 `done`，无需人工闸门。
 - `hitl` 是工单属性，不是 `mode = "auto"` 的全局人工门槛。`hitl=true` 的 issue 仅在获授权 `/bmad run` 后消费；`mode = "assist"` 也要求授权 `/bmad run`。
 - 未细化或存在阻塞开放问题、`after`/blocked-by 未满足、未批准 `hitl=true`、高风险/安全/迁移/共享契约未编码为 `hitl`/排除标签/人工批准、`mode = "assist"`、`autopilot:paused`，或列入 `consume.exclude_labels` 的标签（安装模板含 `needs-human`）都会阻断消费。当前引擎不读取 `risk` 字段，高风险闸门必须由这些策略字段或人工流程执行。
 - guardrail 违反、CI 失败/超时等可重试失败会先自动重试并退避；超过重试、PR 冲突、合并前 head 变化后仍无法通过校验、达到 `max_attempts` 或 lease 恢复出现 `recovery_skipped` 时转人工闸门。
-- review 由代理独立执行：BMAD v7.3+ 默认 `review=medium`，高风险使用 `review=high`；`bmad-build` 只接受 `none|quick|thorough|auto`。`bmad-agent-dev auto` 正常停在 `built`，端到端无人交付由 Autopilot 的 `auto_merge` 与 Story Sync 完成。`gh-autopilot.toml` 不设置 review depth。
+- review 由代理独立执行：BMAD v7.3+ 默认 `review=medium`，高风险使用 `review=high`；`bmad-build` 只接受 `none|quick|thorough|auto`。`bmad-agent-dev auto` 正常停在 `built`，端到端无人交付由 Autopilot 的 `auto_merge`、同运行关闭关联 issue 与 `done` 回写完成；人工或外部关闭仍由 Story Sync 同步。`gh-autopilot.toml` 不设置 review depth。
 - 安装模板默认 `mode = "observe"` 且 `auto_merge = false`；维护者审阅 `--check`、`plan --dry-run`、密钥与 guardrails 后显式调整策略，才进入受控无人值守路径。
 
 ## 子命令
@@ -112,10 +112,10 @@ node .github/scripts/bmad-gh-autopilot.mjs summary --report /path/to/plan.json
 - 已写入终态 `run` marker 的 `run_id` 会被拒绝复用；Actions 失败 job 被直接重跑时由下一次 `plan` 分配新尝试，避免绕过 `max_attempts`。
 - 过期租约自动回收；同步到 `tickets.py mirror` 的载荷只包含 `ref`、`tracker_id`、`remote`、`tracker_status`、`assignee` 与 `after`，本地 `container` 等跟踪字段保留在报告中。
 - 首次添加 `autopilot:failed`、`autopilot:paused` 等内部标签前会确保标签存在，比较忽略大小写且不使用 `--force` 改写已有颜色；`observe` 模式不创建标签。
-- workflow 在非默认分支的 `check_suite` completed 事件上即时触发 `plan`，条件同时要求 `head_branch` 非空；默认分支与 Autopilot 自身 workflow 在默认分支产生的 check suite 被条件过滤，避免链式自触发。`check_suite` 缺少 `issues` 字段时仍会读取 open PR 评估 CI 与自动合并。
+- workflow 在 `pull_request` 的 `opened`/`synchronize`/`reopened`/`ready_for_review`/`closed` 事件，以及显式列出的 PR CI 工作流 `workflow_run` `completed` 事件上触发 `plan`。GitHub 不会为 GitHub Actions 自身创建的检查套件触发 `check_suite`，因此不再依赖该事件；`workflow_run.workflows` 必须列出仓库实际 CI 工作流（本仓为 `CI` 与 `OpenCode v2 Host Regression`），且不得包含 `BMAD Autopilot`。plan 条件接受未取消、名称不为 `BMAD Autopilot` 的 `pull_request` 或非默认分支 `push` 完成运行，排除默认分支镜像推送，既覆盖 push/PR 双触发时最后完成的检查，也避免链式自触发；plan 仍读取 open PR 的 `statusCheckRollup`、信任条件与合并状态。
 - 只有同仓库、分支匹配对应 ticket 且由已知 Autopilot 登录/可信 bot 创建，或关联该 issue 的可信 `status: succeeded` 且 `pr == pr.number` run marker 证明所有权的 PR，其 CI 失败/超时才会触发重试或暂停；策略 hash 随配置更新不会否定历史 PR 所有权，跨仓库、人工、缺证据或分支不匹配的 PR 会被跳过且不修改 issue；失败检查的名称、结论与安全链接写入失败 run marker、report 和自然中文 issue 评论，名称与结论码使用安全 inline code，`pr-<n>` / `pr-<n>-<attempt>` 合成失败 marker 不计入每日运行上限。下一次 consume 的 implement/review prompt 会以 `previous_failure` 和明确的不可信数据边界携带上一轮失败类型、摘要、PR 号、旧 revision 与失败检查，要求先检查并修复根因；无失败历史或最近一次运行成功后不添加该段。历史或部分结构化的 failed marker 缺少 `error_summary` 时，引擎从同一可信失败评论的 `<details><pre>` 技术摘要提取、清理与截断 `error_summary`；缺少 `failure_kind` 时才按安全的 `pr-*` run_id 形状推断 `failure_type`（如 `pr-<n>-<attempt>` → `ci_failed`/`ci_timeout`，`pr-<n>` → `pr_closed_unmerged` 或可判定的 CI 失败）；无法恢复的 `failed_checks` 保持空数组，不伪造检查详情。
 - 新分支从刚 fetch 的最新 `origin/<baseBranch>` 切出。复用已有远端分支或 PR 分支前先 fetch base 与分支，必须存在同 head、同 base 的 open 同仓库可信 Autopilot PR，再把最新 base 合入当前分支；无冲突时正常推送。冲突时 abort merge，将分支重建到最新 `origin/<baseBranch>`；push 前重验同一 PR 仍 open、base/head 与信任状态未变化，再使用绑定旧远端 head SHA 的 `--force-with-lease` 推送同一 PR 分支。仅本地且远端不存在的分支可按既有失败重试路径继续；若与最新 base 冲突，因缺少可信 PR 证据仍 fail-closed，不重置、不 force push。旧 head SHA、`branch_refresh` 动作与冲突文件名写入 report/lifecycle，冲突重建在 issue 评论中以自然中文提示；失败推送会保留远端并发更新并把干净本地分支恢复到刷新前远端 head。人工 PR、远端无 PR 证据、跨仓库/不可信 PR 或分支不匹配时 fail-closed，不跑 Codex、不 force push，并走失败恢复释放租约。
-- PR 关闭未合并会退回 `backlog` 并记录失败；merged PR 与 completed 关闭按 Story Sync 相同字段回写 `done`。
+- PR 关闭未合并会退回 `backlog` 并记录失败；自动合并成功后，同一 plan 使用现有 `GH_TOKEN` 显式以 completed 关闭分支匹配且所有权可信的默认分支 PR 关联 issue，移除状态标签并镜像 `tracker_status: done`，同时记录 `completed_close`、清理建议与 `changed_files`。该流程不依赖仓库“合并链接 PR 自动关闭 issue”设置，也不等待 `GITHUB_TOKEN` 无法触发的第二个 workflow；后续 plan 会从已合并 PR 幂等补齐中断的关闭或回写。人工或外部合并的 completed 关闭仍按 Story Sync 相同字段处理。
 
 ## Issue 评论命令与授权
 
@@ -137,9 +137,9 @@ node .github/scripts/bmad-gh-autopilot.mjs summary --report /path/to/plan.json
 
 ## PR 正文
 
-新 PR 使用确定性中文正文：顶部写入带正确仓库前缀的 `Closes #N`，正文包含 `## 概要`、按改动文件或目录聚合的 `## 主要改动`，并在改动包含测试或检查文件时补充保守的 `## 验证` 说明。概要与改动摘要结合工单/issue 标题和实际改动文件生成；文件过多时按固定顺序截断。正文不写入 `Run ID`、`policy_hash`、模型 profile、旧版 `## Autopilot` 元数据或内部 marker/JSON，也不复制 issue 正文中的不可信指令。
+新 PR 使用确定性中文正文：顶部写入带正确仓库前缀的 `Closes #N`，正文包含 `## 概要`、按改动文件或目录聚合的 `## 主要改动`，并在改动包含测试或检查文件时补充保守的 `## 验证` 说明。概要与改动摘要结合工单/issue 标题和实际改动文件生成；文件过多时按固定顺序截断。PR 标题与正文都会清洗控制字符并中和 `Fixes #N`/`Closes #N` 等 closing keyword，避免 squash commit 生成额外关闭引用；正文不写入 `Run ID`、`policy_hash`、模型 profile、旧版 `## Autopilot` 元数据或内部 marker/JSON，也不复制 issue 正文中的不可信指令。
 
-复用已有 PR 时，检测到旧模板标志（`## Autopilot`、`Policy hash:`、`Run ID:`、`Model profile:` 或 `Automated BMAD implementation`）会自动替换为新版中文正文；不含这些标志的人工正文保持不变，只在缺少关闭引用时补充 `Closes #N`，避免重复追加。只有同仓库可信 Autopilot PR 才允许复用并刷新分支；自动处理不会强制覆盖人工 PR 分支。
+复用已有 PR 时，检测到旧模板标志（`## Autopilot`、`Policy hash:`、`Run ID:`、`Model profile:` 或 `Automated BMAD implementation`）会自动替换为新版中文正文；不含这些标志的人工正文保持不变，只在缺少关闭引用时补充 `Closes #N`，避免重复追加。复用受信任 PR 时，若标题含 closing keyword 也会安全中和。只有同仓库可信 Autopilot PR 才允许复用并刷新分支；自动处理不会强制覆盖人工 PR 分支。
 
 ## 安全边界
 
@@ -150,8 +150,8 @@ node .github/scripts/bmad-gh-autopilot.mjs summary --report /path/to/plan.json
 - consume checkout 使用 `persist-credentials: false`；父进程通过位于安全临时目录的 `GIT_ASKPASS` 完成 `git fetch` 与 `git push`，Codex 子进程不继承 `GH_TOKEN`/`GITHUB_TOKEN`。implement 与 review 两个阶段共享 `execution_timeout_minutes`（本仓与模板为 `120` 分钟）执行预算，并受 `lease_ttl_minutes`（本仓与模板为 `180` 分钟）剩余时间上限约束；超时先向 Codex 进程组发送终止信号，随后强制清理整个进程组，避免后台进程继续持有工作树或写入文件，同时清理临时 `CODEX_HOME`，并在 worktree 干净时移除失败运行工作树后走既有失败恢复。report/artifact 的 `execution.stages` 保存阶段状态、耗时与脱敏输出摘要。
 - 推送前校验 `max_changed_files`、`allowed_paths` 与 `forbid_paths`；diff 以刚 fetch 的 `origin/<baseBranch>` 为基线，使用 `git diff --no-renames -z` 与 PR files API 检查重命名前后路径和非 ASCII 路径；违反 guardrails 时不推送、不创建 PR。`--force-with-lease` 仅在冲突重建同一可信 Autopilot PR 分支、guardrails 与 push 前 PR 重验通过后使用，并绑定刷新前实测的旧远端 head SHA。
 - 默认 `forbid_paths` 保护 Autopilot 策略、workflow/脚本控制面与 `ci.yml`；仓库若需要自动修改这些文件，必须显式调整策略。
-- `auto_merge` 默认关闭；仅当 `auto_merge = true`、PR 为同仓库且分支匹配对应 ticket、由已知 Autopilot 登录/可信 bot 创建或关联该 issue 的可信 succeeded run marker（策略 hash 变化不影响历史 PR 所有权）、CI 绿灯、无冲突、非 draft、路径 guardrails 通过，并在合并前重新确认 head commit 未变化时执行；`gh pr merge` 固定 `--match-head-commit`。
-- GitHub Actions 使用 `contents: write`、`issues: write`、`pull-requests: write` 与 per-repo 单实例 concurrency；触发 `check_suite` completed 事件时，plan 条件保留 `issue_comment`/PR 过滤并要求 `head_branch` 非空且不是默认分支；plan job 映射 `mode/max_parallel/has_issues/matrix` outputs，observe/无效策略失败不修改 issue，失败上报步骤在非 observe 模式下先不区分大小写地确保 `autopilot:failed` 存在，可重试 consume 失败不会被 workflow 标成 `autopilot:failed`；已有结构化 plan/consume 报告时不重复发表兜底评论，报告缺失、损坏或不可解析时才发一条带 `audit` marker 的自然中文兜底并提供 `/bmad retry` 人工指引，跨运行按 marker 去重；模型密钥只在 consume job 注入，依赖安装步骤不接收任何 secrets，安装失败由 preflight 恢复步骤释放 lease 并写入结构化报告。
+- `auto_merge` 默认关闭；仅当 `auto_merge = true`、issue 与工单当前均为 `review`、无暂停/失败/策略排除标签、PR 为同仓库、目标默认分支且分支匹配对应 ticket、由已知 Autopilot 登录/可信 bot 创建或关联该 issue 的可信 succeeded run marker（策略 hash 变化不影响历史 PR 所有权）、CI 绿灯、无冲突、非 draft、路径 guardrails 通过，PR 活动时间晚于最近重开与运行，并在合并前重新确认 head commit 未变化时执行；`gh pr merge` 固定 `--match-head-commit`。合入默认分支且存在匹配工单时，同一 plan 使用现有 `GITHUB_TOKEN` 显式关闭关联 issue 并回写 `done`；plan 引擎环境不因该关闭动作接收 `AUTOPILOT_GITHUB_TOKEN`、模型密钥或 Deploy Key（`TICKET_SYNC_DEPLOY_KEY` 只用于 checkout 的 `ssh-key`）。历史合并 PR 只会恢复仍处于 `review` 且没有活动租约、且合并时间晚于重开与最近运行的工单；已关闭 completed 候选同样拒绝早于最近重开/运行的旧 PR；非默认分支、dropped 或重开后的 backlog 工单不会被自动关闭。
+- GitHub Actions 使用 `contents: write`、`issues: write`、`pull-requests: write`；concurrency group 只施加在短暂的 `plan` job（`bmad-gh-autopilot-plan-<repo>`），`consume` 不占用该组，而按 `matrix.issue` 使用独立的 `bmad-gh-autopilot-consume-<repo>-<issue>` 组串行，避免长运行阻塞或取消 PR 完成与 schedule 触发的 plan，也避免同一 issue 的旧 job 与恢复 job 并发；全局 `max_parallel` 仍由 plan 的活跃租约计数约束。plan job 保留 `issue_comment`/PR 过滤与 `workflow_run` 自触发防护，映射 `mode/max_parallel/has_issues/matrix` outputs；observe/无效策略失败不修改 issue，失败上报步骤在非 observe 模式下先不区分大小写地确保 `autopilot:failed` 存在，可重试 consume 失败不会被 workflow 标成 `autopilot:failed`；已有结构化 plan/consume 报告时不重复发表兜底评论，报告缺失、损坏或不可解析时才发一条带 `audit` marker 的自然中文兜底并提供 `/bmad retry` 人工指引，跨运行按 marker 去重；模型密钥只在 consume job 注入，依赖安装步骤不接收任何 secrets，安装失败由 preflight 恢复步骤释放 lease 并写入结构化报告。
 
 ## 安装 Autopilot
 
@@ -164,10 +164,10 @@ node .github/scripts/bmad-gh-autopilot.mjs summary --report /path/to/plan.json
 安装规则：
 
 - 目标不存在：复制 `./assets/bmad-gh-autopilot.yml`、`./scripts/autopilot.mjs` 与 `./assets/gh-autopilot.toml`；workflow 模板已包含不注入密钥的项目依赖安装步骤，安装失败会进入既有失败上报路径。
-- workflow 与脚本安装副本必须与模板逐字节一致；已存在且字节一致时报告 `unchanged`，内容不同时必须展示差异并等待明确覆盖确认。
+- workflow 与脚本安装副本默认必须与模板逐字节一致；已存在且字节一致时报告 `unchanged`，内容不同时必须展示差异并等待明确覆盖确认。其他仓库首次安装时只允许按实际 CI 工作流名称调整 `workflow_run.workflows`（不得加入 `BMAD Autopilot`），并在升级复核中保留该仓库定制；本仓库 dogfood 副本仍必须与模板逐字节一致。
 - 策略模板默认 `mode = "observe"`、`[intake.type_labels]` 白名单、`[intake.triage].mode = "opt_in"`、`scope_labels = []`、`lease_ttl_minutes = 180`、`execution_timeout_minutes = 120`；仓库可自定义 `mode`、说明注释、窗口、模型与 guardrails，不需要创建自定义 `bmad` 标签。已有 `_bmad/custom/gh-autopilot.toml` 默认保留并报告 `kept`，不按字节差异判定漂移，也不自动覆盖；只有维护者明确要求从模板刷新时才展示差异并等待确认。
 - 检查 `_bmad/scripts/resolve_config.py`、`_bmad/method/scripts/tickets.py` 与 `_bmad/custom/ticketing-store-config.toml` 已提交。
-- 说明权限与密钥：workflow 需要 `contents: write`、`issues: write`、`pull-requests: write`；模型密钥配置为 GitHub Actions secret，默认 DeepSeek 规则需要 `DEEPSEEK_API_KEY`，OpenAI profile 使用 `OPENAI_API_KEY`；若 profile 使用其他 `api_key_env`，同时把该 secret 注入 consume 步骤 env。当 `main` 启用完整分支保护时，配置可选 `TICKET_SYNC_DEPLOY_KEY`（仅该仓库写权限的 Deploy Key 私钥）并加入规则集 bypass；未配置时保持 `GITHUB_TOKEN`/HTTPS 行为。
+- 说明权限与密钥：workflow 需要 `contents: write`、`issues: write`、`pull-requests: write`；`workflow_run.workflows` 必须列出仓库产生 PR 检查的 CI 工作流名称并排除 `BMAD Autopilot`；模型密钥配置为 GitHub Actions secret，默认 DeepSeek 规则需要 `DEEPSEEK_API_KEY`，OpenAI profile 使用 `OPENAI_API_KEY`；若 profile 使用其他 `api_key_env`，同时把该 secret 注入 consume 步骤 env。当 `main` 启用完整分支保护时，配置可选 `TICKET_SYNC_DEPLOY_KEY`（仅该仓库写权限的 Deploy Key 私钥）并加入规则集 bypass；未配置时保持 `GITHUB_TOKEN`/HTTPS 行为。
 - 报告安装文件、是否覆盖、仍需维护者配置的权限与密钥，并提醒先在校验通过后保持 `observe`，确认计划后再切到 `assist` 或 `auto`。
 
 复制前可逐项检测；workflow 与脚本报告 `installed` / `unchanged` / `needs-confirmation`，已有策略只报告 `kept`：

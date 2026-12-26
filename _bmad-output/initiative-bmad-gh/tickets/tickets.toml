@@ -21,3 +21,11 @@ title = "Autopilot 受控 Intake 与分诊"
 description = "以可配置类型标签映射、显式授权确定性分诊和保守容器策略，让受控 issue 可审计地进入 BMAD 工单树。"
 covers = ["CAP-3"]
 okrs = ["OKR-3"]
+
+[[epic]]
+id = 4
+slug = "epic-autopilot-lifecycle"
+title = "Autopilot 自动合并闭环可靠性"
+description = "以可靠的事件触发、短暂的 plan 互斥和合并后同运行回写，让 CI 绿灯后的受控自动合并与工单完成形成可恢复闭环。"
+covers = ["CAP-4"]
+okrs = ["OKR-4"]
