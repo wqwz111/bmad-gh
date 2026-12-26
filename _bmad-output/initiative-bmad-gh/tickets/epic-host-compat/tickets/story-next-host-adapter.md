@@ -14,7 +14,7 @@ refined: true
 hitl: false
 risk: medium
 remote: "https://github.com/wqwz111/bmad-gh/issues/4"
-tracker_status: backlog
+tracker_status: in-progress
 ---
 
 # 下一个宿主适配层方案与骨架

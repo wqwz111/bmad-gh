@@ -13,7 +13,7 @@ assignee: ""
 refined: true
 hitl: true
 risk: high
-tracker_status: backlog
+tracker_status: done
 remote: "https://github.com/wqwz111/bmad-gh/issues/21"
 ---
 
