@@ -50,7 +50,7 @@ for skill in skills/*/; do
 done
 ```
 
-`validate_manifests.py` 校验模块记录、成员列表、帮助路由和 required/recommended skill；`validate_skills.py --strict` 逐目录校验 frontmatter、命名、引用路径、脚本与模板表达式。升级 BMAD v7 pin 时，同步更新 `.github/workflows/ci.yml`、本指南、[README](../../README.md) 与 `skills/bmod-bmad-gh/bmod.toml`。
+`validate_manifests.py` 校验模块记录、成员列表、帮助路由和 required/recommended skill；`validate_skills.py --strict` 逐目录校验 frontmatter、命名、引用路径、脚本与模板表达式。升级 BMAD v7 pin 时，同步更新 `.github/workflows/ci.yml`、本指南、[README](../../README.md)、[快速开始与安装](../guides/getting-started.md)与 `skills/bmod-bmad-gh/bmod.toml`。
 
 ### BMAD 配置校验
 

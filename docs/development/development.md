@@ -67,7 +67,7 @@ for skill in skills/*/; do uv run /tmp/bmad-method/tools/validate_skills.py --st
 ```
 
 已安装的 BMAD 缓存也包含 `validate_manifests.py`；任意等价的 BMAD v7 检出都可以运行同一组命令。升级到更高 BMAD v7
-版本时，同步更新 `.github/workflows/ci.yml` 的 pin 与 tag 注释、README 的前置版本，以及
+版本时，同步更新 `.github/workflows/ci.yml` 的 pin 与 tag 注释、README 与 [快速开始与安装](../guides/getting-started.md) 的前置版本，以及
 `skills/bmod-bmad-gh/bmod.toml` 中 `required_skills` / `recommended_skills` 的版本。
 
 ### 配置与自定义校验
@@ -146,7 +146,8 @@ bmad-gh/
 │   │   └── review.md                            # 评审指南
 │   ├── guides/
 │   │   ├── bmad-scenarios.md                    # BMAD 场景人读入口（正文在共享 skill reference）
-│   │   └── ticket-tree.md                       # 本地工单树与 GitHub Issues 关系及归档
+│   │   ├── getting-started.md                   # 前置条件、安装、首次验证与故障排查
+│   │   └── ticket-tree.md                       # 本地工单树、GitHub 布局与归档
 │   └── reference/
 │       ├── autopilot.md                         # BMAD Autopilot 参考
 │       └── configuration.md                     # 工作树、store 与同步参数配置
@@ -198,28 +199,20 @@ bmad-gh/
    `{ id, name, description, path, content }`，并从 `content` 去除 frontmatter；其他宿主使用自身发现接口，不复制 skill 文件。
 3. 正确解析 YAML frontmatter，包括单引号 `''` 转义、双引号转义、块标量与 BOM。
 4. 增加新清单、加载器、幂等注册与 npm/包文件包含测试。
-5. 更新[本指南](development.md)与 [README](../../README.md) 安装说明，保持 Codex 与 OpenCode 安装行为不变。
+5. 更新[本指南](development.md)、[快速开始与安装](../guides/getting-started.md)与 [README](../../README.md) 的入口命令，保持 Codex 与 OpenCode 安装行为不变。
 
 ## 在 BMAD v7 项目中试用
 
-创建一次性 Git 仓库，为 Codex 或 OpenCode v2 安装 BMAD v7 core tools 与 method，再通过 Codex marketplace、
-OpenCode v2 插件命令或 BMAD 模块命令安装本插件：
+按[快速开始与安装](../guides/getting-started.md)在一次性 Git 仓库中安装 BMAD v7 core tools/method、本插件，并完成 `bmad setup bmad-gh`。本地开发可先准备演示仓库：
 
 ```bash
 mkdir /tmp/bmad-gh-demo
 cd /tmp/bmad-gh-demo
 git init
 npx bmad-method install -d . -m core-tools,method
-npx skills add "$OLDPWD/skills" --skill '*'
 ```
 
-OpenCode v2 从 Git 安装并从宿主重启：
-
-```bash
-opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"
-```
-
-随后让 `bmad` agent 执行 `bmad setup bmad-gh`。Story Init 需要带 GitHub 仓库的 Sofia store；没有 GitHub 仓库时，仍可确认
+随后按快速开始的[本地检出安装](../guides/getting-started.md#从本地检出安装)执行 BMAD 模块的本地 `skills/` 命令（从演示仓库使用 `$OLDPWD/skills`）；Codex CLI 或 OpenCode v2 的本地调试按[测试与验证指南](testing.md)中的隔离宿主 smoke 与回归门禁进行。Story Init 需要带 GitHub 仓库的 Sofia store；没有 GitHub 仓库时，仍可确认
 `bmad` 能列出模块并把请求路由到对应 skill。OpenCode v2 打包产物的真实加载与失败隔离可通过 `npm run test:opencode-v2` 在隔离
 `HOME`/XDG/npm 缓存中验证，或由 `.github/workflows/opencode-v2-regression.yml` 在 CI 执行；门禁报告与退出码语义见[测试与验证指南](testing.md)。
 

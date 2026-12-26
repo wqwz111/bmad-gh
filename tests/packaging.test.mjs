@@ -671,32 +671,25 @@ describe('repository hygiene and host boundaries', () => {
 
   it('documents installation, invocation, configuration, labels and development', () => {
     const readme = readText(join(REPO_ROOT, 'README.md'));
+    const gettingStarted = readText(join(REPO_ROOT, 'docs/guides/getting-started.md'));
     const development = readText(join(REPO_ROOT, 'docs/development/development.md'));
     const configuration = readText(join(REPO_ROOT, 'docs/reference/configuration.md'));
     const autopilot = readText(join(REPO_ROOT, 'docs/reference/autopilot.md'));
 
     for (const token of [
       '## 项目定位',
-      '## 前置条件',
-      'codex plugin marketplace add wqwz111/bmad-gh',
-      'codex plugin add bmad-gh@bmad-gh',
-      'opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"',
-      "npx skills add wqwz111/bmad-gh/skills --skill '*'",
-      'bmad setup bmad-gh',
-      'gh` CLI](https://cli.github.com/) **2.94+**',
-      'Node.js](https://nodejs.org/) v22+',
-      '[`uv`](https://docs.astral.sh/uv/)',
-      'BMAD v7.2.1+',
+      '## 快速开始',
+      '### 首个验证命令',
       '## 调用方式',
       '## 9 个 skill 一览',
       '## 工作流程',
       '## 文档导航',
       '(docs/README.md)',
+      '(docs/guides/getting-started.md)',
       '(docs/guides/ticket-tree.md)',
       '(docs/reference/autopilot.md)',
       '(docs/reference/configuration.md)',
       'story/<ticket_key>',
-      '`package.json` 的 `main`/`exports`',
       'bmad-gh-story-init',
       'bmad-gh-story-build',
       'bmad-gh-story-open-pr',
@@ -706,20 +699,51 @@ describe('repository hygiene and host boundaries', () => {
       'bmad-gh-story-context',
       'bmad-gh-autopilot',
       'bmad-gh-story-setup-autopilot',
-      '## GitHub 布局',
-      '## 标签',
-      '## 状态生命周期',
-      '## 并行 worktree 开发',
-      '## 故障排查与边界',
-      'OpenCode 仅支持 v2',
-      'BMAD 仅支持 v7',
       '## 许可证',
       '## 参考工程',
       REFERENCE_URL,
     ]) {
       expect(readme, token).toContain(token);
     }
+    for (const token of [
+      '## 前置条件',
+      '## 安装方式',
+      '## 首个验证命令',
+      '## 故障排查与边界',
+      'codex plugin marketplace add wqwz111/bmad-gh',
+      'codex plugin add bmad-gh@bmad-gh',
+      'opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"',
+      "npx skills add wqwz111/bmad-gh/skills --skill '*'",
+      '### 从本地检出安装',
+      'npx skills add "$OLDPWD/skills" --skill \'*\'',
+      'bmad setup bmad-gh',
+      'codex plugin list',
+      'npm ci',
+      'npm test',
+      'gh` CLI](https://cli.github.com/) **2.94+**',
+      'Node.js](https://nodejs.org/) v22+',
+      '[`uv`](https://docs.astral.sh/uv/)',
+      'BMAD v7.2.1+',
+      '`package.json` 的 `main`/`exports`',
+      'OpenCode 仅支持 v2',
+      'BMAD 仅支持 v7',
+      'Story Sync CI 需要 `contents: write`、`issues: write` 与 `pull-requests: read`',
+      'Autopilot workflow 需要 `contents: write`、`issues: write` 与 `pull-requests: write`',
+    ]) {
+      expect(gettingStarted, token).toContain(token);
+    }
     for (const movedHeading of [
+      '## 前置条件',
+      '## 安装方式',
+      '### Codex CLI',
+      '### OpenCode v2',
+      '### 作为 BMAD v7 模块安装',
+      '### 可选：安装 BMAD Autopilot',
+      '## GitHub 布局',
+      '### 标签',
+      '## 状态生命周期',
+      '## 并行 worktree 开发',
+      '## 故障排查与边界',
       '## BMAD Autopilot',
       '## 配置',
       '### DeepSeek 峰谷时段规则',
@@ -769,7 +793,12 @@ describe('repository hygiene and host boundaries', () => {
     const opencodeInstall =
       'opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"';
     expect(readme.match(/^opencode plugin .+$/gm)).toEqual([opencodeInstall]);
-    expect(development.match(/^opencode plugin .+$/gm)).toEqual([opencodeInstall]);
+    expect(gettingStarted.match(/^opencode plugin .+$/gm)).toEqual([opencodeInstall]);
+    expect(development.match(/^opencode plugin .+$/gm)).toBeNull();
+    const skillInstall = "npx skills add wqwz111/bmad-gh/skills --skill '*'";
+    expect(readme).toContain(skillInstall);
+    expect(gettingStarted).toContain(skillInstall);
+    expect(development).not.toContain(skillInstall);
     for (const token of [
       'validate_manifests.py',
       'validate_skills.py',
@@ -779,6 +808,7 @@ describe('repository hygiene and host boundaries', () => {
       'Version',
       'skills/',
       '├── docs/',
+      'getting-started.md',
       '├── _bmad/',
       '.codex-plugin/plugin.json',
       '.agents/plugins/marketplace.json',
@@ -789,6 +819,82 @@ describe('repository hygiene and host boundaries', () => {
     ]) {
       expect(development, token).toContain(token);
     }
+  });
+
+  it('keeps README quick start complete while long-form details live in the guides', () => {
+    const readme = readText(join(REPO_ROOT, 'README.md'));
+    const gettingStarted = readText(join(REPO_ROOT, 'docs/guides/getting-started.md'));
+    const ticketTree = readText(join(REPO_ROOT, 'docs/guides/ticket-tree.md'));
+    const index = readText(join(REPO_ROOT, 'docs/README.md'));
+    const quickStart = readme.split(/^## 快速开始$/m)[1]?.split(/^## /m)[0] ?? '';
+
+    expect(quickStart).not.toBe('');
+    const installBlocks = [...quickStart.matchAll(/```bash\n([\s\S]*?)```/g)].map(
+      (match) => match[1],
+    );
+    expect(installBlocks).toHaveLength(3);
+    expect(installBlocks[0]).toContain('codex plugin marketplace add wqwz111/bmad-gh');
+    expect(installBlocks[0]).toContain('codex plugin add bmad-gh@bmad-gh');
+    expect(installBlocks[1]).toContain(
+      'opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"',
+    );
+    expect(installBlocks[2]).toContain("npx skills add wqwz111/bmad-gh/skills --skill '*'");
+    for (const token of [
+      '### 首个验证命令',
+      'origin',
+      'gh` CLI](https://cli.github.com/) **2.94+**',
+      'gh auth login',
+      'Node.js](https://nodejs.org/) v22+',
+      '[`uv`](https://docs.astral.sh/uv/)',
+      'BMAD v7.2.1+',
+      'Codex CLI',
+      'OpenCode v2',
+      'codex plugin marketplace add wqwz111/bmad-gh',
+      'codex plugin add bmad-gh@bmad-gh',
+      'opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"',
+      "npx skills add wqwz111/bmad-gh/skills --skill '*'",
+      'bmad setup bmad-gh',
+      'codex plugin list',
+      'npm ci',
+      'npm test',
+      '(docs/guides/getting-started.md)',
+    ]) {
+      expect(quickStart, token).toContain(token);
+    }
+
+    for (const tableHeader of [
+      '| BMAD v7 概念 | GitHub 表示 |',
+      '| 标签 | 类别 | 含义 |',
+      '| 文件模式 | 标签 |',
+      '| 工单状态 | GitHub 表示 |',
+      '| 阶段 | Sofia（`bmad-agent-po`） |',
+    ]) {
+      expect(readme, tableHeader).not.toContain(tableHeader);
+    }
+    for (const guideHeading of [
+      '## 前置条件',
+      '## 安装方式',
+      '### Codex CLI',
+      '### OpenCode v2',
+      '### 作为 BMAD v7 模块安装',
+      '### 可选：安装 BMAD Autopilot',
+      '## 首个验证命令',
+      '## 故障排查与边界',
+    ]) {
+      expect(gettingStarted, guideHeading).toContain(guideHeading);
+    }
+    for (const guideHeading of [
+      '## GitHub 布局',
+      '### 标签',
+      '## 状态生命周期',
+      '## 阶段职责',
+      '## 并行 worktree 开发',
+    ]) {
+      expect(ticketTree, guideHeading).toContain(guideHeading);
+    }
+    expect(ticketTree).toContain('[GitHub 布局](#github-布局)');
+    expect(ticketTree).not.toContain('README.md#github-布局');
+    expect(index).toContain('[快速开始与安装](guides/getting-started.md)');
   });
 });
 
@@ -805,6 +911,7 @@ describe('repository-native documentation', () => {
     'docs/reference/autopilot.md',
     'docs/reference/configuration.md',
     'docs/guides/bmad-scenarios.md',
+    'docs/guides/getting-started.md',
     'docs/guides/ticket-tree.md',
   ];
   const agentPointers = {
@@ -852,6 +959,8 @@ describe('repository-native documentation', () => {
       'docs/development/development.md',
       'docs/development/testing.md',
       'docs/development/review.md',
+      'docs/guides/getting-started.md',
+      'docs/guides/ticket-tree.md',
     ]) {
       expect(existsSync(join(REPO_ROOT, target)), target).toBe(true);
     }
@@ -893,9 +1002,23 @@ describe('repository-native documentation', () => {
       '全部子工单均已完成',
       'intake.issue_edit',
       '标签同步/清理发生在 GitHub 侧',
+      '## GitHub 布局',
+      '### 标签',
+      '`github_actions`',
+      '`*.test.ts`、`*.test.js`、`__tests__/**` | `qa`',
+      '## 状态生命周期',
+      '只有已合并 PR 关闭 issue 才自动完成',
+      '| `tracker_id`、`remote` | issue 编号与网页地址 |',
+      '| `tracker_status`、`assignee` | issue 状态标签、打开/关闭状态与 assignee |',
+      '## 阶段职责',
+      '发布 milestone、epic issue、子 issue 和依赖关系',
+      '## 并行 worktree 开发',
+      'modules.bmad-gh.worktree_root',
+      '[GitHub 布局](#github-布局)',
     ]) {
       expect(guide, token).toContain(token);
     }
+    expect(guide).not.toContain('README.md#github-布局');
     expect(guide).not.toContain('bmad-gh-story-sync --dry-run');
     expect(guide).not.toContain('Story Init/Autopilot');
   });
@@ -1093,6 +1216,7 @@ describe('repository-native documentation', () => {
       '│   │   └── review.md',
       '│   ├── guides/',
       '│   │   ├── bmad-scenarios.md',
+      '│   │   ├── getting-started.md',
       '│   │   └── ticket-tree.md',
       '│   └── reference/',
       '│       ├── autopilot.md',
@@ -1197,9 +1321,9 @@ describe('repository-native documentation', () => {
     }
   });
 
-  it('keeps README.md at 229 lines without expansion', () => {
+  it('keeps README.md below the 229-line baseline', () => {
     const readme = readText(join(REPO_ROOT, 'README.md'));
-    expect(wcLineCount(readme)).toBe(229);
+    expect(wcLineCount(readme)).toBeLessThan(229);
     expect(readme.endsWith('\n')).toBe(true);
   });
 
@@ -1245,6 +1369,7 @@ describe('repository-native documentation', () => {
         'gh-autopilot.toml',
         'bmad-gh-story-setup-autopilot',
         'autopilot.mjs',
+        'docs/guides/getting-started.md',
         'SemVer',
         'gh release create',
       ],
@@ -1323,6 +1448,7 @@ describe('repository-native documentation', () => {
         'skills/bmad-gh-autopilot/references/autonomy-model.md',
         '受控无人值守',
         '扩展新宿主',
+        'docs/guides/getting-started.md',
       ],
     };
     for (const [name, tokens] of Object.entries(required)) {
@@ -1333,7 +1459,6 @@ describe('repository-native documentation', () => {
     const packageVersion = JSON.parse(readText(join(REPO_ROOT, 'package.json'))).version;
     const contributing = content['CONTRIBUTING.md'];
     const configuration = content['docs/reference/configuration.md'];
-    const readme = readText(join(REPO_ROOT, 'README.md'));
     expect(contributing).toContain(packageVersion);
     expect(contributing).toContain('五处版本声明文件');
     expect(contributing).not.toContain('四处版本声明文件');
@@ -1341,10 +1466,11 @@ describe('repository-native documentation', () => {
     expect(contributing).toContain('`package-lock.json` 的根 `version` 与 `packages[""].version`');
     expect(contributing).toContain('由 `gh` 解析当前/默认仓库');
     expect(configuration).toContain('由 `gh` 解析当前/默认仓库');
-    expect(readme).toContain(
+    const gettingStarted = readText(join(REPO_ROOT, 'docs/guides/getting-started.md'));
+    expect(gettingStarted).toContain(
       'Story Sync CI 需要 `contents: write`、`issues: write` 与 `pull-requests: read`',
     );
-    expect(readme).toContain(
+    expect(gettingStarted).toContain(
       'Autopilot workflow 需要 `contents: write`、`issues: write` 与 `pull-requests: write`',
     );
   });

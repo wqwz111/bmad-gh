@@ -1,0 +1,101 @@
+# 快速开始与安装
+
+本指南是 `bmad-gh` 安装、首次验证与故障排查的单一入口。项目总览见 [README](../../README.md)，GitHub 布局与工单流程见 [本地工单树与 GitHub Issues](ticket-tree.md)，完整策略与配置见 [BMAD Autopilot 参考](../reference/autopilot.md) 与 [配置参考](../reference/configuration.md)。
+
+> **支持边界：仅支持 BMAD v7。** 需要 BMAD v7.2.1+、Method 模块和 v7 工单树；不支持 BMAD v6。OpenCode 仅支持 v2。
+
+## 前置条件
+
+- 一个带有 `origin` 远程仓库的 Git 项目；也可以把 Issues 放在单独仓库中并在 Sofia 的 store 配置里指定。
+- [`gh` CLI](https://cli.github.com/) **2.94+**，并已运行 `gh auth login`。发布子 issue、设置 blocked-by 关系和查询 PR 依赖这个版本提供的 GitHub CLI 能力。
+- [Node.js](https://nodejs.org/) v22+，用于运行 OpenCode v2 插件和状态同步脚本。
+- [`uv`](https://docs.astral.sh/uv/)：BMAD 通过 `uv run` 调用 `resolve_config.py` 和 `tickets.py`。
+- **BMAD v7.2.1+**，包含 Method 模块与 v7 工单树。bmad-gh **仅支持 BMAD v7，不支持 BMAD v6**。
+- Codex CLI 或 OpenCode v2，按实际使用的宿主二选一。
+- 使用可选 BMAD Autopilot 时，还需要 Codex CLI 与对应模型 profile 的 API 密钥（例如 `DEEPSEEK_API_KEY` 或 `OPENAI_API_KEY`）；未执行 consume 时不注入密钥。
+
+## 安装方式
+
+同一宿主只需要选择一种安装方式。Codex/OpenCode 插件和 BMAD 模块都会注册相同的 skill，同时安装会得到重复条目。
+
+### Codex CLI
+
+先添加仓库 marketplace，再安装根插件：
+
+```bash
+codex plugin marketplace add wqwz111/bmad-gh
+codex plugin add bmad-gh@bmad-gh
+```
+
+运行 `codex plugin list` 应能看到已启用的 `bmad-gh@bmad-gh`。Codex 从 `.codex-plugin/plugin.json` 读取清单，并发现 `skills/` 下的 skill。
+
+### OpenCode v2
+
+使用 npm/git 包安装：
+
+```bash
+opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"
+```
+
+安装后重启 OpenCode。按目录配置插件时使用根目录的 `index.js`，通过 npm/git 包安装时使用 `package.json` 的 `main`/`exports`；两个入口都导出 `.opencode/plugins/bmad-gh.js` 中同一个 OpenCode v2 插件对象。插件在 `setup(ctx)` 中遍历 `skills/`，解析每个 `SKILL.md` 的 frontmatter，并通过 `ctx.skill.transform` 一次注册全部 skill。包的 `engines.opencode` 要求 `>=2.0.0`。
+
+### 作为 BMAD v7 模块安装
+
+在已经具备 BMAD v7 的项目根目录执行：
+
+```bash
+npx skills add wqwz111/bmad-gh/skills --skill '*'
+```
+
+随后让 `bmad` agent 执行 `bmad setup bmad-gh`。设置过程会检查 Method 模块并询问 Story Build 使用的工作树根目录。`--skill '*'` 不能省略，因为模块记录 `bmod-bmad-gh` 必须与 9 个成员 skill 一起安装，BMAD 才能识别模块、帮助路由和配置项。
+
+### 从本地检出安装
+
+如果从 `bmad-gh` 检出切入一次性 BMAD v7 项目，`$OLDPWD` 指向该检出，可直接安装本地 `skills/`：
+
+```bash
+npx skills add "$OLDPWD/skills" --skill '*'
+```
+
+在其他目录试用时，把 `$OLDPWD/skills` 换成实际检出路径，随后同样执行 `bmad setup bmad-gh`。Codex CLI 的本地隔离 smoke 见[隔离 `CODEX_HOME` 的 Codex 插件 smoke](../development/testing.md#隔离-codex_home-的-codex-插件-smoke)；OpenCode v2 可在仓库根目录运行 `npm run test:opencode-v2`，完整说明见 [OpenCode v2 隔离宿主回归门禁](../development/testing.md#opencode-v2-隔离宿主回归门禁)。
+
+### 可选：安装 BMAD Autopilot
+
+确认当前仓库已提交 `_bmad/`、`_bmad/scripts/resolve_config.py`、`_bmad/method/scripts/tickets.py` 与 `_bmad/custom/ticketing-store-config.toml`，再通过 `bmad-gh-story-setup-autopilot` 安装。安装 skill 会检查目标文件、比较内容、在覆盖已有文件前请求确认，并说明 workflow 权限和密钥配置：
+
+```text
+请用 bmad-gh-story-setup-autopilot 安装 BMAD Autopilot。
+```
+
+安装结果包括：
+
+- `.github/workflows/bmad-gh-autopilot.yml`
+- `.github/scripts/bmad-gh-autopilot.mjs`
+- `_bmad/custom/gh-autopilot.toml`
+
+安装模板默认策略为 `enabled = true`、`mode = "observe"`、`auto_merge = false`，不会自动修改 GitHub issue，也不会执行 consume；本仓库自己的 `_bmad/custom/gh-autopilot.toml` 当前使用 `mode = "auto"` 且 `auto_merge = true`。`auto_merge` 只会在 [BMAD Autopilot 参考](../reference/autopilot.md) 规定的 CI、所有权、分支匹配、draft、冲突、路径 guardrails 与 head commit 校验全部满足时执行，`gh pr merge` 使用 `--match-head-commit`。维护者在仓库 Actions secrets 中配置 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`、策略 `api_key_env` 指定的其他密钥，以及可选的 `AUTOPILOT_GITHUB_TOKEN`（用于让 Autopilot 的 push/PR 能触发其他 workflow 并避免 `GITHUB_TOKEN` 触发的审批限制），并确认 workflow 具备 `contents: write`、`issues: write`、`pull-requests: write` 权限后，再按需切换为 `assist` 或 `auto`。
+
+完整策略字段、运行模式、命令权限与安全边界见 [BMAD Autopilot 参考](../reference/autopilot.md)；受控无人值守的自动执行前提与人工闸门见 [自主执行与人工闸门参考](../../skills/bmad-gh-autopilot/references/autonomy-model.md)。
+
+## 首个验证命令
+
+在克隆的 `bmad-gh` 仓库中首次验证：
+
+```bash
+npm ci
+npm test
+```
+
+`npm test` 是仓库的首个验证命令，会运行全部 Vitest 测试；完整检查顺序见 [测试与验证指南](../development/testing.md)。安装 Codex 插件后，另行运行 `codex plugin list` 确认 `bmad-gh@bmad-gh` 已启用。
+
+## 故障排查与边界
+
+- **OpenCode 仅支持 v2。** `package.json` 和 `package-lock.json` 都要求 `engines.opencode >=2.0.0`。请使用 `opencode plugin add` 安装并重启；低于 v2 的 OpenCode 不在支持范围内。
+- **BMAD 仅支持 v7。** 需要 BMAD v7.2.1+、Method 模块和 v7 工单树；不支持 BMAD v6。缺少 `_bmad/method/scripts/tickets.py` 或 `resolve_config.py` 失败时，skill 会直接停止并提示升级。
+- **`gh` 版本或登录异常。** 确认 `gh --version` 不低于 2.94，并执行 `gh auth login`。Story Sync CI 需要 `contents: write`、`issues: write` 与 `pull-requests: read`；Autopilot workflow 需要 `contents: write`、`issues: write` 与 `pull-requests: write`。
+- **缺少 `uv` 或配置无法解析。** 安装 `uv` 后重试；自定义 `worktree_root` 应写入 `_bmad/custom/` 配置层，不要直接编辑 setup 管理的 `_bmad/config.toml`。
+- **store 不是 `github`。** 先运行 `bmad-gh-story-init`，让 Sofia 配置 GitHub Issues store；同步脚本遇到其他 store 会停止。
+- **Issues 位于其他仓库。** 合并 PR 后手工运行 `bmad-gh-story-sync`；当前仓库的 GitHub Actions 无法接收另一个仓库的 issue 关闭事件。
+- **CI 没有回写工单。** 确认 `_bmad/`、`_bmad/custom/ticketing-store-config.toml` 和 workflow 已提交，且状态标签名称与配置一致。
+- **worktree 没有自动清理。** 只有 PR 状态为 `MERGED` 且工作区干净时才会删除；对未合并、已关闭、缺失 PR 或含未提交改动的目录都会保留并报告。
+- **重复出现 skill。** 同一宿主只保留 Codex/OpenCode 插件或 BMAD 模块中的一种安装方式。

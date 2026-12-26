@@ -101,7 +101,7 @@ npx vitest run tests/bmad-gh/autopilot-policy.test.mjs tests/bmad-gh/autopilot-e
 
 - 所有 BMAD 产物默认使用简体中文：GitHub issues/tickets、spec、plan、review 记录、result 文档、repo-native docs 与 README/docs 更新。
 - 代码、命令、标识符、路径、分支名、标签名与提交类型前缀保持英文。
-- 修改命令、配置键、工作流、目录边界、版本流程或测试入口时，同步更新 [AGENTS.md](AGENTS.md)、[测试与验证指南](docs/development/testing.md)、[评审指南](docs/development/review.md)、[术语表](docs/glossary.md)、[仓库架构](docs/architecture.md)、[开发指南](docs/development/development.md)、[配置参考](docs/reference/configuration.md) 或 [本地工单树与 GitHub Issues](docs/guides/ticket-tree.md) 中受影响的文档。
-- Autopilot 的策略字段、时间窗、模型 profile、`/bmad` 命令、PR 生命周期、安全边界或安装步骤变化时，同步更新 [README.md](README.md)、[仓库架构](docs/architecture.md)、[测试与验证指南](docs/development/testing.md)、[评审指南](docs/development/review.md)、[术语表](docs/glossary.md) 与 [BMAD Autopilot 参考](docs/reference/autopilot.md)。
+- 修改命令、配置键、工作流、目录边界、版本流程或测试入口时，同步更新 [AGENTS.md](AGENTS.md)、[快速开始与安装](docs/guides/getting-started.md)、[测试与验证指南](docs/development/testing.md)、[评审指南](docs/development/review.md)、[术语表](docs/glossary.md)、[仓库架构](docs/architecture.md)、[开发指南](docs/development/development.md)、[配置参考](docs/reference/configuration.md) 或 [本地工单树与 GitHub Issues](docs/guides/ticket-tree.md) 中受影响的文档。
+- Autopilot 的策略字段、时间窗、模型 profile、`/bmad` 命令、PR 生命周期、安全边界或安装步骤变化时，同步更新 [快速开始与安装](docs/guides/getting-started.md)、[README.md](README.md)、[仓库架构](docs/architecture.md)、[测试与验证指南](docs/development/testing.md)、[评审指南](docs/development/review.md)、[术语表](docs/glossary.md) 与 [BMAD Autopilot 参考](docs/reference/autopilot.md)。
 - 新增、移动或重命名仓库文档时，同步更新 [文档索引](docs/README.md) 与所有相对链接。
 - 文档中的路径和命令必须可在本仓库验证；不得引入已废弃的宿主标记、原始上游引用或通用占位符。
