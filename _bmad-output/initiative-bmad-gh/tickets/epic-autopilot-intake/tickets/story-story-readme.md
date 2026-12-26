@@ -7,7 +7,7 @@ after: []
 hitl: false
 tracker_id: "22"
 remote: "https://github.com/wqwz111/bmad-gh/issues/22"
-tracker_status: backlog
+tracker_status: review
 ---
 
 # story: 优化 README 结构与快速开始
