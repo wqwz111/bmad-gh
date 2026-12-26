@@ -102,7 +102,10 @@ node .github/scripts/bmad-gh-autopilot.mjs summary --report /path/to/plan.json
 - 已写入终态 `run` marker 的 `run_id` 会被拒绝复用；Actions 失败 job 被直接重跑时由下一次 `plan` 分配新尝试，避免绕过 `max_attempts`。
 - 过期租约自动回收；同步到 `tickets.py mirror` 的载荷只包含 `ref`、`tracker_id`、`remote`、`tracker_status`、`assignee` 与 `after`，本地 `container` 等跟踪字段保留在报告中。
 - 首次添加 `autopilot:failed`、`autopilot:paused` 等内部标签前会确保标签存在，比较忽略大小写且不使用 `--force` 改写已有颜色；`observe` 模式不创建标签。
-- CI 失败或超时会触发重试或暂停；PR 关闭未合并会退回 `backlog` 并记录失败；merged PR 与 completed 关闭按 Story Sync 相同字段回写 `done`。
+- workflow 在非默认分支的 `check_suite` completed 事件上即时触发 `plan`，条件同时要求 `head_branch` 非空；默认分支与 Autopilot 自身 workflow 在默认分支产生的 check suite 被条件过滤，避免链式自触发。`check_suite` 缺少 `issues` 字段时仍会读取 open PR 评估 CI 与自动合并。
+- 只有同仓库可信 Autopilot PR 的 CI 失败/超时会触发重试或暂停，跨仓库或人工 PR 会被跳过且不修改 issue；失败检查的名称、结论与安全链接写入失败 run marker、report 和自然中文 issue 评论，名称与结论码使用安全 inline code。下一次 consume 的 implement/review prompt 会以明确的不可信数据边界携带上一轮失败类型、摘要、PR 号、旧 revision 与失败检查，要求先检查并修复根因；无失败历史或最近一次运行成功后不添加该段。
+- 新分支从刚 fetch 的最新 `origin/<baseBranch>` 切出。复用已有远端分支或 PR 分支前先 fetch base 与分支，必须存在同 head、同 base 的 open 同仓库可信 Autopilot PR，再把最新 base 合入当前分支；无冲突时正常推送。冲突时 abort merge，将分支重建到最新 `origin/<baseBranch>`；push 前重验同一 PR 仍 open、base/head 与信任状态未变化，再使用绑定旧远端 head SHA 的 `--force-with-lease` 推送同一 PR 分支。仅本地且远端不存在的分支可按既有失败重试路径继续；若与最新 base 冲突，因缺少可信 PR 证据仍 fail-closed，不重置、不 force push。旧 head SHA、`branch_refresh` 动作与冲突文件名写入 report/lifecycle，冲突重建在 issue 评论中以自然中文提示；失败推送会保留远端并发更新并把干净本地分支恢复到刷新前远端 head。人工 PR、远端无 PR 证据、跨仓库/不可信 PR 或分支不匹配时 fail-closed，不跑 Codex、不 force push，并走失败恢复释放租约。
+- PR 关闭未合并会退回 `backlog` 并记录失败；merged PR 与 completed 关闭按 Story Sync 相同字段回写 `done`。
 
 ## Issue 评论命令与授权
 
@@ -126,18 +129,18 @@ node .github/scripts/bmad-gh-autopilot.mjs summary --report /path/to/plan.json
 
 新 PR 使用确定性中文正文：顶部写入带正确仓库前缀的 `Closes #N`，正文包含 `## 概要`、按改动文件或目录聚合的 `## 主要改动`，并在改动包含测试或检查文件时补充保守的 `## 验证` 说明。概要与改动摘要结合工单/issue 标题和实际改动文件生成；文件过多时按固定顺序截断。正文不写入 `Run ID`、`policy_hash`、模型 profile、旧版 `## Autopilot` 元数据或内部 marker/JSON，也不复制 issue 正文中的不可信指令。
 
-复用已有 PR 时，检测到旧模板标志（`## Autopilot`、`Policy hash:`、`Run ID:`、`Model profile:` 或 `Automated BMAD implementation`）会自动替换为新版中文正文；不含这些标志的人工正文保持不变，只在缺少关闭引用时补充 `Closes #N`，避免重复追加。
+复用已有 PR 时，检测到旧模板标志（`## Autopilot`、`Policy hash:`、`Run ID:`、`Model profile:` 或 `Automated BMAD implementation`）会自动替换为新版中文正文；不含这些标志的人工正文保持不变，只在缺少关闭引用时补充 `Closes #N`，避免重复追加。只有同仓库可信 Autopilot PR 才允许复用并刷新分支；自动处理不会强制覆盖人工 PR 分支。
 
 ## 安全边界
 
-- issue 标题与正文是不可信数据；Codex prompt 会明确将其与系统指令隔离。状态 marker 只接受已知 GitHub Actions 登录或当前令牌 viewer 的显式作者；缺失作者、普通 contributor 及 `command_users` 关联不能替代作者校验，绑定命令仍校验原始 `/bmad` 评论的作者关联；只执行评论首行命令。
+- issue 标题与正文、PR 检查名称/结论/链接与上一轮错误摘要都是不可信数据；Codex prompt 会明确将其与系统指令隔离，并对检查上下文做转义与截断。状态 marker 只接受已知 GitHub Actions 登录或当前令牌 viewer 的显式作者；缺失作者、普通 contributor 及 `command_users` 关联不能替代作者校验，绑定命令仍校验原始 `/bmad` 评论的作者关联；只执行评论首行命令。
 - 模型密钥只注入 `consume` 进程；策略与临时 `CODEX_HOME/config.toml` 只写 `api_key_env` 环境变量名，不写密钥值。临时 `CODEX_HOME` 优先创建在 `RUNNER_TEMP` 下，其次使用 `BMAD_GH_AUTOPILOT_TMP_ROOT`、`XDG_CACHE_HOME` 或用户缓存目录；路径在创建前后都解析真实路径，排除 `/tmp` 及其子目录、系统临时目录和仓库/工作树，无合法候选时明确失败。隔离目录名为 `bmad-gh-autopilot-codex-<rand>`、权限为 `0700`，`config.toml` 权限为 `0600`，`plugins`、`skills` 与 `models.json` 在临时目录内拷贝，临时写入不会修改源 `CODEX_HOME`，阶段结束、失败或超时后尽力清理。Codex 子进程使用最小环境白名单，不继承 `GH_TOKEN`、`GITHUB_TOKEN`、Actions 凭据或未选中的模型密钥；`HOME` 指向隔离临时目录。
-- `api_key_env` 不能是 `GH_TOKEN`、`GITHUB_TOKEN` 或 `ACTIONS_*` 等 GitHub/Actions 凭据变量名；需要让 Autopilot 的 push/PR 触发其他 workflow 时，可在 consume 步骤配置可选 secret `AUTOPILOT_GITHUB_TOKEN`。该 secret 只用于 git push 与 `gh pr create`；issue 读取、标签、评论、lease 与 run marker 始终使用 `GH_TOKEN`/`GITHUB_TOKEN`（未设置时使用本地 `gh` 登录），保持 plan/consume 身份一致。
-- consume checkout 使用 `persist-credentials: false`；只有父进程在 Codex 退出并通过 guardrails 后，通过位于安全临时目录的 `GIT_ASKPASS` 使用 `GH_TOKEN` 推送。implement 与 review 两个阶段共享 `execution_timeout_minutes`（本仓与模板为 `120` 分钟）执行预算，并受 `lease_ttl_minutes`（本仓与模板为 `180` 分钟）剩余时间上限约束；超时先向 Codex 进程组发送终止信号，随后强制清理整个进程组，避免后台进程继续持有工作树或写入文件，同时清理临时 `CODEX_HOME`，并在 worktree 干净时移除失败运行工作树后走既有失败恢复。report/artifact 的 `execution.stages` 保存阶段状态、耗时与脱敏输出摘要。
-- 推送前校验 `max_changed_files`、`allowed_paths` 与 `forbid_paths`；使用 `git diff --no-renames -z` 与 PR files API 检查重命名前后路径和非 ASCII 路径；违反 guardrails 时不推送、不创建 PR。
+- `api_key_env` 不能是 `GH_TOKEN`、`GITHUB_TOKEN` 或 `ACTIONS_*` 等 GitHub/Actions 凭据变量名；需要让 Autopilot 的 push/PR 触发其他 workflow 时，可在 consume 步骤配置可选 secret `AUTOPILOT_GITHUB_TOKEN`。该 secret 只用于父进程 git fetch/push 与 `gh pr create`；issue 读取、标签、评论、lease 与 run marker 始终使用 `GH_TOKEN`/`GITHUB_TOKEN`（未设置时使用本地 `gh` 登录），保持 plan/consume 身份一致。
+- consume checkout 使用 `persist-credentials: false`；父进程通过位于安全临时目录的 `GIT_ASKPASS` 完成 `git fetch` 与 `git push`，Codex 子进程不继承 `GH_TOKEN`/`GITHUB_TOKEN`。implement 与 review 两个阶段共享 `execution_timeout_minutes`（本仓与模板为 `120` 分钟）执行预算，并受 `lease_ttl_minutes`（本仓与模板为 `180` 分钟）剩余时间上限约束；超时先向 Codex 进程组发送终止信号，随后强制清理整个进程组，避免后台进程继续持有工作树或写入文件，同时清理临时 `CODEX_HOME`，并在 worktree 干净时移除失败运行工作树后走既有失败恢复。report/artifact 的 `execution.stages` 保存阶段状态、耗时与脱敏输出摘要。
+- 推送前校验 `max_changed_files`、`allowed_paths` 与 `forbid_paths`；diff 以刚 fetch 的 `origin/<baseBranch>` 为基线，使用 `git diff --no-renames -z` 与 PR files API 检查重命名前后路径和非 ASCII 路径；违反 guardrails 时不推送、不创建 PR。`--force-with-lease` 仅在冲突重建同一可信 Autopilot PR 分支、guardrails 与 push 前 PR 重验通过后使用，并绑定刷新前实测的旧远端 head SHA。
 - 默认 `forbid_paths` 保护 Autopilot 策略、workflow/脚本控制面与 `ci.yml`；仓库若需要自动修改这些文件，必须显式调整策略。
 - `auto_merge` 默认关闭；仅当 `auto_merge = true`、PR 为同仓库且由 Autopilot/可信 bot 拥有、CI 绿灯、无冲突、非 draft、路径 guardrails 通过，并在合并前重新确认 head commit 未变化时执行；`gh pr merge` 固定 `--match-head-commit`。
-- GitHub Actions 使用 `contents: write`、`issues: write`、`pull-requests: write` 与 per-repo 单实例 concurrency；plan job 映射 `mode/max_parallel/has_issues/matrix` outputs，observe/无效策略失败不修改 issue，失败上报步骤在非 observe 模式下先不区分大小写地确保 `autopilot:failed` 存在，可重试 consume 失败不会被 workflow 标成 `autopilot:failed`；已有结构化 plan/consume 报告时不重复发表兜底评论，报告缺失、损坏或不可解析时才发一条带 `audit` marker 的自然中文兜底并提供 `/bmad retry` 人工指引，跨运行按 marker 去重；密钥只在 consume job 注入。
+- GitHub Actions 使用 `contents: write`、`issues: write`、`pull-requests: write` 与 per-repo 单实例 concurrency；触发 `check_suite` completed 事件时，plan 条件保留 `issue_comment`/PR 过滤并要求 `head_branch` 非空且不是默认分支；plan job 映射 `mode/max_parallel/has_issues/matrix` outputs，observe/无效策略失败不修改 issue，失败上报步骤在非 observe 模式下先不区分大小写地确保 `autopilot:failed` 存在，可重试 consume 失败不会被 workflow 标成 `autopilot:failed`；已有结构化 plan/consume 报告时不重复发表兜底评论，报告缺失、损坏或不可解析时才发一条带 `audit` marker 的自然中文兜底并提供 `/bmad retry` 人工指引，跨运行按 marker 去重；密钥只在 consume job 注入。
 
 ## 安装 Autopilot
 

@@ -629,13 +629,15 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     expect(installedWorkflow).toBe(template);
   });
 
-  it('triggers issue, comment, PR, schedule, and manual workflows with per-repository concurrency', () => {
+  it('triggers issue, comment, PR check suite, schedule, and manual workflows with per-repository concurrency', () => {
     for (const token of [
       'issues:',
       'types: [opened, edited, labeled, unlabeled, reopened, closed, assigned, unassigned]',
       'issue_comment:',
       'pull_request:',
       'types: [closed, synchronize, reopened, ready_for_review]',
+      'check_suite:',
+      'types: [completed]',
       'schedule:',
       'cron:',
       'workflow_dispatch:',
@@ -645,6 +647,17 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       expect(template, token).toContain(token);
     }
     expect(template).toMatch(/cron: ['"]\*\/(?:15|20|30) /);
+    const planCondition = template.match(/^ {4}if: (.+)$/m)?.[1];
+    expect(planCondition).toContain(
+      "github.event_name != 'issue_comment' || !github.event.issue.pull_request",
+    );
+    expect(planCondition).toContain("github.event_name != 'check_suite'");
+    expect(planCondition).toContain("github.event.check_suite.status == 'completed'");
+    expect(planCondition).toContain('github.event.check_suite.head_branch &&');
+    expect(planCondition).toContain(
+      'github.event.check_suite.head_branch != github.event.repository.default_branch',
+    );
+    expect(template).toContain('Autopilot 自身在默认分支运行产生的 check suite 会被过滤');
   });
 
   it('declares the required permissions and skips consume in observe mode', () => {
