@@ -27,6 +27,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
+          # 可选仓库 secret：配置时 checkout 通过 SSH Deploy Key 认证；未配置时保持默认 GITHUB_TOKEN/HTTPS。
+          ssh-key: ${{ secrets.TICKET_SYNC_DEPLOY_KEY }}
+
+      - name: Select ticket sync push authentication
+        run: |
+          ORIGIN_URL=$(git remote get-url origin)
+          case "$ORIGIN_URL" in
+            git@*|ssh://*) echo "Ticket tree push authentication: SSH deploy key." ;;
+            https://*) echo "Ticket tree push authentication: GITHUB_TOKEN/HTTPS." ;;
+            *) echo "::error::Unsupported origin URL for ticket sync push: $ORIGIN_URL" >&2; exit 1 ;;
+          esac
 
       # BMad runs its Python scripts through uv. Pinned to a commit: this job can push to main,
       # and a third-party tag can be moved.

@@ -23,8 +23,9 @@ description: 'Use when installing the optional BMAD Autopilot workflow into the 
 5. 提醒维护者配置 GitHub Actions 权限与密钥：
    - workflow 权限：`contents: write`、`issues: write`、`pull-requests: write`。
    - 默认 DeepSeek profile 需要 secret `DEEPSEEK_API_KEY`；OpenAI profile 需要 `OPENAI_API_KEY`；其他 profile 按 `api_key_env` 名称添加 secret 并注入 consume 步骤环境。需要让 Autopilot PR/push 触发其他 workflow 时，配置可选 secret `AUTOPILOT_GITHUB_TOKEN`（PAT 或 GitHub App token）；不要把它命名为 `api_key_env`。
+   - 当 `main` 启用“必须 PR + 必需检查 + 对话解决”等完整分支保护时，配置可选 secret `TICKET_SYNC_DEPLOY_KEY`：在仓库 Deploy Key 中安装仅有该仓库写权限的公钥，把对应 SSH 私钥存入 Actions secret，并将该 Deploy Key 加入 `Protect main` 规则集 bypass。未配置时 workflow 保持现有 `GITHUB_TOKEN`/HTTPS 行为；该 secret 只在 plan checkout 的 `ssh-key` 认证中使用，不进入 consume、Codex 或 artifact。
    - 模型密钥只注入 consume job；plan job 不传模型密钥。
-6. 安装后的策略模板默认 `enabled = true`、`mode = "observe"`、`auto_merge = false`、`require_ci_green = true`、`intake.require_labels = ["story"]`、`consume.scope_labels = []`、`lease_ttl_minutes = 180`、`execution_timeout_minutes = 120`，并包含北京时间 DeepSeek 峰谷窗口；它直接重用 BMAD 标准 `story` 标签，不需要自定义 `bmad` 标签。保守默认不会改 issue、不会 consume，交付也停在 PR 等待人工合并。先配置 `DEEPSEEK_API_KEY`、审阅 guardrails 并运行：
+6. 安装后的策略模板默认 `enabled = true`、`mode = "observe"`、`auto_merge = false`、`require_ci_green = true`、`consume.scope_labels = []`、`lease_ttl_minutes = 180`、`execution_timeout_minutes = 120`，并包含北京时间 DeepSeek 峰谷窗口。`[intake.type_labels]` 显式映射 `story`/`spike`/`bug` 叶子类型与 `epic` 容器类型；`[intake.triage]` 默认 `mode = "opt_in"`，只对带显式 opt-in 标签、作者关联为 `OWNER`/`MEMBER` 且确定性规则唯一命中的无类型 issue 补标签，不调用模型；`epic` 永不自动建成叶子工单。模板不需要自定义 `bmad` 标签。保守默认（`observe`）不会改 issue、不会 consume，交付也停在 PR 等待人工合并。先配置 `DEEPSEEK_API_KEY`、审阅 guardrails 并运行：
    ```bash
    node .github/scripts/bmad-gh-autopilot.mjs --check
    node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-28T04:30:00Z

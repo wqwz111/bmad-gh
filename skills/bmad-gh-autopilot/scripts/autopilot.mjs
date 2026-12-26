@@ -53,6 +53,29 @@ const MODES = new Set(['observe', 'assist', 'auto']);
 const OUTSIDE_ACTIONS = new Set(['pause', 'fallback', 'run']);
 const EDIT_ACTIONS = new Set(['sync', 'warn', 'pause']);
 const INTAKE_MODES = new Set(['off', 'labeled', 'milestone', 'all']);
+const LEAF_ISSUE_TYPES = ['story', 'spike', 'bug'];
+const CONTAINER_ISSUE_TYPES = ['epic'];
+const ISSUE_TYPES = [...LEAF_ISSUE_TYPES, ...CONTAINER_ISSUE_TYPES];
+const TYPE_PRIORITY = ['bug', 'spike', 'story'];
+const TRIAGE_MODES = new Set(['off', 'opt_in']);
+const AUTHOR_ASSOCIATIONS = new Set([
+  'OWNER',
+  'MEMBER',
+  'COLLABORATOR',
+  'CONTRIBUTOR',
+  'FIRST_TIME_CONTRIBUTOR',
+  'FIRST_TIMER',
+  'MANNEQUIN',
+  'NONE',
+]);
+const DEFAULT_TYPE_LABELS = {
+  story: ['story'],
+  spike: ['spike'],
+  bug: ['bug'],
+  epic: ['epic'],
+};
+const DEFAULT_TRIAGE_OPT_IN_LABELS = ['triage'];
+const DEFAULT_TRIAGE_AUTHOR_ASSOCIATIONS = ['OWNER', 'MEMBER'];
 const EFFORT_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'ultra', 'max']);
 const INTERNAL_PAUSED_LABEL = 'autopilot:paused';
 const INTERNAL_FAILED_LABEL = 'autopilot:failed';
@@ -71,7 +94,9 @@ const TICKETS_MIRROR_KEYS = new Set([
   'assignee',
   'after',
 ]);
-const RESERVED_GITHUB_ENV_RE = /^(?:GH_TOKEN|GITHUB_TOKEN|GITHUB_ENTERPRISE_TOKEN|ACTIONS_)/i;
+const NORMALIZED_INTAKE_OBJECTS = new WeakSet();
+const RESERVED_GITHUB_ENV_RE =
+  /^(?:GH_TOKEN|GITHUB_TOKEN|GITHUB_ENTERPRISE_TOKEN|AUTOPILOT_GITHUB_TOKEN|TICKET_SYNC_DEPLOY_KEY|BMAD_GH_GIT_TOKEN|ACTIONS_)/i;
 const PREFLIGHT_FAILURE_KINDS = new Set(['dependency_install_failed']);
 
 function normalizeLogin(login) {
@@ -478,6 +503,19 @@ function defaultPolicyObject() {
       mode: 'labeled',
       require_labels: ['story'],
       issue_edit: 'warn',
+      type_labels: {
+        story: [...DEFAULT_TYPE_LABELS.story],
+        spike: [...DEFAULT_TYPE_LABELS.spike],
+        bug: [...DEFAULT_TYPE_LABELS.bug],
+        epic: [...DEFAULT_TYPE_LABELS.epic],
+      },
+      enforce_type_labels: false,
+      triage: {
+        mode: 'off',
+        opt_in_labels: [...DEFAULT_TRIAGE_OPT_IN_LABELS],
+        author_associations: [...DEFAULT_TRIAGE_AUTHOR_ASSOCIATIONS],
+        rules: [],
+      },
     },
     consume: {
       statuses: ['backlog', 'ready'],
@@ -674,10 +712,13 @@ function validatePolicy(raw) {
   if (!isValidTimeZone(raw.timezone)) add('timezone', 'must be a valid IANA time zone');
 
   const intakeRaw = raw.intake;
+  const normalizedIntakeInput = isObject(intakeRaw) && NORMALIZED_INTAKE_OBJECTS.has(intakeRaw);
   if (!isObject(intakeRaw)) {
     add('intake', 'is required and must be a table');
   } else {
-    checkKeys(intakeRaw, ['mode', 'require_labels', 'issue_edit'], 'intake');
+    const allowedKeys = ['mode', 'require_labels', 'issue_edit', 'type_labels', 'triage'];
+    if (normalizedIntakeInput) allowedKeys.push('enforce_type_labels');
+    checkKeys(intakeRaw, allowedKeys, 'intake');
   }
   const intakeMode = isObject(intakeRaw) ? (intakeRaw.mode ?? 'labeled') : 'labeled';
   if (!INTAKE_MODES.has(intakeMode))
@@ -690,6 +731,191 @@ function validatePolicy(raw) {
         : [];
   const issueEdit = isObject(intakeRaw) ? (intakeRaw.issue_edit ?? 'warn') : 'warn';
   if (!EDIT_ACTIONS.has(issueEdit)) add('intake.issue_edit', 'must be one of sync, warn, pause');
+
+  const enforceTypeLabels = normalizedIntakeInput
+    ? intakeRaw.enforce_type_labels === true
+    : isObject(intakeRaw) && intakeRaw.type_labels !== undefined;
+  const defaultStatusLabelNames = new Set(
+    Object.values(DEFAULT_STATUS_LABELS).map((label) => String(label).toLowerCase()),
+  );
+  const typeLabels = {
+    story: [...DEFAULT_TYPE_LABELS.story],
+    spike: [...DEFAULT_TYPE_LABELS.spike],
+    bug: [...DEFAULT_TYPE_LABELS.bug],
+    epic: [...DEFAULT_TYPE_LABELS.epic],
+  };
+  if (isObject(intakeRaw) && intakeRaw.type_labels !== undefined) {
+    if (!isObject(intakeRaw.type_labels)) {
+      add('intake.type_labels', 'must be a table');
+    } else {
+      checkKeys(intakeRaw.type_labels, ISSUE_TYPES, 'intake.type_labels');
+      for (const type of ISSUE_TYPES) {
+        if (intakeRaw.type_labels[type] === undefined) continue;
+        const aliases = stringArray(intakeRaw.type_labels[type], `intake.type_labels.${type}`);
+        if (aliases.length === 0) {
+          add(`intake.type_labels.${type}`, 'must contain at least one label alias');
+        } else {
+          typeLabels[type] = aliases;
+        }
+      }
+    }
+  }
+  const typeAliasOwners = new Map();
+  for (const type of ISSUE_TYPES) {
+    for (const alias of typeLabels[type]) {
+      const key = alias.toLowerCase();
+      if (INTERNAL_LABELS.has(key)) {
+        add(
+          `intake.type_labels.${type}`,
+          `label ${JSON.stringify(alias)} cannot be an internal label`,
+        );
+      }
+      if (defaultStatusLabelNames.has(key)) {
+        add(
+          `intake.type_labels.${type}`,
+          `label ${JSON.stringify(alias)} cannot overlap ticket status label`,
+        );
+      }
+      const owner = typeAliasOwners.get(key);
+      if (owner && owner !== type) {
+        add(
+          `intake.type_labels.${type}`,
+          `duplicate label alias ${JSON.stringify(alias)} already maps to ${owner}`,
+        );
+      } else {
+        typeAliasOwners.set(key, type);
+      }
+    }
+  }
+
+  const triageDefaults = defaultPolicyObject().intake.triage;
+  const triage = {
+    mode: triageDefaults.mode,
+    opt_in_labels: [...triageDefaults.opt_in_labels],
+    author_associations: [...triageDefaults.author_associations],
+    rules: [],
+  };
+  const triageRaw = isObject(intakeRaw) ? intakeRaw.triage : undefined;
+  if (triageRaw !== undefined) {
+    if (!isObject(triageRaw)) {
+      add('intake.triage', 'must be a table');
+    } else {
+      checkKeys(
+        triageRaw,
+        ['mode', 'opt_in_labels', 'author_associations', 'rules'],
+        'intake.triage',
+      );
+      triage.mode = triageRaw.mode ?? 'off';
+      if (!TRIAGE_MODES.has(triage.mode)) {
+        add('intake.triage.mode', 'must be one of off, opt_in');
+      }
+      if (triageRaw.opt_in_labels !== undefined) {
+        triage.opt_in_labels = stringArray(triageRaw.opt_in_labels, 'intake.triage.opt_in_labels');
+      }
+      if (triageRaw.author_associations !== undefined) {
+        const rawAssociations = stringArray(
+          triageRaw.author_associations,
+          'intake.triage.author_associations',
+        );
+        const associations = [];
+        for (const association of rawAssociations) {
+          const normalized = association.toUpperCase();
+          if (!AUTHOR_ASSOCIATIONS.has(normalized)) {
+            add(
+              'intake.triage.author_associations',
+              `unsupported author association ${JSON.stringify(association)}`,
+            );
+          } else if (!associations.includes(normalized)) {
+            associations.push(normalized);
+          }
+        }
+        triage.author_associations = associations;
+      }
+      if (triage.mode === 'opt_in') {
+        if (intakeMode !== 'labeled') {
+          add('intake.triage.mode', 'requires intake.mode = "labeled" when mode = "opt_in"');
+        }
+        if (!enforceTypeLabels) {
+          add('intake.type_labels', 'is required when intake.triage.mode = "opt_in"');
+        }
+        if (triage.opt_in_labels.length === 0) {
+          add(
+            'intake.triage.opt_in_labels',
+            'must contain at least one label when mode = "opt_in"',
+          );
+        }
+        if (triage.author_associations.length === 0) {
+          add(
+            'intake.triage.author_associations',
+            'must contain at least one association when mode = "opt_in"',
+          );
+        }
+      }
+      for (const label of triage.opt_in_labels) {
+        if (INTERNAL_LABELS.has(label.toLowerCase())) {
+          add(
+            'intake.triage.opt_in_labels',
+            `label ${JSON.stringify(label)} cannot be an internal label`,
+          );
+        }
+        if (defaultStatusLabelNames.has(label.toLowerCase())) {
+          add(
+            'intake.triage.opt_in_labels',
+            `label ${JSON.stringify(label)} cannot overlap ticket status label`,
+          );
+        }
+        if (typeAliasOwners.has(label.toLowerCase())) {
+          add(
+            'intake.triage.opt_in_labels',
+            `label ${JSON.stringify(label)} overlaps intake.type_labels`,
+          );
+        }
+      }
+      const rulesRaw = triageRaw.rules ?? [];
+      if (!Array.isArray(rulesRaw)) {
+        add('intake.triage.rules', 'must be an array of tables');
+      } else {
+        for (let index = 0; index < rulesRaw.length; index++) {
+          const ruleRaw = rulesRaw[index];
+          const path = `intake.triage.rules[${index}]`;
+          if (!isObject(ruleRaw)) {
+            add(path, 'must be a table');
+            continue;
+          }
+          checkKeys(ruleRaw, ['type', 'title_contains', 'body_contains'], path);
+          const type = ruleRaw.type;
+          if (!ISSUE_TYPES.includes(type)) {
+            add(`${path}.type`, `must be one of ${ISSUE_TYPES.join(', ')}`);
+          }
+          const titleContains =
+            ruleRaw.title_contains === undefined
+              ? []
+              : stringArray(ruleRaw.title_contains, `${path}.title_contains`);
+          const bodyContains =
+            ruleRaw.body_contains === undefined
+              ? []
+              : stringArray(ruleRaw.body_contains, `${path}.body_contains`);
+          if (titleContains.length === 0 && bodyContains.length === 0) {
+            add(
+              `${path}.title_contains`,
+              'must set at least one non-empty title_contains or body_contains keyword',
+            );
+            continue;
+          }
+          if (ISSUE_TYPES.includes(type)) {
+            triage.rules.push({
+              type,
+              ...(titleContains.length ? { title_contains: titleContains } : {}),
+              ...(bodyContains.length ? { body_contains: bodyContains } : {}),
+            });
+          }
+        }
+      }
+      if (triage.mode === 'opt_in' && Array.isArray(rulesRaw) && triage.rules.length === 0) {
+        add('intake.triage.rules', 'must contain at least one rule when mode = "opt_in"');
+      }
+    }
+  }
 
   const defaults = defaultPolicyObject().consume;
   const consumeRaw = raw.consume;
@@ -1096,12 +1322,22 @@ function validatePolicy(raw) {
     throw new PolicyError([header, ...issues.map((issue) => `- ${issue}`)].join('\n'), issues);
   }
 
+  const normalizedIntake = {
+    mode: intakeMode,
+    require_labels: requireLabels,
+    issue_edit: issueEdit,
+    type_labels: typeLabels,
+    enforce_type_labels: enforceTypeLabels,
+    triage,
+  };
+  NORMALIZED_INTAKE_OBJECTS.add(normalizedIntake);
+
   return {
     version,
     enabled: raw.enabled,
     mode: raw.mode,
     timezone: raw.timezone,
-    intake: { mode: intakeMode, require_labels: requireLabels, issue_edit: issueEdit },
+    intake: normalizedIntake,
     consume,
     models: { roles, profiles },
     schedule: {
@@ -1564,6 +1800,7 @@ function readAutopilotMarkers(comments = [], options = {}) {
     approvals: [],
     retries: [],
     ignored: [],
+    triage: [],
     audits: [],
   };
   for (const comment of comments ?? []) {
@@ -1616,6 +1853,7 @@ function readAutopilotMarkers(comments = [], options = {}) {
       else if (kind === 'approved') result.approvals.push(entry);
       else if (kind === 'retry') result.retries.push(entry);
       else if (kind === 'ignored') result.ignored.push(entry);
+      else if (kind === 'triage') result.triage.push(entry);
       else if (kind === 'audit') result.audits.push(entry);
     }
   }
@@ -1650,14 +1888,77 @@ function statusLabelsOn(issue, statusLabels = DEFAULT_STATUS_LABELS) {
   return issueLabels(issue).filter((name) => wanted.has(name.toLowerCase()));
 }
 
+function resolveIssueType(issue, policy) {
+  const labels = normalizedLabelSet(issue);
+  const typeLabels = policy?.intake?.type_labels ?? DEFAULT_TYPE_LABELS;
+  const matched = new Set();
+  for (const type of ISSUE_TYPES) {
+    const aliases = typeLabels[type] ?? DEFAULT_TYPE_LABELS[type] ?? [];
+    if (aliases.some((alias) => labels.has(String(alias).toLowerCase()))) matched.add(type);
+  }
+  if (matched.size === 0) return { type: null, conflict: false, matched: [] };
+  if (matched.size > 1 && (matched.has('epic') || policy?.intake?.enforce_type_labels)) {
+    return { type: null, conflict: true, matched: [...matched] };
+  }
+  if (matched.has('epic')) {
+    return { type: 'epic', conflict: false, matched: ['epic'] };
+  }
+  for (const type of TYPE_PRIORITY) {
+    if (matched.has(type)) return { type, conflict: false, matched: [...matched] };
+  }
+  return { type: null, conflict: false, matched: [...matched] };
+}
+
+function matchTriageRules(issue, rules = []) {
+  const title = String(issue?.title ?? '').toLowerCase();
+  const body = String(issue?.body ?? '').toLowerCase();
+  const matched = [];
+  for (const rule of rules) {
+    const titleHit = (rule.title_contains ?? []).some((keyword) =>
+      title.includes(String(keyword).toLowerCase()),
+    );
+    const bodyHit = (rule.body_contains ?? []).some((keyword) =>
+      body.includes(String(keyword).toLowerCase()),
+    );
+    if (titleHit || bodyHit) matched.push(rule.type);
+  }
+  return matched;
+}
+
+function triageCommentText(type, label) {
+  const renderedType = inlineCodeText(type, 40, 'story');
+  const renderedLabel = inlineCodeText(label, 80, 'type');
+  if (type === 'epic') {
+    return [
+      '### 已识别为 Epic 容器',
+      '',
+      `这个 issue 已按仓库分诊规则识别为 ${renderedType}，Autopilot 将补充容器类型标签 ${renderedLabel}，但不会自动创建叶子工单。`,
+      '',
+      '请维护者使用 Sofia 将其拆分为 `story`、`spike` 或 `bug` 子工单。',
+    ].join('\n');
+  }
+  return [
+    '### 已识别类型标签',
+    '',
+    `这个 issue 已按仓库分诊规则识别为 ${renderedType}，Autopilot 将补充类型标签 ${renderedLabel} 并按该类型继续处理。`,
+    '',
+    '如果类型不准确，请维护者调整类型标签；已建立工单时还需同步更新对应工单类型（或移除工单后重新运行 intake）。Autopilot 不会覆盖人工设置的类型标签或 issue 正文。',
+  ].join('\n');
+}
+
 function shouldIntake(issue, policy) {
   if (!issue || issue.state === 'CLOSED') return false;
   const intake = policy.intake;
   if (intake.mode === 'off') return false;
   const labels = normalizedLabelSet(issue);
   if (intake.require_labels.some((name) => !labels.has(name.toLowerCase()))) return false;
+  const resolved = resolveIssueType(issue, policy);
+  if (resolved.conflict || resolved.type === 'epic') return false;
   if (intake.mode === 'all') return true;
   if (intake.mode === 'milestone') return Boolean(issue.milestone);
+  if (resolved.type) return true;
+  if (intake.enforce_type_labels) return false;
+  if (intake.triage?.mode === 'opt_in') return false;
   if (intake.require_labels.length > 0) return true;
   return issueLabels(issue).some((name) => !INTERNAL_LABELS.has(name.toLowerCase()));
 }
@@ -2335,6 +2636,28 @@ function selectConsumable({
 
 // --- Local BMAD and GitHub adapters --------------------------------------
 
+function childEnvironment(overrides = {}, sensitiveEnvNames = []) {
+  const extraSensitive = new Set(
+    (sensitiveEnvNames ?? []).filter(Boolean).map((name) => String(name).toUpperCase()),
+  );
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    if (
+      RESERVED_GITHUB_ENV_RE.test(key) ||
+      /(?:^|_)API_KEY$/i.test(key) ||
+      extraSensitive.has(key.toUpperCase())
+    ) {
+      continue;
+    }
+    env[key] = value;
+  }
+  for (const [key, value] of Object.entries(overrides ?? {})) {
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
+}
+
 function runCommand(command, args, options = {}) {
   try {
     return execFileSync(command, args, {
@@ -2343,7 +2666,7 @@ function runCommand(command, args, options = {}) {
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'pipe'],
       maxBuffer: 64 * 1024 * 1024,
-      env: options.env ?? process.env,
+      env: childEnvironment(options.env ?? {}, options.sensitiveEnvNames),
     });
   } catch (error) {
     if (error.code === 'ENOENT') {
@@ -2370,17 +2693,13 @@ function mergeConfigTables(base, over) {
   return out;
 }
 
-function discoverBmadConfigRoots(root) {
+function discoverBmadConfigRoots(root, sensitiveEnvNames = []) {
   const resolvedRoot = resolve(root);
   const roots = [];
   try {
-    const workspace = runCommand('git', [
-      '-C',
-      resolvedRoot,
-      'config',
-      '--get',
-      'bmad.workspace',
-    ]).trim();
+    const workspace = runCommand('git', ['-C', resolvedRoot, 'config', '--get', 'bmad.workspace'], {
+      sensitiveEnvNames,
+    }).trim();
     if (workspace) {
       const linked = resolve(resolvedRoot, workspace);
       if (existsSync(join(linked, '_bmad'))) roots.push(linked);
@@ -2415,9 +2734,9 @@ function discoverBmadConfigRoots(root) {
   return [...new Set(roots)];
 }
 
-function readStoreConfig(root) {
+function readStoreConfig(root, sensitiveEnvNames = []) {
   let tickets = {};
-  for (const configRoot of discoverBmadConfigRoots(root)) {
+  for (const configRoot of discoverBmadConfigRoots(root, sensitiveEnvNames)) {
     const path = join(configRoot, '_bmad/custom/ticketing-store-config.toml');
     if (!existsSync(path)) continue;
     const parsed = parseToml(readFileSync(path, 'utf-8'));
@@ -2435,6 +2754,28 @@ function readStoreConfig(root) {
     statusLabels,
     storyTypeLabel: text(tickets.types?.story, 'story'),
   };
+}
+
+function assertIssueLabelsAvoidStatusLabels(policy, statusLabels) {
+  const statusNames = new Set(
+    Object.values(statusLabels ?? {}).map((label) => String(label).toLowerCase()),
+  );
+  for (const [type, aliases] of Object.entries(policy.intake.type_labels ?? {})) {
+    for (const alias of aliases ?? []) {
+      if (statusNames.has(String(alias).toLowerCase())) {
+        throw new Error(
+          `Policy intake.type_labels.${type} label ${JSON.stringify(alias)} overlaps configured ticket status label.`,
+        );
+      }
+    }
+  }
+  for (const label of policy.intake.triage?.opt_in_labels ?? []) {
+    if (statusNames.has(String(label).toLowerCase())) {
+      throw new Error(
+        `Policy intake.triage.opt_in_labels label ${JSON.stringify(label)} overlaps configured ticket status label.`,
+      );
+    }
+  }
 }
 
 const CONTAINER_RE = /^(program|initiative|epic)-[^/]+$/;
@@ -2502,7 +2843,7 @@ function bmadTicketFilePath(container, epic, file) {
   return join(bmadTicketsDir(home), file);
 }
 
-function createBmad(root) {
+function createBmad(root, { sensitiveEnvNames = [] } = {}) {
   const resolver = join(root, '_bmad/scripts/resolve_config.py');
   const tickets = join(root, '_bmad/method/scripts/tickets.py');
   if (!existsSync(resolver) || !existsSync(tickets)) {
@@ -2513,16 +2854,20 @@ function createBmad(root) {
   let resolvedCache = null;
   const resolved = () => {
     if (resolvedCache) return resolvedCache;
-    const out = runCommand('uv', [
-      'run',
-      resolver,
-      '--project-root',
-      root,
-      '--key',
-      'core.output_folder',
-      '--key',
-      'modules.bmad-gh.worktree_root',
-    ]);
+    const out = runCommand(
+      'uv',
+      [
+        'run',
+        resolver,
+        '--project-root',
+        root,
+        '--key',
+        'core.output_folder',
+        '--key',
+        'modules.bmad-gh.worktree_root',
+      ],
+      { sensitiveEnvNames },
+    );
     resolvedCache = parseJson(out, 'resolve_config.py');
     return resolvedCache;
   };
@@ -2536,7 +2881,10 @@ function createBmad(root) {
   };
   const call = (args, input) =>
     parseJson(
-      runCommand('uv', ['run', tickets, '--project-root', root, ...args], { input }),
+      runCommand('uv', ['run', tickets, '--project-root', root, ...args], {
+        input,
+        sensitiveEnvNames,
+      }),
       `tickets.py ${args[0]}`,
     );
   return {
@@ -2567,7 +2915,7 @@ function createBmad(root) {
   };
 }
 
-function createGitHub({ repo = '', checkoutRepo = '' }) {
+function createGitHub({ repo = '', checkoutRepo = '', sensitiveEnvNames = [] } = {}) {
   const repoArgs = repo ? ['-R', repo] : [];
   const issueFields =
     'number,title,body,state,stateReason,labels,assignees,author,createdAt,updatedAt,url,milestone,comments';
@@ -2575,10 +2923,11 @@ function createGitHub({ repo = '', checkoutRepo = '' }) {
     'number,state,isDraft,mergeable,mergeStateStatus,mergedAt,closedAt,updatedAt,createdAt,headRefName,headRefOid,isCrossRepository,headRepositoryOwner,author,baseRefName,statusCheckRollup,title,body,url,closingIssuesReferences';
   const gh = (args, options = {}) => {
     const token = options.useAutomationToken ? automationGitHubToken() : workflowGitHubToken();
-    const env = token
-      ? { ...(options.env ?? process.env), GH_TOKEN: token, GITHUB_TOKEN: token }
-      : options.env;
-    return runCommand('gh', args, { ...options, ...(env ? { env } : {}) });
+    const env = {
+      ...(options.env ?? {}),
+      ...(token ? { GH_TOKEN: token, GITHUB_TOKEN: token } : {}),
+    };
+    return runCommand('gh', args, { ...options, env, sensitiveEnvNames });
   };
   const issuesCache = new Map();
   let allIssues = null;
@@ -2587,6 +2936,7 @@ function createGitHub({ repo = '', checkoutRepo = '' }) {
   let viewer = null;
   let viewerLookedUp = false;
   const mergedCache = new Map();
+  const authorAssociationCache = new Map();
   const checkoutIdentity = () => {
     if (checkoutIdentityCache) return checkoutIdentityCache;
     const data = parseJson(
@@ -2650,6 +3000,29 @@ function createGitHub({ repo = '', checkoutRepo = '' }) {
       const issue = normalizeIssue(parseJson(out, 'gh issue view'));
       issuesCache.set(Number(number), issue);
       return issue;
+    },
+    issueAuthorAssociation(number) {
+      const key = Number(number);
+      if (authorAssociationCache.has(key)) return authorAssociationCache.get(key);
+      const target = targetRepo();
+      const out = gh([
+        'api',
+        'graphql',
+        ...(target.host ? ['--hostname', target.host] : []),
+        '-f',
+        `owner=${target.owner}`,
+        '-f',
+        `repo=${target.name}`,
+        '-F',
+        `num=${key}`,
+        '-f',
+        'query=query($owner: String!, $repo: String!, $num: Int!) { repository(owner: $owner, name: $repo) { issue(number: $num) { authorAssociation } } }',
+        '--jq',
+        '.data.repository.issue.authorAssociation // "NONE"',
+      ]).trim();
+      const association = String(out || 'NONE').toUpperCase();
+      authorAssociationCache.set(key, association);
+      return association;
     },
     comments(number) {
       const issue = this.issue(number);
@@ -3815,7 +4188,11 @@ function countDailyRuns(issues, nowDate, timeZone, markerOptions = {}) {
   return count;
 }
 
-function inferIssueType(issue) {
+function inferIssueType(issue, policy = null) {
+  if (policy) {
+    const resolved = resolveIssueType(issue, policy);
+    if (resolved.type) return resolved.type;
+  }
   const labels = normalizedLabelSet(issue);
   if (labels.has('bug')) return 'bug';
   if (labels.has('spike')) return 'spike';
@@ -3985,12 +4362,20 @@ function executePlan(options = {}) {
     return report;
   }
 
-  const storeConfig = readStoreConfig(projectRoot);
+  const sensitiveEnvNames = [
+    ...new Set(
+      Object.values(policy.models.profiles)
+        .map((profile) => profile.api_key_env)
+        .filter(Boolean),
+    ),
+  ];
+  const storeConfig = readStoreConfig(projectRoot, sensitiveEnvNames);
   if (storeConfig.store !== 'github') {
     throw new Error(
       `BMAD Autopilot requires Sofia's GitHub Issues store, found "${storeConfig.store}". Run bmad-gh-story-init first.`,
     );
   }
+  assertIssueLabelsAvoidStatusLabels(policy, storeConfig.statusLabels);
   if (
     options.eventRepo &&
     storeConfig.repo &&
@@ -4004,8 +4389,8 @@ function executePlan(options = {}) {
     return report;
   }
 
-  const bmad = options.bmad ?? createBmad(projectRoot);
-  const github = options.github ?? createGitHub({ repo: storeConfig.repo });
+  const bmad = options.bmad ?? createBmad(projectRoot, { sensitiveEnvNames });
+  const github = options.github ?? createGitHub({ repo: storeConfig.repo, sensitiveEnvNames });
   const checkoutRepo = github.checkoutRepository();
   const ticketRepo = storeConfig.repo || checkoutRepo;
   let viewerLogin = null;
@@ -4367,11 +4752,185 @@ function executePlan(options = {}) {
   };
 
   let bmadChanged = false;
+  const issueOverrides = new Map();
+  const triagePolicy = policy.intake.triage;
+  for (const issue of issues) {
+    const number = Number(issue.number);
+    if (issue.state !== 'OPEN' || ticketsByTracker.has(number)) continue;
+    const resolved = resolveIssueType(issue, policy);
+    if (resolved.conflict) {
+      appendAction(report, {
+        type: 'triage_skip',
+        issue: number,
+        reason: 'type_conflict',
+        matched_types: resolved.matched,
+        applied: false,
+      });
+      continue;
+    }
+    if (resolved.type === 'epic') {
+      appendAction(report, {
+        type: 'container_skip',
+        issue: number,
+        issue_type: 'epic',
+        reason: 'container_not_leaf',
+        applied: false,
+      });
+      continue;
+    }
+    if (resolved.type) continue;
+    if (policy.intake.mode !== 'labeled' || triagePolicy.mode !== 'opt_in') continue;
+
+    const labels = normalizedLabelSet(issue);
+    const requireLabelsMet = policy.intake.require_labels.every((name) =>
+      labels.has(name.toLowerCase()),
+    );
+    if (!requireLabelsMet) continue;
+    if (!triagePolicy.opt_in_labels.some((name) => labels.has(name.toLowerCase()))) continue;
+
+    let association = 'NONE';
+    try {
+      association = github.issueAuthorAssociation(number);
+    } catch (error) {
+      report.warnings.push(
+        `Triage author lookup failed for issue #${number}; skipped (${error.message}).`,
+      );
+      appendAction(report, {
+        type: 'triage_skip',
+        issue: number,
+        reason: 'author_lookup_failed',
+        applied: false,
+      });
+      continue;
+    }
+    if (!triagePolicy.author_associations.includes(association)) {
+      appendAction(report, {
+        type: 'triage_skip',
+        issue: number,
+        reason: 'unauthorized_author',
+        author_association: association,
+        applied: false,
+      });
+      continue;
+    }
+
+    const matchedRules = matchTriageRules(issue, triagePolicy.rules);
+    if (matchedRules.length === 0) {
+      appendAction(report, {
+        type: 'triage_skip',
+        issue: number,
+        reason: 'no_matching_rule',
+        applied: false,
+      });
+      continue;
+    }
+    if (matchedRules.length > 1) {
+      appendAction(report, {
+        type: 'triage_skip',
+        issue: number,
+        reason: 'ambiguous_rules',
+        matched_types: [...new Set(matchedRules)],
+        applied: false,
+      });
+      continue;
+    }
+
+    const type = matchedRules[0];
+    const label = policy.intake.type_labels[type]?.[0] ?? DEFAULT_TYPE_LABELS[type]?.[0] ?? null;
+    if (!label) {
+      appendAction(report, {
+        type: 'triage_skip',
+        issue: number,
+        reason: 'no_type_label',
+        applied: false,
+      });
+      continue;
+    }
+
+    const sourceHash = issueSourceHash(issue);
+    let effectiveIssue = issue;
+    if (canMutateGitHub) {
+      const summary = summaryFor(issue);
+      const alreadyAudited = summary.markers.triage.some(
+        (marker) =>
+          Number(marker.issue) === number &&
+          marker.type === type &&
+          marker.source_hash === sourceHash,
+      );
+      if (!alreadyAudited) {
+        try {
+          github.comment(
+            number,
+            markerComment(
+              'triage',
+              {
+                version: 1,
+                issue: number,
+                type,
+                label,
+                source_hash: sourceHash,
+                assigned_at: nowIso,
+              },
+              triageCommentText(type, label),
+            ),
+          );
+        } catch (error) {
+          report.warnings.push(
+            `Triage comment failed for issue #${number}; skipped without label or intake (${error.message}).`,
+          );
+          appendAction(report, {
+            type: 'triage_skip',
+            issue: number,
+            reason: 'comment_failed',
+            applied: false,
+          });
+          continue;
+        }
+      }
+      github.editIssue(number, { addLabels: [label] });
+      appendAction(report, {
+        type: 'triage_assign',
+        issue: number,
+        issue_type: type,
+        label,
+        source: 'rule',
+        applied: true,
+      });
+    } else {
+      effectiveIssue = {
+        ...issue,
+        labels: [
+          ...(issue.labels ?? []).map((item) => (typeof item === 'string' ? { name: item } : item)),
+          { name: label },
+        ],
+      };
+      appendAction(report, {
+        type: 'triage_assign',
+        issue: number,
+        issue_type: type,
+        label,
+        source: 'rule',
+        applied: false,
+      });
+    }
+    issueOverrides.set(number, effectiveIssue);
+    if (type === 'epic') {
+      appendAction(report, {
+        type: 'container_skip',
+        issue: number,
+        issue_type: 'epic',
+        reason: 'container_not_leaf',
+        applied: false,
+      });
+    }
+  }
+
+  const issueForIntake = (issue) => issueOverrides.get(Number(issue.number)) ?? issue;
   const intakeCandidates = issues.filter(
     (issue) =>
       issue.state === 'OPEN' &&
       !ticketsByTracker.has(Number(issue.number)) &&
-      shouldIntake(issue, policy),
+      shouldIntake(issueForIntake(issue), policy),
   );
   if (intakeCandidates.length > 0 && (!canMutateGitHub || policy.mode === 'observe' || dryRun)) {
     for (const issue of intakeCandidates) {
@@ -4402,7 +4961,7 @@ function executePlan(options = {}) {
       }
       try {
         pending.set(Number(issue.number), {
-          issue,
+          issue: issueForIntake(issue),
           target,
           blockers: github.blockedBy(issue.number),
         });
@@ -4416,7 +4975,7 @@ function executePlan(options = {}) {
       const { issue, target, blockers } = entry;
       const targetPath = resolveTicketContainer(outputFolder, target);
       const added = bmad.add(targetPath, {
-        type: inferIssueType(issue),
+        type: inferIssueType(issue, policy),
         title: issue.title,
         description: issue.body || `GitHub issue #${issue.number}`,
         notes: [issue.url ? `GitHub issue: ${issue.url}` : `GitHub issue #${issue.number}`],
@@ -5431,7 +5990,7 @@ function executePlan(options = {}) {
 function gitTry(args, cwd, options = {}) {
   const result = spawnSync('git', ['-C', cwd, ...args], {
     encoding: 'utf-8',
-    env: options.env ?? process.env,
+    env: childEnvironment(options.env ?? {}, options.sensitiveEnvNames),
   });
   return result;
 }
@@ -5456,10 +6015,10 @@ function gitNetworkRunWithToken(
   root,
   args,
   token,
-  { allowFailure = false, purpose = 'git network' } = {},
+  { allowFailure = false, purpose = 'git network', sensitiveEnvNames = [] } = {},
 ) {
   if (!token) {
-    const result = gitTry(args, root);
+    const result = gitTry(args, root, { sensitiveEnvNames });
     if (result.status !== 0 && !allowFailure) throw gitFailure(args, result);
     return result;
   }
@@ -5475,8 +6034,8 @@ function gitNetworkRunWithToken(
   );
   try {
     const result = gitTry(args, root, {
+      sensitiveEnvNames,
       env: {
-        ...process.env,
         GIT_ASKPASS: askpass,
         GIT_TERMINAL_PROMPT: '0',
         BMAD_GH_GIT_TOKEN: token,
@@ -5489,7 +6048,12 @@ function gitNetworkRunWithToken(
   }
 }
 
-function gitPushWithToken(root, branch, token, { forceWithLeaseSha = null } = {}) {
+function gitPushWithToken(
+  root,
+  branch,
+  token,
+  { forceWithLeaseSha = null, sensitiveEnvNames = [] } = {},
+) {
   const lease = forceWithLeaseSha
     ? `--force-with-lease=refs/heads/${branch}:${forceWithLeaseSha}`
     : null;
@@ -5497,21 +6061,20 @@ function gitPushWithToken(root, branch, token, { forceWithLeaseSha = null } = {}
     root,
     ['push', ...(lease ? [lease] : []), '--set-upstream', 'origin', branch],
     token,
-    { purpose: 'git push' },
+    { purpose: 'git push', sensitiveEnvNames },
   );
 }
 
-function gitFetchOriginRefs(root, { baseBranch, branch, token }) {
+function gitFetchOriginRefs(root, { baseBranch, branch, token, sensitiveEnvNames = [] }) {
   gitNetworkRunWithToken(
     root,
     ['fetch', '--no-tags', 'origin', `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`],
     token,
-    { purpose: 'git fetch' },
+    { purpose: 'git fetch', sensitiveEnvNames },
   );
-  const baseSha = gitRun(
-    ['rev-parse', '--verify', `refs/remotes/origin/${baseBranch}`],
-    root,
-  ).trim();
+  const baseSha = gitRun(['rev-parse', '--verify', `refs/remotes/origin/${baseBranch}`], root, {
+    sensitiveEnvNames,
+  }).trim();
   let remoteSha = null;
   if (branch) {
     const remoteRef = `refs/heads/${branch}`;
@@ -5519,16 +6082,18 @@ function gitFetchOriginRefs(root, { baseBranch, branch, token }) {
       root,
       ['ls-remote', '--exit-code', '--heads', 'origin', remoteRef],
       token,
-      { allowFailure: true, purpose: 'git ls-remote' },
+      { allowFailure: true, purpose: 'git ls-remote', sensitiveEnvNames },
     );
     if (listed.status === 0) {
       gitNetworkRunWithToken(
         root,
         ['fetch', '--no-tags', 'origin', `+${remoteRef}:refs/remotes/origin/${branch}`],
         token,
-        { purpose: 'git fetch' },
+        { purpose: 'git fetch', sensitiveEnvNames },
       );
-      remoteSha = gitRun(['rev-parse', '--verify', `refs/remotes/origin/${branch}`], root).trim();
+      remoteSha = gitRun(['rev-parse', '--verify', `refs/remotes/origin/${branch}`], root, {
+        sensitiveEnvNames,
+      }).trim();
     } else if (listed.status !== 2) {
       throw gitFailure(['ls-remote', '--exit-code', '--heads', 'origin', remoteRef], listed);
     }
@@ -5542,10 +6107,12 @@ function splitNulPaths(output) {
     .filter(Boolean);
 }
 
-function collectWorktreeChanges(cwd, baseBranch, includeWorktree) {
+function collectWorktreeChanges(cwd, baseBranch, includeWorktree, sensitiveEnvNames = []) {
   const changed = new Set(
     splitNulPaths(
-      gitRun(['diff', '--no-renames', '--name-only', '-z', `${baseBranch}...HEAD`], cwd),
+      gitRun(['diff', '--no-renames', '--name-only', '-z', `${baseBranch}...HEAD`], cwd, {
+        sensitiveEnvNames,
+      }),
     ),
   );
   if (includeWorktree) {
@@ -5554,14 +6121,14 @@ function collectWorktreeChanges(cwd, baseBranch, includeWorktree) {
       ['diff', '--cached', '--no-renames', '--name-only', '-z'],
       ['ls-files', '--others', '--exclude-standard', '-z'],
     ]) {
-      for (const file of splitNulPaths(gitRun(args, cwd))) changed.add(file);
+      for (const file of splitNulPaths(gitRun(args, cwd, { sensitiveEnvNames }))) changed.add(file);
     }
   }
   return [...changed];
 }
 
-function findWorktreeForBranch(root, branch) {
-  const out = gitRun(['worktree', 'list', '--porcelain'], root);
+function findWorktreeForBranch(root, branch, sensitiveEnvNames = []) {
+  const out = gitRun(['worktree', 'list', '--porcelain'], root, { sensitiveEnvNames });
   const blocks = out.trim().split(/\n\s*\n/);
   for (const block of blocks) {
     const lines = block.split(/\r?\n/);
@@ -5572,8 +6139,15 @@ function findWorktreeForBranch(root, branch) {
   return null;
 }
 
-function ensureWorktree({ root, worktreeRoot, branch, baseRef, remoteBranchExists }) {
-  const registered = findWorktreeForBranch(root, branch);
+function ensureWorktree({
+  root,
+  worktreeRoot,
+  branch,
+  baseRef,
+  remoteBranchExists,
+  sensitiveEnvNames = [],
+}) {
+  const registered = findWorktreeForBranch(root, branch, sensitiveEnvNames);
   if (registered) {
     return { path: registered, branch, reused: true, createdWorktree: false, branchCreated: false };
   }
@@ -5582,15 +6156,19 @@ function ensureWorktree({ root, worktreeRoot, branch, baseRef, remoteBranchExist
   if (existsSync(path)) {
     throw new Error(`Worktree path ${path} already exists but is not registered for ${branch}.`);
   }
-  const localBranch = gitTry(['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], root);
+  const localBranch = gitTry(['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], root, {
+    sensitiveEnvNames,
+  });
   let branchCreated = false;
   let reused = false;
   if (localBranch.status === 0) {
-    gitRun(['worktree', 'add', path, branch], root);
+    gitRun(['worktree', 'add', path, branch], root, { sensitiveEnvNames });
     reused = true;
   } else {
     const startPoint = remoteBranchExists ? `refs/remotes/origin/${branch}` : baseRef;
-    const added = gitTry(['worktree', 'add', '-b', branch, path, startPoint], root);
+    const added = gitTry(['worktree', 'add', '-b', branch, path, startPoint], root, {
+      sensitiveEnvNames,
+    });
     if (added.status !== 0) {
       throw new Error(
         `git worktree add failed for ${branch}: ${String(added.stderr || added.stdout || '').trim()}`,
@@ -5729,10 +6307,12 @@ function linkNodeModulesEntries(sourceDir, targetDir, projectRoot, worktreePath)
   }
 }
 
-function prepareWorktreeDependencies(projectRoot, worktreePath) {
+function prepareWorktreeDependencies(projectRoot, worktreePath, sensitiveEnvNames = []) {
   const source = join(projectRoot, 'node_modules');
   if (existsSync(source)) {
-    const ignored = gitTry(['check-ignore', '-q', 'node_modules/'], worktreePath);
+    const ignored = gitTry(['check-ignore', '-q', 'node_modules/'], worktreePath, {
+      sensitiveEnvNames,
+    });
     if (ignored.status !== 0) return false;
     try {
       linkNodeModulesEntries(source, join(worktreePath, 'node_modules'), projectRoot, worktreePath);
@@ -5756,18 +6336,32 @@ function prepareWorktreeDependencies(projectRoot, worktreePath) {
   return false;
 }
 
-function syncWorktreeWithOriginBranch(worktreePath, branch, remoteBranchExists) {
+function syncWorktreeWithOriginBranch(
+  worktreePath,
+  branch,
+  remoteBranchExists,
+  sensitiveEnvNames = [],
+) {
   if (!remoteBranchExists) return;
   const remoteRef = `refs/remotes/origin/${branch}`;
-  const head = gitRun(['rev-parse', 'HEAD'], worktreePath).trim();
-  const remote = gitRun(['rev-parse', remoteRef], worktreePath).trim();
+  const gitOptions = { sensitiveEnvNames };
+  const head = gitRun(['rev-parse', 'HEAD'], worktreePath, gitOptions).trim();
+  const remote = gitRun(['rev-parse', remoteRef], worktreePath, gitOptions).trim();
   if (head === remote) return;
-  const headIsAncestor = gitTry(['merge-base', '--is-ancestor', 'HEAD', remoteRef], worktreePath);
+  const headIsAncestor = gitTry(
+    ['merge-base', '--is-ancestor', 'HEAD', remoteRef],
+    worktreePath,
+    gitOptions,
+  );
   if (headIsAncestor.status === 0) {
-    gitRun(['merge', '--ff-only', remoteRef], worktreePath);
+    gitRun(['merge', '--ff-only', remoteRef], worktreePath, gitOptions);
     return;
   }
-  const remoteIsAncestor = gitTry(['merge-base', '--is-ancestor', remoteRef, 'HEAD'], worktreePath);
+  const remoteIsAncestor = gitTry(
+    ['merge-base', '--is-ancestor', remoteRef, 'HEAD'],
+    worktreePath,
+    gitOptions,
+  );
   if (remoteIsAncestor.status === 0) return;
   const error = new Error(
     `Branch ${branch} diverged from ${remoteRef}; refusing to overwrite remote history.`,
@@ -5776,29 +6370,38 @@ function syncWorktreeWithOriginBranch(worktreePath, branch, remoteBranchExists) 
   throw error;
 }
 
-function mergeLatestBaseIntoWorktree(worktreePath, baseRef, { branch, baseBranch, oldHead }) {
-  const baseHead = gitRun(['rev-parse', 'HEAD'], worktreePath).trim();
-  const merge = gitTry(['merge', '--no-edit', baseRef], worktreePath);
+function mergeLatestBaseIntoWorktree(
+  worktreePath,
+  baseRef,
+  { branch, baseBranch, oldHead, sensitiveEnvNames = [] },
+) {
+  const gitOptions = { sensitiveEnvNames };
+  const baseHead = gitRun(['rev-parse', 'HEAD'], worktreePath, gitOptions).trim();
+  const merge = gitTry(['merge', '--no-edit', baseRef], worktreePath, gitOptions);
   if (merge.status === 0) {
-    const resultHead = gitRun(['rev-parse', 'HEAD'], worktreePath).trim();
+    const resultHead = gitRun(['rev-parse', 'HEAD'], worktreePath, gitOptions).trim();
     return {
       action: resultHead === baseHead ? 'up_to_date' : 'merged',
       branch,
       base_branch: baseBranch,
       base_ref: `origin/${baseBranch}`,
       previous_head: oldHead,
-      base_head: gitRun(['rev-parse', baseRef], worktreePath).trim(),
+      base_head: gitRun(['rev-parse', baseRef], worktreePath, gitOptions).trim(),
       result_head: resultHead,
       force_push: false,
     };
   }
-  const mergeHead = gitTry(['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'], worktreePath);
+  const mergeHead = gitTry(
+    ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'],
+    worktreePath,
+    gitOptions,
+  );
   const conflictFiles = splitNulPaths(
-    gitRun(['diff', '--name-only', '-z', '--diff-filter=U'], worktreePath),
+    gitRun(['diff', '--name-only', '-z', '--diff-filter=U'], worktreePath, gitOptions),
   );
   if (mergeHead.status !== 0 && conflictFiles.length === 0)
     throw gitFailure(['merge', baseRef], merge);
-  const aborted = gitTry(['merge', '--abort'], worktreePath);
+  const aborted = gitTry(['merge', '--abort'], worktreePath, gitOptions);
   if (aborted.status !== 0) throw gitFailure(['merge', '--abort'], aborted);
   return {
     action: 'conflict',
@@ -5806,15 +6409,16 @@ function mergeLatestBaseIntoWorktree(worktreePath, baseRef, { branch, baseBranch
     base_branch: baseBranch,
     base_ref: `origin/${baseBranch}`,
     previous_head: oldHead,
-    base_head: gitRun(['rev-parse', baseRef], worktreePath).trim(),
+    base_head: gitRun(['rev-parse', baseRef], worktreePath, gitOptions).trim(),
     conflict_files: conflictFiles,
     force_push: false,
   };
 }
 
-function recreateWorktreeAtBase(worktreePath, baseRef) {
-  gitRun(['reset', '--hard', baseRef], worktreePath);
-  return gitRun(['rev-parse', 'HEAD'], worktreePath).trim();
+function recreateWorktreeAtBase(worktreePath, baseRef, sensitiveEnvNames = []) {
+  const gitOptions = { sensitiveEnvNames };
+  gitRun(['reset', '--hard', baseRef], worktreePath, gitOptions);
+  return gitRun(['rev-parse', 'HEAD'], worktreePath, gitOptions).trim();
 }
 
 function redactChildText(value, secrets = []) {
@@ -6535,14 +7139,22 @@ async function consumeIssue(options = {}) {
     throw new Error('Autopilot mode=observe cannot consume issues. Switch to assist or auto.');
   }
 
-  const storeConfig = readStoreConfig(projectRoot);
+  const sensitiveEnvNames = [
+    ...new Set(
+      Object.values(policy.models.profiles)
+        .map((profile) => profile.api_key_env)
+        .filter(Boolean),
+    ),
+  ];
+  const storeConfig = readStoreConfig(projectRoot, sensitiveEnvNames);
   if (storeConfig.store !== 'github') {
     throw new Error(
       `BMAD Autopilot requires Sofia's GitHub Issues store, found "${storeConfig.store}".`,
     );
   }
-  const bmad = options.bmad ?? createBmad(projectRoot);
-  const github = options.github ?? createGitHub({ repo: storeConfig.repo });
+  assertIssueLabelsAvoidStatusLabels(policy, storeConfig.statusLabels);
+  const bmad = options.bmad ?? createBmad(projectRoot, { sensitiveEnvNames });
+  const github = options.github ?? createGitHub({ repo: storeConfig.repo, sensitiveEnvNames });
   const issue = github.issue(issueNumber);
   let viewerLogin = null;
   try {
@@ -6755,9 +7367,9 @@ async function consumeIssue(options = {}) {
     let branch = `story/${ticketKeyForRow(ticket, rows)}`;
     const worktreeRoot = bmad.worktreeRoot();
     if (!dryRun) {
-      const registered = findWorktreeForBranch(projectRoot, branch);
+      const registered = findWorktreeForBranch(projectRoot, branch, sensitiveEnvNames);
       if (registered) {
-        const status = gitTry(['status', '--porcelain'], registered);
+        const status = gitTry(['status', '--porcelain'], registered, { sensitiveEnvNames });
         if (status.status === 0 && String(status.stdout).trim()) {
           branch = `${branch}-try-${attempt}`;
         }
@@ -6767,10 +7379,12 @@ async function consumeIssue(options = {}) {
         baseBranch,
         branch,
         token: gitToken,
+        sensitiveEnvNames,
       });
       const localBranchExists =
-        gitTry(['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], projectRoot).status ===
-        0;
+        gitTry(['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], projectRoot, {
+          sensitiveEnvNames,
+        }).status === 0;
       const reusingExistingBranch = localBranchExists || fetched.remoteBranchExists;
       const rejectBranchRefresh = (message, reason = 'untrusted_pr_or_branch') => {
         branchRefresh = {
@@ -6830,14 +7444,23 @@ async function consumeIssue(options = {}) {
         branch,
         baseRef,
         remoteBranchExists: fetched.remoteBranchExists,
+        sensitiveEnvNames,
       });
       if (reusingExistingBranch) {
-        syncWorktreeWithOriginBranch(worktree.path, branch, fetched.remoteBranchExists);
-        const oldHead = fetched.remoteSha ?? gitRun(['rev-parse', 'HEAD'], worktree.path).trim();
+        syncWorktreeWithOriginBranch(
+          worktree.path,
+          branch,
+          fetched.remoteBranchExists,
+          sensitiveEnvNames,
+        );
+        const oldHead =
+          fetched.remoteSha ??
+          gitRun(['rev-parse', 'HEAD'], worktree.path, { sensitiveEnvNames }).trim();
         const mergeResult = mergeLatestBaseIntoWorktree(worktree.path, baseRef, {
           branch,
           baseBranch,
           oldHead,
+          sensitiveEnvNames,
         });
         if (mergeResult.action === 'conflict') {
           if (!reusablePr) {
@@ -6846,7 +7469,7 @@ async function consumeIssue(options = {}) {
               'missing_trusted_pr',
             );
           }
-          const rebuiltHead = recreateWorktreeAtBase(worktree.path, baseRef);
+          const rebuiltHead = recreateWorktreeAtBase(worktree.path, baseRef, sensitiveEnvNames);
           forceWithLeaseSha = fetched.remoteSha;
           branchRefresh = {
             action: 'conflict_recreated',
@@ -6982,7 +7605,7 @@ async function consumeIssue(options = {}) {
     }
 
     if (!dryRun && worktree?.path) {
-      prepareWorktreeDependencies(projectRoot, worktree.path);
+      prepareWorktreeDependencies(projectRoot, worktree.path, sensitiveEnvNames);
     }
 
     if (dryRun) {
@@ -7019,8 +7642,14 @@ async function consumeIssue(options = {}) {
     finishActiveStage('succeeded', reviewRun.outputSummary);
 
     startStage('guardrails');
-    const dirtyBeforeCommit = gitRun(['status', '--porcelain'], worktree.path).trim();
-    const changedSet = collectWorktreeChanges(worktree.path, baseRef, Boolean(dirtyBeforeCommit));
+    const gitOptions = { sensitiveEnvNames };
+    const dirtyBeforeCommit = gitRun(['status', '--porcelain'], worktree.path, gitOptions).trim();
+    const changedSet = collectWorktreeChanges(
+      worktree.path,
+      baseRef,
+      Boolean(dirtyBeforeCommit),
+      sensitiveEnvNames,
+    );
     if (changedSet.length === 0) {
       throw new Error('Codex completed without committing any changes.');
     }
@@ -7031,11 +7660,20 @@ async function consumeIssue(options = {}) {
     finishActiveStage('succeeded', `发现 ${changedSet.length} 个改动文件，路径检查通过。`);
     if (dirtyBeforeCommit) {
       startStage('commit');
-      gitRun(['add', '-A'], worktree.path);
-      gitRun(['commit', '-m', `chore(autopilot): apply ticket ${ticket.ref}`], worktree.path);
+      gitRun(['add', '-A'], worktree.path, gitOptions);
+      gitRun(
+        ['commit', '-m', `chore(autopilot): apply ticket ${ticket.ref}`],
+        worktree.path,
+        gitOptions,
+      );
       finishActiveStage('succeeded', '已提交 Codex 留下的工作树改动。');
     }
-    const finalChangedFiles = collectWorktreeChanges(worktree.path, baseRef, false);
+    const finalChangedFiles = collectWorktreeChanges(
+      worktree.path,
+      baseRef,
+      false,
+      sensitiveEnvNames,
+    );
     if (finalChangedFiles.length === 0) {
       throw new Error('Autopilot committed no changes for the ticket.');
     }
@@ -7075,7 +7713,10 @@ async function consumeIssue(options = {}) {
         applied: false,
       });
     }
-    gitPushWithToken(projectRoot, branch, automationGitHubToken(), { forceWithLeaseSha });
+    gitPushWithToken(projectRoot, branch, automationGitHubToken(), {
+      forceWithLeaseSha,
+      sensitiveEnvNames,
+    });
     pushed = true;
     finishActiveStage('succeeded', `已推送分支 ${branch}。`);
 
@@ -7173,10 +7814,14 @@ async function consumeIssue(options = {}) {
     const failedAt = new Date(failedAtMs).toISOString();
     if (!pushed && forceWithLeaseSha && worktree?.path && existsSync(worktree.path)) {
       try {
-        if (!gitRun(['status', '--porcelain'], worktree.path).trim()) {
-          const localHead = gitRun(['rev-parse', 'HEAD'], worktree.path).trim();
+        if (!gitRun(['status', '--porcelain'], worktree.path, { sensitiveEnvNames }).trim()) {
+          const localHead = gitRun(['rev-parse', 'HEAD'], worktree.path, {
+            sensitiveEnvNames,
+          }).trim();
           if (localHead !== forceWithLeaseSha) {
-            gitRun(['reset', '--hard', forceWithLeaseSha], worktree.path);
+            gitRun(['reset', '--hard', forceWithLeaseSha], worktree.path, {
+              sensitiveEnvNames,
+            });
             branchRefresh = {
               ...(branchRefresh ?? {}),
               local_recovery: 'reset_to_remote_head',
@@ -7250,16 +7895,17 @@ async function consumeIssue(options = {}) {
       }
       if (worktree?.createdWorktree && !pushed) {
         try {
-          if (!gitRun(['status', '--porcelain'], worktree.path).trim()) {
-            gitRun(['worktree', 'remove', worktree.path], projectRoot);
+          if (!gitRun(['status', '--porcelain'], worktree.path, { sensitiveEnvNames }).trim()) {
+            gitRun(['worktree', 'remove', worktree.path], projectRoot, { sensitiveEnvNames });
             if (
               worktree.branchCreated &&
               gitTry(
                 ['show-ref', '--verify', '--quiet', `refs/remotes/origin/${worktree.branch}`],
                 projectRoot,
+                { sensitiveEnvNames },
               ).status !== 0
             ) {
-              gitRun(['branch', '-D', worktree.branch], projectRoot);
+              gitRun(['branch', '-D', worktree.branch], projectRoot, { sensitiveEnvNames });
             }
           }
         } catch {

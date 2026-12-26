@@ -8,7 +8,7 @@
 
 - 工单已细化（`refined` 满足），验收条件可验证，且没有阻塞性的开放问题或 `Unknown:` 项。
 - `after`/blocked-by 等前置依赖已满足；`tickets.py next --synced` 能把工单识别为 `ready_to_start`，而不是 `ready_to_refine`、`blocked` 或 `in_progress`。
-- 新 intake issue 满足 `intake.mode` 与 `require_labels`；已映射工单带有效 `tracker_id`，无需额外 intake 标签，但仍必须满足消费状态、`scope_labels`/`exclude_labels`、人工 assignee 与 `hitl` 约束。
+- 新 intake issue 满足 `intake.mode` 与 `require_labels`，并通过 `intake.type_labels` 映射为 `story`/`spike`/`bug` 叶子类型；缺少类型标签的 issue 只有在 `intake.triage.mode = "opt_in"`、带显式 opt-in 标签、作者关联在 `OWNER`/`MEMBER` 等白名单内且确定性规则唯一命中时才会补标签进入 intake。`epic` 是容器类型，不自动进入叶子队列。已映射工单带有效 `tracker_id`，无需额外 intake 标签，但仍必须满足消费状态、`scope_labels`/`exclude_labels`、人工 assignee 与 `hitl` 约束。
 - 不存在租约冲突、未获批准的人工 assignee，以及 `autopilot:paused`、`autopilot:failed` 或命中 `consume.exclude_labels` 的排除标签。安装模板的 `consume.exclude_labels` 包含 `needs-human`；只有列入 `consume.exclude_labels` 的标签（包括 `needs-human`）才会作为可配置排除标签阻断消费。
 - 命中策略允许的调度时间窗，并且未超过 `consume.max_parallel`、`consume.max_daily_runs` 与 `consume.max_attempts`。
 - 路径与规模 guardrails 已明确：`allowed_paths`、`forbid_paths`、`max_changed_files` 允许本次改动；默认禁止修改 Autopilot 控制面、CI、个人配置密钥等受保护路径。
@@ -69,14 +69,15 @@
 | 字段或属性 | 对自主执行与人工闸门的作用 |
 |---|---|
 | `mode` | `observe` 只计划与同步，不修改 issue、不消费；`assist` 仅消费授权 `/bmad run` 的 issue；`auto` 才在策略窗口与 guardrails 内自动消费。 |
+| `intake.mode`、`require_labels`、`intake.type_labels`、`intake.triage` | `require_labels` 保持既有 AND 门禁；显式 `type_labels` 白名单映射 `story`/`spike`/`bug` 叶子类型与 `epic` 容器类型。`triage.mode = "opt_in"` 仅在 `intake.mode = "labeled"` 且显式配置 `type_labels` 时有效，只对带显式 opt-in 标签、作者关联允许且恰好命中一条规则的无类型 issue 补标签；未授权、无规则、类型冲突或 `epic` 均 fail-closed，`observe` 不修改 issue。 |
 | `consume.auto_merge` | 默认 `false`，交付停在 PR 等待人工合并；显式设为 `true` 后，仅在 CI 绿灯、同仓库且分支匹配、可信所有权（已知 Autopilot 登录/可信 bot，或关联该 issue 的可信 succeeded run marker；策略 hash 变化不否定历史 PR）、非 draft、无冲突、路径 guardrails 与 head 重验均通过时自动合并。 |
 | `consume.require_ci_green` | 保守默认 `true`；受控无人值守要求 CI 绿灯，自动合并前仍会重新读取 CI 与合并状态。 |
 | `consume.allowed_paths`、`forbid_paths`、`max_changed_files` | 限制可自动修改的范围与规模；违反时本次交付失败并进入失败恢复，无法自动重试时转人工。 |
 | `consume.max_parallel`、`max_daily_runs`、`max_attempts`、`lease_ttl_minutes`、`execution_timeout_minutes` | 限制并发、每日真实 consume 尝试（lease/run 按 `run_id` 去重，排除 `pr-*` 合成失败 marker）、重试、租约与执行预算，防止失控或重复消费。 |
 | `consume.exclude_labels` | 命中列表中的标签时阻断自动消费；安装模板包含 `needs-human`，但该阻断依赖于它仍在策略列表中。 |
-| `models.roles`、`models.profiles` | 指定 triage/plan/implement/review 使用的 profile；模型密钥只注入 consume，review 阶段使用对应 `review_model`。 |
+| `models.roles`、`models.profiles` | 指定 triage/plan/implement/review 使用的 profile；确定性分诊不调用 `models.roles.triage`，模型密钥只注入 consume，review 阶段使用对应 `review_model`；`gh`、`uv` 与普通本地 `git` 子进程使用清理后的环境，不继承模型或 GitHub 密钥。 |
 | `schedule` | 限制自动执行的时间窗、周期与窗口外动作；高峰或窗口外按策略暂停。 |
 | `hitl`（工单属性，不在 `gh-autopilot.toml`） | 为 `true` 时该 issue 需要授权 `/bmad run` 才能消费；不是全局模式开关。 |
 | `risk`（工单属性，不在 `gh-autopilot.toml`） | 引擎本身不读取工单 `risk` 字段；高风险人工闸门必须通过 `hitl=true`、排除标签、暂停策略或人工批准执行。 |
 
-安装模板保持保守默认：`mode = "observe"`、`auto_merge = false`、`require_ci_green = true`。维护者必须先审阅 `--check` 与 `plan --dry-run`、配置模型密钥和 guardrails，再显式调整 `mode` 与 `auto_merge`，才会进入受控无人值守交付。
+安装模板保持保守默认：`mode = "observe"`、`auto_merge = false`、`require_ci_green = true`，分诊采用显式 `opt_in` 标签与 `OWNER`/`MEMBER` 作者白名单，且不调用模型。维护者必须先审阅 `--check` 与 `plan --dry-run`、配置模型密钥和 guardrails，再显式调整 `mode` 与 `auto_merge`，才会进入受控无人值守交付。

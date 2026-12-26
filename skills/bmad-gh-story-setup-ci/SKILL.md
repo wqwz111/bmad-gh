@@ -18,11 +18,13 @@ the script and the workflow and installs them. In Codex or OpenCode, invoke this
   mirrors `tracker_status: done` into the ticket with BMad's `tickets.py mirror`, removes the issue's status label, and
   commits that ticket file to `main`. A closed issue that is not a ticket only loses its status label. An issue closed
   without a merged PR gets a warning and waits for Story Sync.
+- **受保护 `main` / Deploy Key：** 当 `main` 要求 PR、必需检查或对话解决时，配置可选 Actions secret `TICKET_SYNC_DEPLOY_KEY`，值为仅有该仓库写权限 Deploy Key 的 SSH 私钥，并把该 Deploy Key 加入 `Protect main` 规则集（ruleset）bypass 列表。配置 secret 时 workflow 使用 SSH 认证；未配置时保持现有 `GITHUB_TOKEN`/HTTPS 行为。不得把私钥写入仓库、日志或 artifact，也不要复用个人密钥；怀疑泄露时应立即轮换或撤销。
 - **Config:** read from the committed BMad files: `core.output_folder` through BMad's resolver, and the store's
   repository and label names from `_bmad/custom/ticketing-store-config.toml`. Personal `*.user.toml` layers are
   gitignored and not visible to CI, so the workflow searches every initiative rather than the active one.
 - **Requirements:** BMad v7.2.1+ with the Method module and Sofia's GitHub store, BMad's `_bmad/` folder committed, and the
   issues in this repository. When `[tickets] repo` names another repository, the workflow cannot see its issues close.
+  对 `main` 启用完整分支保护时还需配置可选 secret `TICKET_SYNC_DEPLOY_KEY`、对应仓库写权限 Deploy Key 与匹配的规则集 bypass；未配置时保持现有 `GITHUB_TOKEN`/HTTPS 路径。
 
 ## Steps
 

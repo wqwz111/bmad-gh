@@ -11,10 +11,45 @@ timezone = "Asia/Shanghai"
 [intake]
 # off | labeled | milestone | all
 mode = "labeled"
-# 使用仓库已有的 BMAD 标准类型标签，不依赖自定义 bmad 标签。
-require_labels = ["story"]
+# 兼容性 AND 门禁；本仓显式清空，改由 type_labels 白名单限制 intake，不依赖自定义 bmad 标签。
+# 旧策略保留 require_labels 时仍按原有 AND 语义工作；要接纳全部叶子类型请使用下方类型映射。
+require_labels = []
 # sync | warn | pause
 issue_edit = "warn"
+
+[intake.type_labels]
+# 规范 BMAD 类型到仓库标签别名；解析忽略大小写。story/spike/bug 是叶子类型，epic 是容器类型。
+story = ["story", "type:story"]
+spike = ["spike", "type:spike"]
+bug = ["bug", "type:bug"]
+epic = ["epic", "type:epic"]
+
+[intake.triage]
+# off | opt_in；opt_in 仅在 intake.mode = "labeled" 且显式配置 type_labels 时有效，只对带显式 opt_in_labels、作者关联在白名单内且恰好命中一条规则的无类型 issue 执行确定性分诊。
+# 分诊在 plan 阶段执行，不调用模型；模型密钥仍然只注入 consume。
+mode = "opt_in"
+opt_in_labels = ["triage"]
+author_associations = ["OWNER", "MEMBER"]
+
+[[intake.triage.rules]]
+type = "bug"
+title_contains = ["[bug]", "bug:", "崩溃", "报错"]
+body_contains = ["stack trace"]
+
+[[intake.triage.rules]]
+type = "spike"
+title_contains = ["[spike]", "spike:", "调研"]
+body_contains = ["prototype"]
+
+[[intake.triage.rules]]
+type = "epic"
+title_contains = ["[epic]", "epic:"]
+body_contains = ["epic container"]
+
+[[intake.triage.rules]]
+type = "story"
+title_contains = ["[story]", "story:", "用户故事"]
+body_contains = ["acceptance criteria"]
 
 [consume]
 # BMAD tickets 状态语义：ready 表示 tickets.py next 的 ready_to_start。
@@ -54,6 +89,7 @@ accept_unmerged_close = false
 ci_timeout_minutes = 60
 
 [models.roles]
+# triage 角色保留以兼容既有 schema；当前分诊在 plan 阶段确定性执行，不调用模型。
 triage = "deepseek"
 plan = "deepseek"
 implement = "deepseek"

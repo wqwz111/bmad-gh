@@ -187,7 +187,17 @@ describe('autopilot policy schema', () => {
     expect(loaded.policy.enabled).toBe(true);
     expect(loaded.policy.mode).toBe('observe');
     expect(loaded.policy.consume.auto_merge).toBe(false);
-    expect(loaded.policy.intake.require_labels).toEqual(['story']);
+    expect(loaded.policy.intake.require_labels).toEqual([]);
+    expect(loaded.policy.intake.enforce_type_labels).toBe(true);
+    expect(loaded.policy.intake.type_labels).toEqual({
+      story: ['story', 'type:story'],
+      spike: ['spike', 'type:spike'],
+      bug: ['bug', 'type:bug'],
+      epic: ['epic', 'type:epic'],
+    });
+    expect(loaded.policy.intake.triage.mode).toBe('opt_in');
+    expect(loaded.policy.intake.triage.opt_in_labels).toEqual(['triage']);
+    expect(loaded.policy.intake.triage.author_associations).toEqual(['OWNER', 'MEMBER']);
     expect(loaded.policy.consume.scope_labels).toEqual([]);
     expect(loaded.policy.consume.max_parallel).toBe(3);
     expect(loaded.policy.consume.max_daily_runs).toBe(20);
@@ -348,7 +358,8 @@ describe('autopilot policy schema', () => {
     const repository = loadPolicy(LOCAL_POLICY, { projectRoot: REPO_ROOT });
     expect(repository.policy.mode).toBe('auto');
     expect(repository.policy.consume.auto_merge).toBe(true);
-    expect(repository.policy.intake.require_labels).toEqual(['story']);
+    expect(repository.policy.intake.require_labels).toEqual([]);
+    expect(repository.policy.intake.triage.mode).toBe('opt_in');
     expect(repository.policy.consume.scope_labels).toEqual([]);
     expect(repository.policy.consume.max_parallel).toBe(3);
     expect(repository.policy.consume.max_daily_runs).toBe(20);
@@ -470,6 +481,263 @@ describe('autopilot policy schema', () => {
     expect(milestone.intake.require_labels).toEqual([]);
   });
 
+  it('validates configurable type label aliases and opt-in deterministic triage rules', () => {
+    const configured = validatePolicy({
+      ...basePolicy(),
+      intake: {
+        mode: 'labeled',
+        require_labels: [],
+        issue_edit: 'warn',
+        type_labels: {
+          story: ['story', 'type:story'],
+          spike: ['spike', 'type:spike'],
+          bug: ['bug', 'defect'],
+          epic: ['epic', 'type:epic'],
+        },
+        triage: {
+          mode: 'opt_in',
+          opt_in_labels: ['triage'],
+          author_associations: ['owner', 'MEMBER'],
+          rules: [
+            { type: 'bug', title_contains: ['bug:'], body_contains: ['stack trace'] },
+            { type: 'spike', title_contains: ['spike:'] },
+            { type: 'epic', title_contains: ['epic:'] },
+            { type: 'story', title_contains: ['story:'] },
+          ],
+        },
+      },
+    });
+    expect(configured.intake).toMatchObject({
+      mode: 'labeled',
+      require_labels: [],
+      enforce_type_labels: true,
+      type_labels: {
+        story: ['story', 'type:story'],
+        spike: ['spike', 'type:spike'],
+        bug: ['bug', 'defect'],
+        epic: ['epic', 'type:epic'],
+      },
+      triage: {
+        mode: 'opt_in',
+        opt_in_labels: ['triage'],
+        author_associations: ['OWNER', 'MEMBER'],
+        rules: [
+          { type: 'bug', title_contains: ['bug:'], body_contains: ['stack trace'] },
+          { type: 'spike', title_contains: ['spike:'] },
+          { type: 'epic', title_contains: ['epic:'] },
+          { type: 'story', title_contains: ['story:'] },
+        ],
+      },
+    });
+
+    const legacy = validatePolicy(basePolicy());
+    expect(legacy.intake.enforce_type_labels).toBe(false);
+    expect(legacy.intake.triage.mode).toBe('off');
+    expect(legacy.intake.type_labels).toEqual({
+      story: ['story'],
+      spike: ['spike'],
+      bug: ['bug'],
+      epic: ['epic'],
+    });
+    expect(validatePolicy(legacy).intake.enforce_type_labels).toBe(false);
+    expect(validatePolicy(configured).intake.enforce_type_labels).toBe(true);
+  });
+
+  it('rejects malformed type mappings and unsafe opt-in triage configurations', () => {
+    const intake = (overrides = {}) => ({
+      mode: 'labeled',
+      require_labels: [],
+      issue_edit: 'warn',
+      ...overrides,
+    });
+    expectPolicyError(
+      basePolicy({
+        intake: intake({ type_labels: { track: ['track'] } }),
+      }),
+      /intake\.type_labels\.track.*unknown/i,
+    );
+    expectPolicyError(
+      basePolicy({
+        intake: intake({
+          type_labels: {
+            story: ['story'],
+            bug: ['story'],
+          },
+        }),
+      }),
+      /type_labels.*duplicate|type_labels.*重复|type_labels.*overlap/i,
+    );
+    expectPolicyError(
+      basePolicy({
+        intake: intake({
+          triage: {
+            mode: 'model',
+            opt_in_labels: ['triage'],
+            author_associations: ['OWNER'],
+            rules: [],
+          },
+        }),
+      }),
+      /intake\.triage\.mode/i,
+    );
+    expectPolicyError(
+      basePolicy({
+        intake: intake({
+          triage: {
+            mode: 'opt_in',
+            opt_in_labels: [],
+            author_associations: ['OWNER'],
+            rules: [{ type: 'bug', title_contains: ['bug:'] }],
+          },
+        }),
+      }),
+      /intake\.triage\.opt_in_labels/i,
+    );
+    expectPolicyError(
+      basePolicy({
+        intake: intake({
+          triage: {
+            mode: 'opt_in',
+            opt_in_labels: ['triage'],
+            author_associations: ['OWNER'],
+            rules: [],
+          },
+        }),
+      }),
+      /intake\.triage\.rules/i,
+    );
+    expectPolicyError(
+      basePolicy({
+        intake: intake({
+          triage: {
+            mode: 'opt_in',
+            opt_in_labels: ['triage'],
+            author_associations: ['admin'],
+            rules: [{ type: 'bug', title_contains: ['bug:'] }],
+          },
+        }),
+      }),
+      /intake\.triage\.author_associations/i,
+    );
+    expectPolicyError(
+      basePolicy({
+        intake: intake({
+          triage: {
+            mode: 'opt_in',
+            opt_in_labels: ['triage'],
+            author_associations: ['OWNER'],
+            rules: [{ type: 'bug', title_contains: [], body_contains: [] }],
+          },
+        }),
+      }),
+      /intake\.triage\.rules\[0\].*(title_contains|body_contains)/i,
+    );
+    expectPolicyError(
+      basePolicy({
+        intake: intake({
+          type_labels: { story: ['story', 'triage'] },
+          triage: {
+            mode: 'opt_in',
+            opt_in_labels: ['triage'],
+            author_associations: ['OWNER'],
+            rules: [{ type: 'bug', title_contains: ['bug:'] }],
+          },
+        }),
+      }),
+      /opt_in_labels.*overlap|opt_in_labels.*重复|overlap.*type_labels/i,
+    );
+    expectPolicyError(
+      basePolicy({
+        intake: intake({
+          triage: {
+            mode: 'opt_in',
+            opt_in_labels: ['autopilot:paused'],
+            author_associations: ['OWNER'],
+            rules: [{ type: 'bug', title_contains: ['bug:'] }],
+          },
+        }),
+      }),
+      /opt_in_labels.*internal label/i,
+    );
+    expectPolicyError(
+      basePolicy({
+        intake: intake({
+          type_labels: {
+            story: ['story'],
+            spike: ['spike'],
+            bug: ['bug'],
+            epic: ['epic'],
+          },
+          enforce_type_labels: false,
+        }),
+      }),
+      /enforce_type_labels.*unknown key/i,
+    );
+    expectPolicyError(
+      basePolicy({
+        intake: intake({
+          mode: 'milestone',
+          type_labels: {
+            story: ['story'],
+            spike: ['spike'],
+            bug: ['bug'],
+            epic: ['epic'],
+          },
+          triage: {
+            mode: 'opt_in',
+            opt_in_labels: ['triage'],
+            author_associations: ['OWNER'],
+            rules: [{ type: 'bug', title_contains: ['bug:'] }],
+          },
+        }),
+      }),
+      /triage\.mode.*labeled|labeled.*triage\.mode/i,
+    );
+    expectPolicyError(
+      basePolicy({
+        intake: {
+          mode: 'labeled',
+          require_labels: [],
+          issue_edit: 'warn',
+          triage: {
+            mode: 'opt_in',
+            opt_in_labels: ['triage'],
+            author_associations: ['OWNER'],
+            rules: [{ type: 'bug', title_contains: ['bug:'] }],
+          },
+        },
+      }),
+      /type_labels.*opt_in|opt_in.*type_labels/i,
+    );
+    expectPolicyError(
+      basePolicy({
+        intake: intake({
+          type_labels: { story: ['backlog'] },
+        }),
+      }),
+      /type_labels.*status label/i,
+    );
+    expectPolicyError(
+      basePolicy({
+        intake: intake({
+          type_labels: {
+            story: ['story'],
+            spike: ['spike'],
+            bug: ['bug'],
+            epic: ['epic'],
+          },
+          triage: {
+            mode: 'opt_in',
+            opt_in_labels: ['backlog'],
+            author_associations: ['OWNER'],
+            rules: [{ type: 'bug', title_contains: ['bug:'] }],
+          },
+        }),
+      }),
+      /opt_in_labels.*status label/i,
+    );
+  });
+
   it('parses TOML tables, arrays of tables, comments, arrays, and inline tables', () => {
     const parsed = parseToml(`
       enabled = true # comment
@@ -578,6 +846,28 @@ describe('autopilot policy schema', () => {
       },
       /api_key_env.*GitHub|api_key_env.*credential/i,
     );
+    for (const reserved of [
+      'AUTOPILOT_GITHUB_TOKEN',
+      'TICKET_SYNC_DEPLOY_KEY',
+      'BMAD_GH_GIT_TOKEN',
+    ]) {
+      expectPolicyError(
+        {
+          ...basePolicy(),
+          models: {
+            roles: basePolicy().models.roles,
+            profiles: {
+              ...basePolicy().models.profiles,
+              strong: {
+                ...basePolicy().models.profiles.strong,
+                api_key_env: reserved,
+              },
+            },
+          },
+        },
+        /api_key_env.*GitHub|api_key_env.*credential/i,
+      );
+    }
   });
 
   it('supports all-day 24:00 windows and optional date-specific windows alongside legacy weekday windows', () => {

@@ -13,3 +13,11 @@ title = "同步可靠性与发布运营"
 description = "以可恢复的 Story Sync 回归和 0.2.0 发布前检查门禁降低状态漂移与发布遗漏。"
 covers = ["CAP-2"]
 okrs = ["OKR-2"]
+
+[[epic]]
+id = 3
+slug = "epic-autopilot-intake"
+title = "Autopilot 受控 Intake 与分诊"
+description = "以可配置类型标签映射、显式授权确定性分诊和保守容器策略，让受控 issue 可审计地进入 BMAD 工单树。"
+covers = ["CAP-3"]
+okrs = ["OKR-3"]

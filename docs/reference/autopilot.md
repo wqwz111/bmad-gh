@@ -18,7 +18,7 @@ node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run
 | 字段 | 说明 |
 |---|---|
 | `enabled`、`mode`、`timezone` | 总开关、运行模式（`observe` / `assist` / `auto`）与默认 IANA 时区。 |
-| `intake.mode`、`require_labels`、`issue_edit` | 新 issue 进入/同步工单树的规则（`off` / `labeled` / `milestone` / `all`）与编辑冲突处理（`sync` / `warn` / `pause`）。默认 `labeled` 模式以 BMAD 标准类型标签 `story` 接纳新 issue，不依赖自定义 `bmad` 标签。 |
+| `intake.mode`、`require_labels`、`issue_edit`、`intake.type_labels`、`intake.triage` | 新 issue 进入/同步工单树的规则（`off` / `labeled` / `milestone` / `all`）与编辑冲突处理（`sync` / `warn` / `pause`）。`require_labels` 保留既有 AND 门禁；显式 `[intake.type_labels]` 映射 `story`/`spike`/`bug` 叶子类型与 `epic` 容器类型。`[intake.triage]` 默认 `opt_in`，只对带显式 opt-in 标签、作者关联为仓库所有者（owner）或成员（member）且规则唯一命中的无类型 issue 补标签；模板保持保守，不依赖自定义 `bmad` 标签。 |
 | `consume.statuses` | 可消费的 BMAD tickets 状态；默认 `backlog` 与 `ready`，其中 `ready` 对应 `tickets.py next` 的 `ready_to_start`。 |
 | `consume.max_parallel`、`max_daily_runs` | 并发消费上限与按策略时区计算的每日运行上限。每日运行只统计真实 consume 尝试（lease 的 `created_at` 与真实 run marker 的 `started_at`，同一 `run_id` 去重），不计 `pr-<n>` / `pr-<n>-<attempt>` 合成 CI/关闭失败 marker。 |
 | `consume.max_attempts`、`lease_ttl_minutes`、`execution_timeout_minutes`、`retry_backoff_minutes` | 最大尝试次数、租约 TTL、Codex implement/review 共享执行预算与失败退避；执行超时必须为正整数且严格小于租约 TTL（升级使用 `lease_ttl_minutes <= 45` 的旧策略时需显式配置更小值）。 |
@@ -26,7 +26,7 @@ node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run
 | `consume.auto_merge`、`require_ci_green`、`ci_timeout_minutes` | 自动合并开关（安装模板默认关闭，本仓策略开启）、CI 绿灯要求与超时；自动合并还会校验同仓库/可信所有权（已知 Autopilot 登录或可信 bot，或关联该 issue 且 `status: succeeded`、`pr == pr.number` 的可信 run marker；策略 hash 变化不否定历史 PR，head branch 必须匹配对应 ticket）、非 draft、无冲突、合并前重新读取的 head commit、路径 guardrails 与重新读取的 CI/合并状态。 |
 | `consume.max_changed_files`、`allowed_paths`、`forbid_paths` | 改动规模与路径 guardrails。 |
 | `consume.command_users` | `/bmad` 评论命令权限：`maintainers`、`collaborators` 或 `any`。 |
-| `models.roles`、`models.profiles` | `triage` / `plan` / `implement` / `review` 到模型 profile 的映射；profile 支持 `provider`、`model`、`review_model`、`base_url`、`api_key_env`、`reasoning_effort`、`wire_api` 与独立联网搜索能力。consume 实际执行 implement 与 review 两个 Codex 阶段，review 阶段使用 `review_model`。 |
+| `models.roles`、`models.profiles` | `triage` / `plan` / `implement` / `review` 到模型 profile 的映射；profile 支持 `provider`、`model`、`review_model`、`base_url`、`api_key_env`、`reasoning_effort`、`wire_api` 与独立联网搜索能力。当前分诊在 plan 阶段确定性执行，不调用 `models.roles.triage`，模型密钥只注入 consume；consume 实际执行 implement 与 review 两个 Codex 阶段，review 阶段使用 `review_model`。 |
 | `schedule.tick`、`on_outside_window`、`fallback_profile`、`allow_inflight_finish` | 调度周期、窗口外动作（`pause` / `fallback` / `run`）、回退 profile 与在途运行是否允许完成；schedule 事件按策略时区校验 `tick`（Actions 的最小触发间隔仍由 workflow cron 决定）。 |
 | `[[schedule.windows]]` | 可重复的时间窗，包含 `name`、`timezone`、`start`、`end`、`model_profile`，以及 `days` 或 `dates` 至少一个选择器；`end = "24:00"` 表示半开全天窗口，`dates = ["YYYY-MM-DD", ...]` 按 window 的 IANA 时区本地日期生效，并与周期窗口重叠时优先匹配。支持跨午夜、跨年日期列表与 DST。 |
 
@@ -59,7 +59,7 @@ node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run
 
 DeepSeek 官方价格与峰谷时段可能调整，修改窗口前请核对官方最新公告，并按仓库需要维护 `[[schedule.windows]]`。
 
-模板与本仓策略直接使用仓库已有的 BMAD 标准类型标签：`intake.mode = "labeled"`、`intake.require_labels = ["story"]`、`consume.scope_labels = []`。带 `story` 标签的新 issue 会被接纳；无标签或只有旧 `bmad` 标签的 issue 不会被误接纳；已经进入工单树并映射到 issue 的工单无需额外的 `bmad` 标签即可消费。仓库仍可按需调整 `intake.require_labels` 与 `consume.scope_labels`。
+模板与本仓策略使用显式类型白名单：`intake.mode = "labeled"`、`intake.require_labels = []`、`[intake.type_labels]` 映射 `story`/`spike`/`bug`/`epic`、`[intake.triage].mode = "opt_in"`、`consume.scope_labels = []`。带任一叶子类型别名的 issue 可进入 intake；无类型标签且只有旧 `bmad` 或无关标签的 issue 不会被误接纳；已经进入工单树并映射到 issue 的工单无需额外的 `bmad` 标签即可消费。`require_labels` 仍保留原 AND 语义，旧策略无需迁移即可继续工作。
 
 `deepseek` profile 默认配置为 `provider = "deepseek"`、`model = "deepseek-flash"`、`review_model = "deepseek-v4-pro"`、`base_url = "https://api.deepseek.com/"`、`api_key_env = "DEEPSEEK_API_KEY"`、`wire_api = "responses"`。引擎只把 `DEEPSEEK_API_KEY` 环境变量名写入临时 `CODEX_HOME/config.toml`，不写密钥值；只有 consume 进程接收对应密钥，其他 `*_API_KEY` 会被移除。
 
@@ -67,17 +67,27 @@ DeepSeek 官方价格与峰谷时段可能调整，修改窗口前请核对官�
 
 `issue_edit` 编辑冲突处理不会静默覆盖工单正文：首次记录 issue 内容基线时只写入隐藏 marker，不发可见评论；相同 `source_hash` 的后续 plan 不重复评论。`sync` 仅在标题或正文变化时发一条自然中文说明并继续同步状态/assignee 元数据，`warn` 评论提醒，`pause` 添加 `autopilot:paused` 并暂停消费。
 
+## Issue 类型映射与受控分诊
+
+- **叶子与容器类型：** BMAD 叶子类型是 `story`、`spike`、`bug`，`epic` 是容器类型。`[intake.type_labels]` 将规范类型映射到仓库标签别名（默认 `story`、`spike`、`bug`、`epic` 及 `type:*` 别名）；标签匹配忽略大小写。显式 `type_labels` 策略下多个叶子类型按冲突跳过；未配置 `type_labels` 的旧策略保留 `bug > spike > story` 兼容顺序。`epic` 与叶子类型同时出现时按冲突跳过，不会猜测或默认成 `story`。
+- **缺标签分诊：** `[intake.triage].mode = "opt_in"` 仅在 `intake.mode = "labeled"` 且显式配置 `[intake.type_labels]` 时有效。手工 issue 缺少类型标签时，只有同时满足以下条件才补标签：issue 带 `opt_in_labels` 中的显式 opt-in 标签（默认 `triage`，需维护者预先在仓库创建并手工添加，引擎不会自动创建或赋予）、issue 作者关联在 `author_associations` 内（默认仓库所有者 owner 或成员 member）、`title_contains`/`body_contains` 确定性规则恰好命中一条规则。规则来自受信任策略，不执行 issue 内容中的指令；未授权、无规则命中、命中多条规则或类型冲突时 fail-closed 并记录 `triage_skip`，不会默认补 `story`。没有显式 opt-in 的 issue 保持忽略，不生成 intake 或 `triage_skip` 动作。
+- **模式与幂等：** `observe` 与 `--dry-run` 只输出 `triage_assign`/`intake_add` 计划动作，不修改 issue 或工单树；`assist` 与 `auto` 在授权范围内先写带 `triage` marker 的自然中文说明，再补标签并进入工单树；评论失败时不落标签、不建工单，下一轮自动重试。随后 `assist` 仍要求 `/bmad run`，`auto` 才按时间窗与并发选择消费。已有人工类型标签时不再分诊；补标签后重复运行不会重复写标签或评论，也不修改 issue 标题、正文或人工标签。如果分诊类型不准确，维护者需调整标签，并在工单已建立时同步修正对应工单类型或移除工单后重新运行 intake。
+- **`epic` 处理：** 显式 `epic` 标签、规则分诊为 `epic` 或 `epic` 与叶子类型冲突时，Autopilot 都不创建叶子工单。规则分诊为 `epic` 时只在非 `observe` 模式补 `epic` 标签并提示维护者使用 Sofia 拆分，不会自动生成 story。
+- **迁移：** 旧策略的 `require_labels = ["story"]` 继续只接纳 story；要接纳全部叶子类型，配置 `[intake.type_labels]` 并将 `require_labels` 设为 `[]`。模板与本仓策略已显式配置类型白名单；未配置 `type_labels` 的旧策略继续沿用原 `require_labels`/`intake.mode` 行为。
+
 ## observe / assist / auto 差异
 
 | 模式 | 计划与同步 | GitHub issue 写入 | 消费行为 |
 |---|---|---|---|
-| `observe` | 生成计划、队列与同步报告 | 不自动修改 issue | 永不执行 consume；安装模板默认模式。 |
-| `assist` | 执行同步、授权命令与租约管理 | 只执行受控同步/命令动作 | 仅消费已由授权 `/bmad run` 批准的 issue。 |
-| `auto` | 执行同步、命令、租约与调度选择 | 执行受控标签、评论与生命周期动作 | 在时间窗、并发、每日上限、依赖与 guardrails 内自动消费。 |
+| `observe` | 生成计划、队列、分诊计划与同步报告 | 不自动修改 issue | 永不执行 consume；安装模板默认模式。 |
+| `assist` | 执行同步、授权分诊、命令与租约管理 | 只执行受控同步、分诊与命令动作 | 仅消费已由授权 `/bmad run` 批准的 issue。 |
+| `auto` | 执行同步、分诊、命令、租约与调度选择 | 执行受控标签、分诊评论、租约与生命周期动作 | 在时间窗、并发、每日上限、依赖与 guardrails 内自动消费。 |
 
 `--dry-run` 在任何模式下都不修改 GitHub issue、工单文件或调用 Codex；`mode = "observe"` 不会写 issue，也不会触发 consume。
 
 本仓库当前 `_bmad/custom/gh-autopilot.toml` 使用 `mode = "auto"` 且 `auto_merge = true`，而安装到新仓库时的默认模板仍为 `mode = "observe"` 且 `auto_merge = false`；两者除 `mode`、`consume.auto_merge` 与说明注释外保持同一策略结构。
+
+模板保持保守的方式是 `mode = "observe"` 与逐 issue 的显式 opt-in：即使维护者把模式切换到 `assist` 或 `auto`，无类型标签的 issue 仍必须带 `triage` 标签、由允许的作者创建并唯一命中规则，才会被补类型；无关或未授权 issue 不会被自动接纳。
 
 ## PR 正文
 
@@ -91,7 +101,7 @@ DeepSeek 官方价格与峰谷时段可能调整，修改窗口前请核对官�
 
 ### 自动执行前提
 
-开始自动执行前，工单必须已细化并具备可验证的验收条件，没有阻塞性开放问题；`after`/blocked-by 等依赖已满足，`tickets.py next --synced` 能把它识别为 `ready_to_start`。新 intake issue 需满足 `intake.mode` 与 `require_labels`；已映射工单带有效 `tracker_id` 时无需额外 intake 标签，但仍需满足状态、scope/exclude 标签、assignee 与 `hitl` 约束。同时必须不存在租约冲突、人工 assignee、`autopilot:paused`/`autopilot:failed` 或命中 `consume.exclude_labels` 的标签，并满足路径/规模/并发/租约/超时/模型 guardrails。
+开始自动执行前，工单必须已细化并具备可验证的验收条件，没有阻塞性开放问题；`after`/blocked-by 等依赖已满足，`tickets.py next --synced` 能把它识别为 `ready_to_start`。新 intake issue 需满足 `intake.mode` 与 `require_labels`，并通过 `intake.type_labels` 映射为 `story`/`spike`/`bug`；缺少类型标签时只有在 `intake.triage.mode = "opt_in"`、显式 opt-in、作者关联允许与规则唯一命中后才会补标签，`epic` 不进入叶子队列。已映射工单带有效 `tracker_id` 时无需额外 intake 标签，但仍需满足状态、scope/exclude 标签、assignee 与 `hitl` 约束。同时必须不存在租约冲突、人工 assignee、`autopilot:paused`/`autopilot:failed` 或命中 `consume.exclude_labels` 的标签，并满足路径/规模/并发/租约/超时/模型 guardrails。
 
 风险为低或中时才进入默认自主路径。高风险、安全、迁移或共享契约变更必须通过 `hitl=true`、排除标签、暂停策略或人工批准编码为人工闸门；当前策略 schema 没有独立 `risk` 放行字段，引擎本身不读取工单 `risk` 字段。
 
@@ -109,13 +119,13 @@ guardrail 违反、CI 失败/超时等可重试失败会先按 `retry_backoff_mi
 
 review 与人工参与解耦。BMAD v7.3+ 的 `bmad-agent-dev`/`bmad-code-review` 默认 `review=medium`，高风险使用 `review=high`；BMAD v7.2.1 与 Story Build/Autopilot 的 `bmad-build` 路径只接受 `none|quick|thorough|auto`，常规评审按风险选择 `quick` 或 `thorough`，不直接传 `medium`/`high`。`bmad-gh-story-review` 追加一轮评审时不会自动提升默认 `medium`，高风险变更仍需确保 high 或对应的 thorough 级评审。`gh-autopilot.toml` 不设置 review depth；Autopilot 的 implement 与 review 两个 Codex 阶段由对应 profile 独立执行。`bmad-agent-dev auto` 正常停在 `built`，端到端无人交付由 Autopilot 的 `auto_merge` 与 Story Sync 完成。
 
-安装模板保持保守默认 `mode = "observe"`、`auto_merge = false` 与 `require_ci_green = true`；维护者审阅 `--check`、`plan --dry-run`、密钥与 guardrails 后显式配置，才进入受控无人值守交付。
+安装模板保持保守默认 `mode = "observe"`、`auto_merge = false`、`require_ci_green = true`、显式 `opt_in` 分诊、仓库所有者（owner）/成员（member）作者白名单与 `epic` 容器跳过；维护者审阅 `--check`、`plan --dry-run`、密钥与 guardrails 后显式配置，才进入受控无人值守交付。
 
 ## 支持的全部场景
 
 | 场景 | Autopilot 行为 |
 |---|---|
-| 新建 issue | 按 `intake.mode` 与 `require_labels` 判断是否接管/同步；默认只接纳带 BMAD 标准 `story` 标签的 issue，不使用自定义 `bmad` 标签；可建立工单、写入 `tracker_id`/`remote`/状态/assignee 并记录审计。 |
+| 新建 issue | 按 `intake.mode`、`require_labels` 与 `intake.type_labels` 判断是否接管/同步：叶子类型 `story`/`spike`/`bug` 可进入工单树，`epic` 只作为容器跳过；无类型标签的 issue 仅在 `intake.triage.mode = "opt_in"`、显式 opt-in、作者关联允许且规则唯一命中时补标签，不调用模型；可建立工单、写入 `tracker_id`/`remote`/状态/assignee 并记录审计。 |
 | 编辑 issue | 按 `source_hash` 比较内容；首次静默记录 marker，相同内容不重复评论；内容变化时按 `issue_edit = sync | warn | pause` 发出自然中文说明，不静默覆盖工单或丢弃编辑。 |
 | 标签/assignee 变更 | 校正多余或缺失的状态标签，并将 issue assignee 镜像到工单；排除标签与 scope 标签参与选择。 |
 | 选择可消费工单 | 遵守 `tickets.py next --synced`、`after`/blocked-by、`hitl`、assignee、状态、标签、活跃租约、并发上限、每日真实尝试上限和时间窗；同一 `run_id` 在 lease 与 run marker 间去重，`pr-*` 合成失败 marker 不计入每日额度；按 `tickets.py next` 顺序、FIFO 创建时间与 issue 编号确定性排序。 |
@@ -150,8 +160,9 @@ review 与人工参与解耦。BMAD v7.3+ 的 `bmad-agent-dev`/`bmad-code-review
 ## 安全边界
 
 - issue 标题与正文、PR 检查名称/结论/链接与上一轮错误摘要按不可信数据处理，在 Codex prompt 中与系统指令明确隔离；可见评论中的检查名称与结论码使用安全 inline code。历史或部分 marker 的 `error_summary` 只在结构化摘要缺失时从可信作者的前导 marker 评论内 `<details>/<pre>` 解码、清理、截断后提取，不解析普通贡献者评论，也不从旧评论伪造 `failed_checks`；进入 prompt 时经 JSON 转义并限制在单一 `<previous-failure-data>` 边界内。内部 HTML 状态 marker 序列化时转义 `<`、`>`、`&`，冲突文件名仅保留在 report/lifecycle，不进入评论 marker；marker 只接受已知 GitHub Actions 登录（`github-actions`、`github-actions[bot]`）或当前执行令牌 viewer，缺失作者、普通 contributor、`command_users = "any"` 与仅凭关联身份均不能伪造 marker；`/bmad` 命令授权单独校验并绑定真实 source comment ID；评论命令只取首行命令，代码块或引用中的文本不会执行。
-- 模型密钥只在 consume 注入；plan 不接收密钥；临时 `CODEX_HOME/config.toml` 只包含 `env_key` 名称，不包含密钥值。Codex 子进程使用最小环境白名单，不继承 `GH_TOKEN`、`GITHUB_TOKEN`、Actions 凭据或未选中的模型密钥；`HOME` 指向隔离临时目录。
-- `api_key_env` 不得填写 `GH_TOKEN`、`GITHUB_TOKEN` 或 `ACTIONS_*` 等 GitHub/Actions 凭据变量名，策略校验会直接拒绝。
+- 模型密钥只在 consume 注入；plan 不接收密钥；临时 `CODEX_HOME/config.toml` 只包含 `env_key` 名称，不包含密钥值。Codex 子进程使用最小环境白名单，不继承 `GH_TOKEN`、`GITHUB_TOKEN`、`AUTOPILOT_GITHUB_TOKEN`、`TICKET_SYNC_DEPLOY_KEY`、Actions 凭据或未选中的模型密钥；`HOME` 指向隔离临时目录。`gh`、`uv` 与普通本地 `git` 子进程也通过清理后的环境启动，不继承 GitHub/模型密钥；只有父进程执行网络 git fetch/push 时通过临时 `GIT_ASKPASS` 和私有环境变量传入所需 token。
+- 类型分诊只在 plan 阶段执行确定性规则，不调用模型；未授权、无 opt-in、规则未命中或类型冲突均 fail-closed，`observe` 不写入 issue 或工单树。`TICKET_SYNC_DEPLOY_KEY` 只用于 plan/sync checkout 的 `ssh-key` 认证，不进入 consume、Codex、模型环境、报告或 artifact；`AUTOPILOT_GITHUB_TOKEN` 不进入 plan。
+- `api_key_env` 不得填写 `GH_TOKEN`、`GITHUB_TOKEN`、`AUTOPILOT_GITHUB_TOKEN`、`TICKET_SYNC_DEPLOY_KEY`、`BMAD_GH_GIT_TOKEN` 或 `ACTIONS_*` 等 GitHub/Actions 凭据变量名，策略校验会直接拒绝。
 - consume checkout 使用 `persist-credentials: false`；只有父进程通过位于安全临时目录的 `GIT_ASKPASS` 使用现有 GitHub token 认证辅助执行 `git fetch`/`git push`，不把 token 写入 `.git/config`，也不会把 `GH_TOKEN`/`GITHUB_TOKEN` 传给 Codex 子进程。
 - 推送前校验 `max_changed_files`、`allowed_paths`、`forbid_paths`；diff 以最新 `origin/<baseBranch>` 为基线，通过 `git diff --no-renames -z` 与 PR files API 检查重命名前后路径和非 ASCII 路径；违反 guardrails 时不推送、不创建 PR。人工/跨仓库/不可信 PR、缺失 PR 证据或分支不匹配时 fail-closed，不覆盖分支。
 - 冲突重建只有在分支匹配 ticket、PR 为同仓库可信 Autopilot PR、push 前重验仍为同一 open/base 一致的 PR、权限/所有权校验通过且 guardrails 通过后才可推送；`--force-with-lease` 明确绑定刷新前实测的旧远端 head SHA，不能覆盖并发更新。
@@ -159,6 +170,22 @@ review 与人工参与解耦。BMAD v7.3+ 的 `bmad-agent-dev`/`bmad-code-review
 - workflow 采用 `contents: write`、`issues: write`、`pull-requests: write` 权限、per-repo 单实例 concurrency、`plan` job outputs 到动态 consume matrix 与固定版本/setup-uv pin；`mode = observe` 不执行 consume，observe/无效策略下的 plan 失败处理器也不会修改 issue。
 - consume job 的依赖安装步骤位于工具安装之后、`Consume selected issue` 之前，只按锁文件运行对应包管理器的冻结安装（pnpm/Yarn Berry 使用固定 Corepack 或仓库 `yarnPath`）；无锁文件时输出跳过说明。安装失败则使 job 失败，并由恢复步骤运行引擎 preflight failure 路径，刷新确认 lease 后写入结构化失败报告、释放 `in-progress`/assignee 并按退避回到 `backlog` 或标记 `autopilot:failed`；安装步骤不接收模型或 GitHub token，恢复步骤只接收 `GH_TOKEN` 且不调用 Codex。
 - 工作流写入 `$GITHUB_STEP_SUMMARY` 并上传 plan/consume JSON artifact（报告原子替换，避免半写文件）；`AUTOPILOT_GITHUB_TOKEN` 只用于父进程 git fetch/push 与 PR 创建，issue/comment/lease/run marker 仍使用 `GITHUB_TOKEN` 身份（未设置时使用本地 `gh` 登录，不借用该 secret）；consume 报告带有 `recovery_skipped` 时 workflow 不修改 issue，失败仅在报告缺失或终态失败时补 `autopilot:failed`，失败步骤会先不区分大小写地确保该标签存在且不使用 `--force`；已有有效结构化报告时 workflow 不重复发表兜底评论，报告缺失、损坏或不可解析时才发一条带 `audit` marker 的自然中文兜底，按 marker 跨运行去重并提示人工检查后 `/bmad retry`。可重试失败由引擎按退避退回 `backlog` 并保留重试。同步工单时发送给 `tickets.py mirror` 的载荷只保留其接受的字段，不携带内部 `container`。
+
+### 完整分支保护下的 Deploy Key 推送
+
+当 `main` 启用“必须 PR + 必需检查 + 对话解决”时，`GITHUB_TOKEN` / `github-actions[bot]` 不能作为规则集 bypass 身份。`bmad-gh-autopilot.yml` 的 plan 工单镜像推送与 `bmad-story-sync.yml` 的同步提交推送支持可选 SSH Deploy Key；未配置 secret 时保持现有 `GITHUB_TOKEN`/HTTPS 行为不变。
+
+1. **创建并安装只写该仓库的 Deploy Key：** 在仓库外创建权限受限的临时目录生成独立 SSH 密钥对，避免把私钥落入检出目录，例如：
+   ```bash
+   umask 077
+   key_dir=$(mktemp -d)
+   ssh-keygen -t ed25519 -C "ticket-sync" -f "$key_dir/ticket-sync-deploy-key" -N ""
+   ```
+   打开该 GitHub 仓库的 **Settings → Deploy keys → Add deploy key**，粘贴 `$key_dir/ticket-sync-deploy-key.pub` 并勾选 **Allow write access**；只授予该仓库写权限，不复用个人 SSH 密钥或拥有组织级权限的密钥。保存 secret 后删除本地临时目录中的私钥（例如 `rm -f "$key_dir/ticket-sync-deploy-key" "$key_dir/ticket-sync-deploy-key.pub" && rmdir "$key_dir"`），不要把私钥提交或备份到仓库。
+2. **保存 Actions secret：** 打开 **Settings → Secrets and variables → Actions → New repository secret**，名称填写 `TICKET_SYNC_DEPLOY_KEY`，值填写对应的 SSH 私钥。私钥只存在于 GitHub Actions secret 与维护者受控密钥存储中，不写入仓库、日志、评论、报告或 artifact。
+3. **加入规则集 bypass：** 打开 **Settings → Rules → Rulesets → Protect main → Bypass list**，把刚安装的 Deploy Key 添加为 bypass actor，并保留对普通用户和机器人生效的必需 PR、必需检查与对话解决规则。
+4. **工作流行为：** 两个 workflow 的 checkout 使用 `ssh-key: ${{ secrets.TICKET_SYNC_DEPLOY_KEY }}`；secret 有值时 checkout 配置 SSH 并让 `git push` 走 Deploy Key，未配置时 checkout 不启用 SSH，继续使用默认 `GITHUB_TOKEN`/HTTPS。consume checkout 仍使用 `persist-credentials: false`，不接收该 secret；模型密钥只注入 consume；`AUTOPILOT_GITHUB_TOKEN` 不进入 plan。
+5. **轮换与泄露处置：** 轮换时创建新 Deploy Key，更新 `TICKET_SYNC_DEPLOY_KEY` secret，并在规则集 bypass 中替换旧 Deploy Key，随后撤销并删除旧密钥与旧 secret。怀疑泄露时立即删除 Deploy Key、撤销对应 bypass 并轮换 secret，复核对工作流日志、artifact 与仓库历史的暴露情况。
 
 ## Autopilot 测试与排障
 
@@ -171,7 +198,7 @@ npx vitest run tests/bmad-gh/autopilot-policy.test.mjs tests/bmad-gh/autopilot-e
 
 - 策略校验失败：命令会非零退出并列出字段路径与中英文原因；先修正 `_bmad/custom/gh-autopilot.toml`。
 - 时间窗外不消费：检查 `schedule.on_outside_window`、窗口 IANA 时区、`dates` 本地日期与 `--now`；北京时间工作日 10:00 属于高峰，12:30 属于空闲。必要时使用 `fallback`/`run` 或多窗口。
-- 队列为空：检查 `tickets.py next --synced`、`after`/blocked-by、`hitl`、assignee、`exclude_labels`（默认 `scope_labels` 为空）、租约、`max_parallel` 与 `max_daily_runs`；每日额度只统计真实 consume 尝试，`pr-<n>` / `pr-<n>-<attempt>` 合成失败 marker 不会占额；新 issue 还需带标准 `story` 标签才会进入 intake。
+- 队列为空：检查 `tickets.py next --synced`、`after`/blocked-by、`hitl`、assignee、`exclude_labels`（默认 `scope_labels` 为空）、租约、`max_parallel` 与 `max_daily_runs`；每日额度只统计真实 consume 尝试，`pr-<n>` / `pr-<n>-<attempt>` 合成失败 marker 不会占额；新 issue 还需命中 `intake.type_labels` 叶子类型，或满足 `intake.triage` 的显式 opt-in、作者权限与唯一规则命中，`epic` 容器不会进入叶子队列。
 - 模型调用失败或耗时过长：确认 consume job 已注入所选 profile 的 `api_key_env` secret，检查 `execution_timeout_minutes` 是否小于 `lease_ttl_minutes`，并从 consume artifact 的 `execution.stages` 查看失败阶段与脱敏输出摘要；密钥值不会出现在日志、策略、评论或配置中。
 - 依赖安装失败或 Codex 找不到本地工具：检查仓库根目录的 `package-lock.json`、`pnpm-lock.yaml` 或 `yarn.lock` 与对应包管理器；pnpm/Yarn Berry 依赖 Corepack 或 `packageManager`/`yarnPath`，Yarn PnP 会被 fail-closed。安装失败会中止 consume job，并由 preflight 恢复步骤释放 lease 后进入既有失败上报路径；无锁文件时会明确跳过依赖安装；worktree 仅在忽略 `node_modules/` 时对账并暴露根依赖。
 - observe 未消费：安装模板的预期行为；必须在审阅 dry-run 计划、配置 `DEEPSEEK_API_KEY` 后由维护者切换到 `assist` 或 `auto`。本仓库策略当前已是 `mode = "auto"` 且 `auto_merge = true`，高峰或 `autopilot:paused` 状态下仍不会消费。

@@ -18,6 +18,7 @@ import { describe, expect, it } from 'vitest';
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const SKILLS_ROOT = join(REPO_ROOT, 'skills');
+const ghExpr = (expression) => ['$', '{{ ', expression, ' }}'].join('');
 
 const RECORD = 'bmod-bmad-gh';
 const RECORD_DESCRIPTION = 'Required bmod metadata. Never invoke this skill.';
@@ -158,6 +159,37 @@ function stepRunScript(workflow, name) {
     script.push(line.slice(10));
   }
   return script.join('\n');
+}
+
+function workflowStepBlock(workflow, marker) {
+  const start = workflow.indexOf(marker);
+  if (start < 0) return '';
+  const lineStart = workflow.lastIndexOf('\n', start) + 1;
+  const next = workflow.indexOf('\n      - ', start + marker.length);
+  return workflow.slice(lineStart, next < 0 ? workflow.length : next);
+}
+
+function runGitAuthSelectionStep(workflow, name, remoteUrl) {
+  const root = mkdtempSync(join(tmpdir(), 'bmad-git-auth-'));
+  try {
+    const bin = join(root, 'bin');
+    const scriptPath = join(root, 'select-auth.sh');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      join(bin, 'git'),
+      `#!/bin/sh\nif [ "$1" = "remote" ] && [ "$2" = "get-url" ] && [ "$3" = "origin" ]; then\n  printf '%s\\n' '${remoteUrl}'\n  exit 0\nfi\nexit 1\n`,
+      { mode: 0o755 },
+    );
+    chmodSync(join(bin, 'git'), 0o755);
+    writeFileSync(scriptPath, stepRunScript(workflow, name));
+    return spawnSync('bash', ['-e', scriptPath], {
+      cwd: root,
+      env: { ...process.env, PATH: [bin, process.env.PATH].join(delimiter) },
+      encoding: 'utf-8',
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 function runDependencyInstallStep(
@@ -519,9 +551,43 @@ describe('CI and Story Sync workflow behavior', () => {
       'issues: write',
       'pull-requests: read',
       'git --literal-pathspecs add --pathspec-from-file="$FILES"',
+      'ssh-key:',
     ]) {
       expect(template, token).toContain(token);
     }
+  });
+
+  it('Story Sync selects SSH Deploy Key or GITHUB_TOKEN HTTPS from the checkout remote', () => {
+    const template = readFileSync(
+      join(SKILLS_ROOT, 'bmad-gh-story-sync/assets/bmad-story-sync.yml'),
+      'utf-8',
+    );
+    const checkout = workflowStepBlock(template, '- uses: actions/checkout@');
+    expect(checkout).toContain(`ssh-key: ${ghExpr('secrets.TICKET_SYNC_DEPLOY_KEY')}`);
+    expect(template.match(/secrets\.TICKET_SYNC_DEPLOY_KEY/g)).toHaveLength(1);
+
+    const ssh = runGitAuthSelectionStep(
+      template,
+      'Select ticket sync push authentication',
+      'git@github.com:acme/demo.git',
+    );
+    expect(ssh.status, ssh.stderr).toBe(0);
+    expect(ssh.stdout).toMatch(/SSH deploy key/i);
+
+    const https = runGitAuthSelectionStep(
+      template,
+      'Select ticket sync push authentication',
+      'https://github.com/acme/demo.git',
+    );
+    expect(https.status, https.stderr).toBe(0);
+    expect(https.stdout).toMatch(/GITHUB_TOKEN\/HTTPS/);
+
+    const invalid = runGitAuthSelectionStep(
+      template,
+      'Select ticket sync push authentication',
+      'file:///tmp/demo.git',
+    );
+    expect(invalid.status).not.toBe(0);
   });
 
   it('installs the Story Sync workflow and runner byte-for-byte from the skill', () => {
@@ -587,7 +653,6 @@ describe('workflow skill safety contracts', () => {
 });
 
 describe('BMAD Autopilot skills and workflow contracts', () => {
-  const ghExpr = (expression) => ['$', '{{ ', expression, ' }}'].join('');
   const autopilotRoot = join(SKILLS_ROOT, 'bmad-gh-autopilot');
   const setupRoot = join(SKILLS_ROOT, 'bmad-gh-story-setup-autopilot');
   const template = readFileSync(join(autopilotRoot, 'assets/bmad-gh-autopilot.yml'), 'utf-8');
@@ -745,6 +810,123 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
         .replace('auto_merge = true', 'auto_merge = false'),
     ).toBe(templateConfig);
     expect(installedWorkflow).toBe(template);
+  });
+
+  it('keeps Deploy Key authentication in plan checkout and out of consume and artifacts', () => {
+    const [planPart, consumePart] = template.split(/^\s{2}consume:\s*$/m);
+    expect(consumePart).toBeTruthy();
+    expect(planPart.match(/secrets\.TICKET_SYNC_DEPLOY_KEY/g)).toHaveLength(1);
+    const planCheckout = workflowStepBlock(planPart, '- uses: actions/checkout@');
+    expect(planCheckout).toContain(`ssh-key: ${ghExpr('secrets.TICKET_SYNC_DEPLOY_KEY')}`);
+    expect(consumePart).not.toContain('TICKET_SYNC_DEPLOY_KEY');
+    expect(planPart).not.toContain('secrets.AUTOPILOT_GITHUB_TOKEN');
+    expect(planPart).not.toMatch(/secrets\.(?:DEEPSEEK_API_KEY|OPENAI_API_KEY|AUTOPILOT_API_KEY)/);
+
+    const consumeCheckout = consumePart.slice(
+      consumePart.indexOf('- uses: actions/checkout@'),
+      consumePart.indexOf('- uses: actions/setup-node@'),
+    );
+    expect(consumeCheckout).toContain('persist-credentials: false');
+    expect(consumeCheckout).not.toContain('ssh-key:');
+    const artifactStep = consumePart.slice(
+      consumePart.indexOf('- uses: actions/upload-artifact@'),
+      consumePart.indexOf('- name: Write consume job summary'),
+    );
+    expect(artifactStep).not.toContain('TICKET_SYNC_DEPLOY_KEY');
+  });
+
+  it('selects SSH Deploy Key or GITHUB_TOKEN HTTPS for Autopilot plan mirror pushes', () => {
+    const [planPart] = template.split(/^\s{2}consume:\s*$/m);
+    const checkout = workflowStepBlock(planPart, '- uses: actions/checkout@');
+    expect(checkout).toContain(`ssh-key: ${ghExpr('secrets.TICKET_SYNC_DEPLOY_KEY')}`);
+
+    const ssh = runGitAuthSelectionStep(
+      template,
+      'Select ticket mirror push authentication',
+      'git@github.com:acme/demo.git',
+    );
+    expect(ssh.status, ssh.stderr).toBe(0);
+    expect(ssh.stdout).toMatch(/SSH deploy key/i);
+
+    const https = runGitAuthSelectionStep(
+      template,
+      'Select ticket mirror push authentication',
+      'https://github.com/acme/demo.git',
+    );
+    expect(https.status, https.stderr).toBe(0);
+    expect(https.stdout).toMatch(/GITHUB_TOKEN\/HTTPS/);
+  });
+
+  it('documents deploy key bypass and deterministic opt-in triage boundaries', () => {
+    const autopilot = readFileSync(join(autopilotRoot, 'SKILL.md'), 'utf-8');
+    const autonomy = readFileSync(autonomyPath, 'utf-8');
+    const setup = readFileSync(join(setupRoot, 'SKILL.md'), 'utf-8');
+    const storySync = readFileSync(join(SKILLS_ROOT, 'bmad-gh-story-sync/SKILL.md'), 'utf-8');
+    const setupCi = readFileSync(join(SKILLS_ROOT, 'bmad-gh-story-setup-ci/SKILL.md'), 'utf-8');
+    const reference = readFileSync(join(REPO_ROOT, 'docs/reference/autopilot.md'), 'utf-8');
+    const testing = readFileSync(join(REPO_ROOT, 'docs/development/testing.md'), 'utf-8');
+    const configuration = readFileSync(join(REPO_ROOT, 'docs/reference/configuration.md'), 'utf-8');
+    for (const token of [
+      'TICKET_SYNC_DEPLOY_KEY',
+      'ssh-key',
+      'Deploy Key',
+      '规则集',
+      '写权限',
+      '未配置',
+      'GITHUB_TOKEN',
+      'HTTPS',
+      '轮换',
+    ]) {
+      expect(autopilot, `autopilot: ${token}`).toContain(token);
+      expect(reference, `reference: ${token}`).toContain(token);
+    }
+    for (const token of ['mktemp', 'umask 077', '仓库外']) {
+      expect(reference, `reference: ${token}`).toContain(token);
+    }
+    for (const token of ['恰好命中一条规则', '不会默认补 `story`', '没有显式 opt-in']) {
+      expect(reference, `reference: ${token}`).toContain(token);
+    }
+    for (const [name, text] of [
+      ['autopilot', autopilot],
+      ['autonomy', autonomy],
+      ['reference', reference],
+      ['setup', setup],
+    ]) {
+      for (const token of ['intake.type_labels', 'intake.triage', 'epic', 'opt_in']) {
+        expect(text, `${name}: ${token}`).toContain(token);
+      }
+    }
+    for (const [name, text] of [
+      ['autopilot', autopilot],
+      ['autonomy', autonomy],
+      ['setup', setup],
+    ]) {
+      for (const token of ['OWNER', 'MEMBER']) {
+        expect(text, `${name}: ${token}`).toContain(token);
+      }
+    }
+    for (const token of ['owner', 'member']) {
+      expect(reference, `reference: ${token}`).toContain(token);
+    }
+    for (const [name, text] of [
+      ['story-sync', storySync],
+      ['story-setup-ci', setupCi],
+      ['setup-autopilot', setup],
+    ]) {
+      for (const token of ['TICKET_SYNC_DEPLOY_KEY', 'Deploy Key', '规则集', '未配置', 'HTTPS']) {
+        expect(text, `${name}: ${token}`).toContain(token);
+      }
+    }
+    for (const token of [
+      'TICKET_SYNC_DEPLOY_KEY',
+      'intake.type_labels',
+      'intake.triage',
+      'epic',
+      'observe',
+    ]) {
+      expect(testing, `testing: ${token}`).toContain(token);
+      expect(configuration, `configuration: ${token}`).toContain(token);
+    }
   });
 
   it('triggers issue, comment, PR check suite, schedule, and manual workflows with per-repository concurrency', () => {

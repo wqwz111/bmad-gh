@@ -1,0 +1,14 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Issue 自动分诊与类型标签映射"
+description = "让 Autopilot 支持 story/spike/bug 类型标签映射、显式 opt-in 的授权确定性分诊、epic 容器跳过、幂等与 observe/assist/auto 模式差异，并保持模板默认保守和安全边界。"
+verify = "用真实 CLI 边界与 fake gh/uv 覆盖类型映射、缺标签分诊、授权防误收、epic 跳过、幂等、模式差异、模板一致性和密钥隔离。"
+covers = ["E03-REQ-01", "E03-REQ-02", "E03-REQ-03", "E03-REQ-04", "E03-REQ-05", "E03-REQ-06"]
+okrs = ["OKR-3"]
+invariants = ["INV-5"]
+context = ["skills/bmad-gh-autopilot/scripts/autopilot.mjs", "skills/bmad-gh-autopilot/assets/gh-autopilot.toml", "_bmad/custom/gh-autopilot.toml", "skills/bmad-gh-autopilot/SKILL.md", "skills/bmad-gh-autopilot/references/autonomy-model.md", "skills/bmad-gh-story-setup-autopilot/SKILL.md", "docs/reference/autopilot.md", "docs/development/testing.md", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/skills.test.mjs"]
+after = []
+hitl = true
+risk = "high"
+refine = true
