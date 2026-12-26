@@ -15,6 +15,7 @@ import {
   cpSync,
   existsSync,
   constants as fsConstants,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -23,6 +24,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -70,6 +72,7 @@ const TICKETS_MIRROR_KEYS = new Set([
   'after',
 ]);
 const RESERVED_GITHUB_ENV_RE = /^(?:GH_TOKEN|GITHUB_TOKEN|GITHUB_ENTERPRISE_TOKEN|ACTIONS_)/i;
+const PREFLIGHT_FAILURE_KINDS = new Set(['dependency_install_failed']);
 
 function normalizeLogin(login) {
   return String(login ?? '').toLowerCase();
@@ -1595,6 +1598,15 @@ function readAutopilotMarkers(comments = [], options = {}) {
         comment_author: login || null,
         comment_association: comment.authorAssociation ?? null,
       };
+      if (kind === 'run') {
+        const legacySummary =
+          String(data.status ?? '').toLowerCase() === 'failed' &&
+          !(typeof data.error_summary === 'string' && data.error_summary.trim())
+            ? extractFailureTechnicalSummary(body)
+            : null;
+        if (legacySummary) entry.comment_error_summary = legacySummary;
+        else delete entry.comment_error_summary;
+      }
       if (kind === 'lease') result.leases.push(entry);
       else if (kind === 'run') result.runs.push(entry);
       else if (kind === 'meta') result.metas.push(entry);
@@ -1788,6 +1800,25 @@ function sanitizeCiText(value, limit = 160) {
   return normalized ? Array.from(normalized).slice(0, limit).join('') : '';
 }
 
+function decodeAutopilotHtmlEntities(value) {
+  return String(value ?? '').replace(/&(amp|lt|gt|quot|#39);/g, (match, entity) => {
+    if (entity === 'amp') return '&';
+    if (entity === 'lt') return '<';
+    if (entity === 'gt') return '>';
+    if (entity === 'quot') return '"';
+    if (entity === '#39') return "'";
+    return match;
+  });
+}
+
+function extractFailureTechnicalSummary(body) {
+  const details = String(body ?? '').match(/<details\b[^>]*>([\s\S]*?)<\/details>/i);
+  if (!details) return null;
+  const pre = details[1].match(/<pre\b[^>]*>([\s\S]*?)<\/pre>/i);
+  if (!pre) return null;
+  return sanitizeCiText(decodeAutopilotHtmlEntities(pre[1]), 900) || null;
+}
+
 function inlineCodeText(value, limit = 160, fallback = '') {
   const safe = sanitizeCiText(value, limit) || fallback;
   return safe ? `\`${safe}\`` : '';
@@ -1924,6 +1955,19 @@ function leaseIsActive(lease, nowMs) {
   return Number.isFinite(expires) && expires > nowMs;
 }
 
+function inferLegacyFailureType(run, errorSummary = '') {
+  const runId = String(run?.run_id ?? '');
+  const summary = String(errorSummary ?? '');
+  const ciTimeout = /^CI timeout on PR #\d+\b/i.test(summary);
+  if (/^pr-\d+-\d+$/.test(runId)) return ciTimeout ? 'ci_timeout' : 'ci_failed';
+  if (/^pr-\d+$/.test(runId)) {
+    if (ciTimeout) return 'ci_timeout';
+    if (/^CI failed on PR #\d+\b/i.test(summary)) return 'ci_failed';
+    return 'pr_closed_unmerged';
+  }
+  return 'unknown';
+}
+
 function issueRunSummary(issue, nowMs, markerOptions = {}) {
   const options =
     typeof markerOptions === 'string' ? { commandUsers: markerOptions } : markerOptions;
@@ -1977,26 +2021,35 @@ function issueRunSummary(issue, nowMs, markerOptions = {}) {
     .filter((item) => ['failed', 'succeeded'].includes(item.status))
     .sort((a, b) => b.timestamp - a.timestamp || b.index - a.index);
   const latestResultRun = resultRuns[0]?.run ?? null;
-  const previousFailure =
-    String(latestResultRun?.status ?? '').toLowerCase() === 'failed'
-      ? {
-          run_id: latestResultRun.run_id ? String(latestResultRun.run_id) : null,
-          attempt: Number(latestResultRun.attempt) || null,
-          failure_type: String(latestResultRun.failure_kind ?? 'unknown'),
-          error_summary:
-            typeof latestResultRun.error_summary === 'string'
-              ? latestResultRun.error_summary
-              : null,
-          failed_checks: Array.isArray(latestResultRun.failed_checks)
-            ? latestResultRun.failed_checks
-            : [],
-          pr:
-            Number.isInteger(Number(latestResultRun.pr)) && Number(latestResultRun.pr) > 0
-              ? Number(latestResultRun.pr)
-              : null,
-          revision: latestResultRun.revision ? String(latestResultRun.revision) : null,
-        }
+  const latestResultFailed = String(latestResultRun?.status ?? '').toLowerCase() === 'failed';
+  const storedFailureType =
+    typeof latestResultRun?.failure_kind === 'string' ? latestResultRun.failure_kind.trim() : '';
+  const storedErrorSummary =
+    typeof latestResultRun?.error_summary === 'string' && latestResultRun.error_summary.trim()
+      ? latestResultRun.error_summary
       : null;
+  const recoveredErrorSummary =
+    !storedErrorSummary && typeof latestResultRun?.comment_error_summary === 'string'
+      ? latestResultRun.comment_error_summary
+      : null;
+  const previousFailureErrorSummary = storedErrorSummary ?? recoveredErrorSummary;
+  const previousFailure = latestResultFailed
+    ? {
+        run_id: latestResultRun.run_id ? String(latestResultRun.run_id) : null,
+        attempt: Number(latestResultRun.attempt) || null,
+        failure_type:
+          storedFailureType || inferLegacyFailureType(latestResultRun, previousFailureErrorSummary),
+        error_summary: previousFailureErrorSummary,
+        failed_checks: Array.isArray(latestResultRun.failed_checks)
+          ? latestResultRun.failed_checks
+          : [],
+        pr:
+          Number.isInteger(Number(latestResultRun.pr)) && Number(latestResultRun.pr) > 0
+            ? Number(latestResultRun.pr)
+            : null,
+        revision: latestResultRun.revision ? String(latestResultRun.revision) : null,
+      }
+    : null;
   const retryAt = latestFailed?.retry_after ? new Date(latestFailed.retry_after).getTime() : 0;
   const latestFailedAt = latestFailed?.started_at ? new Date(latestFailed.started_at).getTime() : 0;
   const modelOverride = markers.models.at(-1)?.profile ?? null;
@@ -3343,6 +3396,7 @@ function technicalDetails(error) {
 }
 
 function classifyConsumeFailure(error) {
+  if (error?.code === 'AUTOPILOT_DEPENDENCY_INSTALL_FAILED') return 'dependency_install_failed';
   if (error?.code === 'AUTOPILOT_BRANCH_OWNERSHIP') return 'branch_ownership';
   if (error?.code === 'AUTOPILOT_BRANCH_DIVERGED') return 'branch_diverged';
   if (error?.code === 'CODEX_BUDGET_EXHAUSTED') return 'execution_budget_exhausted';
@@ -3378,6 +3432,8 @@ function classifyConsumeFailure(error) {
 
 function failureCauseText(failureKind, pr = null) {
   switch (failureKind) {
+    case 'dependency_install_failed':
+      return '自动处理在调用 Codex 前未能安装或准备项目依赖，因此没有执行未验证的改动。';
     case 'execution_timeout':
       return '本次自动处理超过了允许的执行时间，系统已终止子进程并停止继续修改工作树。';
     case 'execution_budget_exhausted':
@@ -5546,6 +5602,160 @@ function ensureWorktree({ root, worktreeRoot, branch, baseRef, remoteBranchExist
   return { path, branch, reused, createdWorktree: true, branchCreated };
 }
 
+function dependencySymlinkTarget(sourceEntry, projectRoot, worktreePath) {
+  let real;
+  try {
+    real = realpathSync(sourceEntry);
+  } catch {
+    return sourceEntry;
+  }
+  const rootReal = canonicalPathForSafety(projectRoot);
+  const rootModulesReal = canonicalPathForSafety(join(projectRoot, 'node_modules'));
+  if (!pathIsWithin(rootReal, real) || pathIsWithin(rootModulesReal, real)) return sourceEntry;
+  const rel = relative(rootReal, real);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return sourceEntry;
+  const candidate = join(worktreePath, rel);
+  return existsSync(candidate) ? candidate : sourceEntry;
+}
+
+function replaceDependencyLink(targetEntry, destination) {
+  let existing = null;
+  try {
+    existing = lstatSync(targetEntry);
+  } catch {
+    existing = null;
+  }
+  if (existing && !existing.isSymbolicLink()) return;
+  if (existing?.isSymbolicLink()) rmSync(targetEntry, { force: true });
+  if (process.platform === 'win32') {
+    let directory = false;
+    try {
+      directory = statSync(destination).isDirectory();
+    } catch {
+      directory = false;
+    }
+    symlinkSync(destination, targetEntry, directory ? 'junction' : 'file');
+  } else {
+    symlinkSync(destination, targetEntry);
+  }
+}
+
+function isManagedDependencyLink(targetEntry, projectRoot, worktreePath) {
+  let info;
+  try {
+    info = lstatSync(targetEntry);
+  } catch {
+    return false;
+  }
+  if (!info.isSymbolicLink()) return false;
+  let real;
+  try {
+    real = realpathSync(targetEntry);
+  } catch {
+    return true;
+  }
+  return (
+    pathIsWithin(canonicalPathForSafety(projectRoot), real) ||
+    pathIsWithin(canonicalPathForSafety(worktreePath), real)
+  );
+}
+
+function pruneManagedDependencyContainer(targetDir, projectRoot, worktreePath) {
+  let info;
+  try {
+    info = lstatSync(targetDir);
+  } catch {
+    return false;
+  }
+  if (!info.isDirectory()) return false;
+  for (const entry of readdirSync(targetDir)) {
+    const targetEntry = join(targetDir, entry);
+    if (isManagedDependencyLink(targetEntry, projectRoot, worktreePath)) {
+      rmSync(targetEntry, { force: true });
+    } else if (entry === '.bin' || entry.startsWith('@')) {
+      pruneManagedDependencyContainer(targetEntry, projectRoot, worktreePath);
+    }
+  }
+  if (readdirSync(targetDir).length === 0) {
+    rmSync(targetDir, { recursive: true, force: true });
+    return true;
+  }
+  return false;
+}
+
+function linkNodeModulesEntries(sourceDir, targetDir, projectRoot, worktreePath) {
+  let targetInfo = null;
+  try {
+    targetInfo = lstatSync(targetDir);
+  } catch {
+    targetInfo = null;
+  }
+  if (targetInfo?.isSymbolicLink()) return;
+  if (targetInfo && !targetInfo.isDirectory()) {
+    throw new Error(`Worktree dependency path ${targetDir} is not a directory.`);
+  }
+  mkdirSync(targetDir, { recursive: true });
+  const sourceEntries = readdirSync(sourceDir);
+  const expected = new Set(sourceEntries);
+  for (const entry of sourceEntries) {
+    const sourceEntry = join(sourceDir, entry);
+    const targetEntry = join(targetDir, entry);
+    const sourceInfo = lstatSync(sourceEntry);
+    if (sourceInfo.isSymbolicLink()) {
+      replaceDependencyLink(
+        targetEntry,
+        dependencySymlinkTarget(sourceEntry, projectRoot, worktreePath),
+      );
+    } else if (sourceInfo.isDirectory() && (entry === '.bin' || entry.startsWith('@'))) {
+      linkNodeModulesEntries(sourceEntry, targetEntry, projectRoot, worktreePath);
+    } else {
+      replaceDependencyLink(targetEntry, sourceEntry);
+    }
+  }
+  for (const entry of readdirSync(targetDir)) {
+    if (expected.has(entry)) continue;
+    const targetEntry = join(targetDir, entry);
+    let targetEntryInfo;
+    try {
+      targetEntryInfo = lstatSync(targetEntry);
+    } catch {
+      continue;
+    }
+    if (isManagedDependencyLink(targetEntry, projectRoot, worktreePath)) {
+      rmSync(targetEntry, { force: true });
+    } else if (targetEntryInfo.isDirectory() && (entry === '.bin' || entry.startsWith('@'))) {
+      pruneManagedDependencyContainer(targetEntry, projectRoot, worktreePath);
+    }
+  }
+}
+
+function prepareWorktreeDependencies(projectRoot, worktreePath) {
+  const source = join(projectRoot, 'node_modules');
+  if (existsSync(source)) {
+    const ignored = gitTry(['check-ignore', '-q', 'node_modules/'], worktreePath);
+    if (ignored.status !== 0) return false;
+    try {
+      linkNodeModulesEntries(source, join(worktreePath, 'node_modules'), projectRoot, worktreePath);
+    } catch (error) {
+      const wrapped = new Error(
+        `Unable to expose project dependencies in worktree: ${error.message}`,
+      );
+      wrapped.code = 'AUTOPILOT_DEPENDENCY_INSTALL_FAILED';
+      throw wrapped;
+    }
+    return true;
+  }
+  const pnpArtifacts = ['.pnp.cjs', '.pnp.loader.mjs', '.yarn/install-state.gz'];
+  if (pnpArtifacts.some((file) => existsSync(join(projectRoot, file)))) {
+    const error = new Error(
+      "Yarn Plug'n'Play dependencies cannot be safely exposed in the worktree. Set .yarnrc.yml nodeLinker: node-modules or use npm/pnpm.",
+    );
+    error.code = 'AUTOPILOT_DEPENDENCY_INSTALL_FAILED';
+    throw error;
+  }
+  return false;
+}
+
 function syncWorktreeWithOriginBranch(worktreePath, branch, remoteBranchExists) {
   if (!remoteBranchExists) return;
   const remoteRef = `refs/remotes/origin/${branch}`;
@@ -6284,6 +6494,10 @@ async function consumeIssue(options = {}) {
   const clockStartedAt = clock();
   const schedule = evaluateSchedule(policy, nowDate);
   const dryRun = Boolean(options.dryRun);
+  const preflightFailure = options.preflightFailure ?? null;
+  if (preflightFailure && !PREFLIGHT_FAILURE_KINDS.has(preflightFailure)) {
+    throw new Error(`Unsupported preflight failure kind ${JSON.stringify(preflightFailure)}.`);
+  }
   const configuredTimeoutMs =
     options.executionTimeoutMs ?? policy.consume.execution_timeout_minutes * 60_000;
   if (!Number.isFinite(configuredTimeoutMs) || configuredTimeoutMs <= 0) {
@@ -6513,6 +6727,14 @@ async function consumeIssue(options = {}) {
       throw new Error(
         `Issue #${issueNumber} reached max_attempts (${policy.consume.max_attempts}).`,
       );
+    }
+    if (preflightFailure === 'dependency_install_failed') {
+      const error = new Error(
+        '项目依赖安装失败，Autopilot 未调用 Codex，也未创建或推送未经验证的改动。',
+      );
+      error.code = 'AUTOPILOT_DEPENDENCY_INSTALL_FAILED';
+      error.outputSummary = 'Project dependency installation failed before Codex execution.';
+      throw error;
     }
 
     const explicitModel =
@@ -6757,6 +6979,10 @@ async function consumeIssue(options = {}) {
         },
       });
       claimed = true;
+    }
+
+    if (!dryRun && worktree?.path) {
+      prepareWorktreeDependencies(projectRoot, worktree.path);
     }
 
     if (dryRun) {
@@ -7139,6 +7365,7 @@ const CLI_VALUE = new Set([
   '--event-repo',
   '--base-branch',
   '--report',
+  '--preflight-failure',
 ]);
 const CLI_COMMANDS = new Set(['check', 'plan', 'handle', 'consume', 'summary']);
 
@@ -7159,6 +7386,7 @@ function parseCliArgs(argv) {
     eventRepo: null,
     baseBranch: null,
     reportPath: null,
+    preflightFailure: null,
     dryRun: false,
     noSelect: false,
     help: false,
@@ -7206,6 +7434,12 @@ function parseCliArgs(argv) {
     else if (arg === '--event-repo') options.eventRepo = value;
     else if (arg === '--base-branch') options.baseBranch = value;
     else if (arg === '--report') options.reportPath = value;
+    else if (arg === '--preflight-failure') {
+      if (!PREFLIGHT_FAILURE_KINDS.has(value)) {
+        throw new Error(`Unsupported --preflight-failure value ${JSON.stringify(value)}.`);
+      }
+      options.preflightFailure = value;
+    }
   }
   if (!options.help && !options.command) options.command = 'help';
   if (options.eventPath) {
@@ -7332,6 +7566,7 @@ async function main(argv = process.argv.slice(2)) {
       attempt: options.attempt,
       modelProfile: options.modelProfile,
       baseBranch: options.baseBranch,
+      preflightFailure: options.preflightFailure,
     });
     writeReportIfRequested(report, options);
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);

@@ -169,6 +169,91 @@ jobs:
             --ref a0e9579778a1f5f4a7d0abe9f07f6e523ec0e91b # v0.1.0
           codex plugin add bmad-gh@bmad-gh --json
 
+      - name: Install repository dependencies
+        id: dependencies
+        run: |
+          ensure_corepack() {
+            if command -v corepack >/dev/null 2>&1; then
+              return 0
+            fi
+            echo "Corepack not found; installing pinned corepack@0.37.0."
+            npm install --global corepack@0.37.0
+          }
+          yarn_package_manager_version() {
+            node -e 'const fs=require("node:fs");try{const p=JSON.parse(fs.readFileSync("package.json","utf8")).packageManager||"";const m=/^yarn@([^+\s]+)/.exec(p);if(m)process.stdout.write(m[1])}catch{}'
+          }
+          yarn_berry_install() {
+            local yarn_path yarn_pm_version
+            yarn_path=$(node -e 'const fs=require("node:fs");try{const m=/^\s*yarnPath:\s*(?:\x22([^\x22\s#]+)\x22|\x27([^\x27\s#]+)\x27|([^\s#]+))/m.exec(fs.readFileSync(".yarnrc.yml","utf8"));if(m)process.stdout.write(m[1]||m[2]||m[3]||"")}catch{}')
+            if [ -n "$yarn_path" ] && [ -f "$yarn_path" ]; then
+              echo "Installing Yarn dependencies with repository yarnPath."
+              node "$yarn_path" install --immutable
+              return 0
+            fi
+            yarn_pm_version=$(yarn_package_manager_version)
+            case "$yarn_pm_version" in
+              ''|1.*)
+                echo "::error::Yarn Berry (.yarnrc.yml) requires packageManager yarn@2+ in package.json or an existing yarnPath; refusing to run Yarn Classic with --immutable." >&2
+                return 1
+                ;;
+              *)
+                ensure_corepack
+                echo "Installing Yarn dependencies with pinned Yarn $yarn_pm_version via Corepack."
+                corepack yarn install --immutable
+                ;;
+            esac
+          }
+          if [ -f package-lock.json ]; then
+            echo "Installing npm dependencies from package-lock.json."
+            npm ci --no-audit --no-fund
+          elif [ -f pnpm-lock.yaml ]; then
+            ensure_corepack
+            echo "Installing pnpm dependencies from pnpm-lock.yaml via Corepack."
+            corepack pnpm install --frozen-lockfile
+          elif [ -f yarn.lock ]; then
+            yarn_pm_version=$(yarn_package_manager_version)
+            case "$yarn_pm_version" in
+              ''|1.*)
+                yarn_pm_berry=0
+                ;;
+              *)
+                yarn_pm_berry=1
+                ;;
+            esac
+            if [ -f .yarnrc.yml ] || [ "$yarn_pm_berry" = "1" ]; then
+              yarn_berry_install
+            else
+              yarn_version=$(yarn --version 2>/dev/null || true)
+              case "$yarn_version" in
+                1.*)
+                  echo "Installing Yarn Classic dependencies from yarn.lock."
+                  yarn install --frozen-lockfile
+                  ;;
+                *)
+                  echo "Installing Yarn Classic dependencies from yarn.lock with pinned Yarn 1.22.22."
+                  npm exec --yes --package=yarn@1.22.22 -- yarn install --frozen-lockfile
+                  ;;
+              esac
+            fi
+          else
+            echo "No supported lockfile found (package-lock.json, pnpm-lock.yaml, yarn.lock); skipping project dependency installation."
+          fi
+
+      - name: Recover dependency installation failure
+        if: failure() && steps.dependencies.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          REPORT="$RUNNER_TEMP/bmad-gh-autopilot-consume-${{ matrix.issue }}.json"
+          node .github/scripts/bmad-gh-autopilot.mjs consume \
+            --issue "${{ matrix.issue }}" \
+            --run-id "${{ matrix.run_id }}" \
+            --attempt "${{ matrix.attempt }}" \
+            --model-profile "${{ matrix.model_profile }}" \
+            --preflight-failure dependency_install_failed \
+            --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --report "$REPORT" > /dev/null || true
+
       - name: Configure Git identity for BMAD commits
         run: |
           git config user.name "github-actions[bot]"
