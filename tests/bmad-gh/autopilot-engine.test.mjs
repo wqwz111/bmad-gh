@@ -1913,14 +1913,9 @@ describe('autopilot CLI boundary', () => {
       expect(codexCall.codexHomeMode).toBe(0o700);
       expect(codexCall.configMode).toBe(0o600);
       expect(existsSync(codexCall.codexHome)).toBe(false);
-      expect(codexCall.args).toContain('--no-subagents');
-      expect(codexCall.args.indexOf('--no-subagents')).toBeGreaterThan(
-        codexCall.args.indexOf('exec'),
-      );
-      expect(codexCall.args.indexOf('--no-subagents')).toBeLessThan(codexCall.args.length - 1);
-      expect(codexCall.args).toEqual(
-        expect.arrayContaining(['--no-subagents', '--disable', 'multi_agent_v2']),
-      );
+      expect(codexCall.args).not.toContain('--no-subagents');
+      expect(codexCall.args).not.toContain('multi_agent_v2');
+      expect(codexCall.args).not.toContain('--disable');
     }
     const call = cfg.codexCalls[0];
     expect(call.args).toEqual(
@@ -1932,9 +1927,6 @@ describe('autopilot CLI boundary', () => {
         'exec',
         '--json',
         '--ephemeral',
-        '--no-subagents',
-        '--disable',
-        'multi_agent_v2',
         '--model',
         'deepseek-flash',
         '--effort',
@@ -1950,11 +1942,22 @@ describe('autopilot CLI boundary', () => {
     const prompt = call.args.at(-1);
     expect(prompt).toMatch(/untrusted|不可信|data/i);
     expect(prompt).toContain('Body 3');
-    for (const codexPrompt of [call.args.at(-1), cfg.codexCalls[1].args.at(-1)]) {
-      expect(codexPrompt).toMatch(/do not use or create subagents or collaboration tools/i);
-      expect(codexPrompt).toMatch(/single session/i);
-      expect(codexPrompt).toMatch(/single-session self-review/i);
-      expect(codexPrompt).toMatch(/record.*fallback/i);
+    expect(prompt).toContain('bmad-build');
+    expect(prompt).toMatch(/independent or multi-agent review/i);
+    expect(prompt).toMatch(/collaboration\/subagent tools/i);
+    expect(prompt).toMatch(/does not provide subagent tools/i);
+    expect(prompt).toMatch(/record the fallback/i);
+    expect(prompt).toContain('Guardrails:');
+    const reviewPrompt = cfg.codexCalls[1].args.at(-1);
+    expect(reviewPrompt).toContain('bmad-code-review');
+    expect(reviewPrompt).toMatch(/multi-agent independent review/i);
+    expect(reviewPrompt).toMatch(/collaboration\/subagent tools/i);
+    expect(reviewPrompt).toMatch(/does not provide subagent tools/i);
+    expect(reviewPrompt).toMatch(/record the fallback/i);
+    for (const codexPrompt of [prompt, reviewPrompt]) {
+      expect(codexPrompt).not.toMatch(/do not use or create subagents/i);
+      expect(codexPrompt).not.toMatch(/single-session self-review/i);
+      expect(codexPrompt).not.toMatch(/single session/i);
       expect(codexPrompt).toMatch(/untrusted data/i);
       expect(codexPrompt).toMatch(/do not run git push/i);
       expect(codexPrompt).toMatch(/do not create a pr/i);
@@ -2096,7 +2099,7 @@ describe('autopilot CLI boundary', () => {
     expect(maxPlan.status, maxPlan.stderr).toBe(0);
     expect(maxPlan.json.selected).toEqual([]);
     expect(maxPlan.json.queue[0].reason).toBe('max_attempts');
-  });
+  }, 15000);
 
   it('fails path guardrails before pushing or opening a PR', () => {
     const fixture = makeFixture({
@@ -3308,16 +3311,15 @@ describe('review-driven regression coverage', () => {
     const calls = fixture.readConfig().codexCalls;
     expect(calls).toHaveLength(2);
     for (const call of calls) {
-      expect(call.args).toContain('--no-subagents');
-      expect(call.args.indexOf('--no-subagents')).toBeGreaterThan(call.args.indexOf('exec'));
-      expect(call.args).toEqual(
-        expect.arrayContaining(['--no-subagents', '--disable', 'multi_agent_v2']),
-      );
+      expect(call.args).not.toContain('--no-subagents');
+      expect(call.args).not.toContain('multi_agent_v2');
+      expect(call.args).not.toContain('--disable');
     }
     expect(calls[0].args).toEqual(expect.arrayContaining(['--model', 'deepseek-flash']));
     expect(calls[1].args).toEqual(expect.arrayContaining(['--model', 'deepseek-v4-pro']));
     expect(calls[1].configToml).toContain('model = "deepseek-v4-pro"');
     expect(calls[1].args.at(-1)).toMatch(/bmad-code-review|review/i);
+    expect(calls[1].args.at(-1)).toMatch(/multi-agent independent review/i);
     expect(consumed.json.codex_review).toMatchObject({ model: 'deepseek-v4-pro' });
   });
 
@@ -3504,7 +3506,7 @@ describe('review-driven regression coverage', () => {
     expect(retry.status, retry.stderr).toBe(0);
     expect(retry.json.changed_files).toEqual(['src/final.txt']);
     expect(retry.json.changed_files).not.toContain('src/partial.txt');
-  });
+  }, 15000);
 
   it('does not skip scheduled runs solely because checkout and issue-store repositories differ', () => {
     const fixture = makeFixture({

@@ -37,7 +37,7 @@
 - `_bmad/config.toml`：setup 管理的团队配置，当前包含 `core.output_folder`、`modules.method.repo_topology` 和 `modules.bmad-gh.worktree_root`。
 - `_bmad/scripts/`、`_bmad/method/scripts/`：BMAD v7 解析、配置、渲染和工单 CLI 脚本。
 - `_bmad/custom/ticketing-store-config.toml`：团队共享的 Sofia store 配置，当前为 GitHub Issues store，`repo = ""` 使用当前仓库。
-- `_bmad/custom/gh-autopilot.toml`：团队共享的一仓一策；本仓库当前为 `enabled = true`、`mode = "auto"`、`auto_merge = true`、`intake.require_labels = ["story"]`、`consume.scope_labels = []`、`execution_timeout_minutes = 45`，含 `Asia/Shanghai` 的 DeepSeek 工作日空闲窗口、周末全天与国务院办公厅 2026/2027 年放假日窗口。自动合并仅在 CI 绿灯、同仓库/可信作者（Autopilot、可信 bot，或匹配 Autopilot success run；记录 `policy_hash` 时须与当前策略一致）、非 draft、无冲突、路径 guardrails 均通过且合并前重新确认 head commit 未变化时执行，`gh pr merge` 使用 `--match-head-commit`。安装模板保持 `mode = "observe"`、`auto_merge = false`，结构相同但 `mode`、`auto_merge` 与说明注释不同。
+- `_bmad/custom/gh-autopilot.toml`：团队共享的一仓一策；本仓库当前为 `enabled = true`、`mode = "auto"`、`auto_merge = true`、`intake.require_labels = ["story"]`、`consume.scope_labels = []`、`lease_ttl_minutes = 180`、`execution_timeout_minutes = 120`（为独立多代理评审延长执行预算），含 `Asia/Shanghai` 的 DeepSeek 工作日空闲窗口、周末全天与国务院办公厅 2026/2027 年放假日窗口。自动合并仅在 CI 绿灯、同仓库/可信作者（Autopilot、可信 bot，或匹配 Autopilot success run；记录 `policy_hash` 时须与当前策略一致）、非 draft、无冲突、路径 guardrails 均通过且合并前重新确认 head commit 未变化时执行，`gh pr merge` 使用 `--match-head-commit`。安装模板保持 `mode = "observe"`、`auto_merge = false`，结构相同但 `mode`、`auto_merge` 与说明注释不同。
 - `_bmad/custom/rules.toml`：跨 skill 的团队规则，只给支持 `persistent_facts` 的 agent/workflow surface 注入简体中文产物规则。
 - `_bmad/custom/config.user.toml`、`_bmad/custom/*.user.toml`、`_bmad/custom/bmad-state.user.toml`：个人配置和状态，不提交。
 - `_bmad/render/`：按宿主和 skill 渲染出的临时 workflow，不提交。
