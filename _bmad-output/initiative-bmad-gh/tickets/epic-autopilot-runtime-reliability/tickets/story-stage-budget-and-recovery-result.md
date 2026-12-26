@@ -26,7 +26,7 @@ branch: "fix/autopilot-timeout-budget-recovery"
 | INV-6 | `autopilot.mjs:2115-2150,7021-7078,7255-7305,8850-8890,9523-9560` | `npx vitest run tests/bmad-gh/autopilot-engine.test.mjs -t 'literal pathspecs|rejects known secrets|fails recovery closed|revalidates restored recovery|parent head does not match|仅有本地分支且无可信 PR|skips recovery publication|revalidates active lease ownership after publishing recovery'`；`npx vitest run --testTimeout=15000` | 通过；恢复只写入独立 `autopilot-recovery/<ticket-hash>/<run-hash>` 分支，不写入 PR 分支或 `main`；所有权失败、过期租约、恢复后租约丢失或 marker 未持久化均不修改 issue 且保留本地工作树。 |
 | REQ-INT-01/02 | 变基至 `db48a1f`；保留 main 的 Epic 4 / Story 4.1 并顺延本分支为 Epic 5 / Story 5.1 / CAP-5 / OKR-5 / E05-REQ-* | `git diff --check`；`uv run _bmad/method/scripts/tickets.py --project-root . trace _bmad-output/initiative-bmad-gh` | 通过；全部冲突按双边语义解决，main 的 PR #26/#29 代码、工单、文档与测试保留；ticket tree `clean=true`，无重复编号或覆盖漂移。 |
 | REQ-INT-03/04 | main 自动合并/关闭链路与分支恢复/预算、workflow/token 边界、review 检查点与不可信 prompt 边界 | `npx vitest run tests/bmad-gh/autopilot-engine.test.mjs -t 'Autopilot 自动合并触发|恢复现场重试成功并打开 PR 后|CI 失败分支在 observe 与 dry-run|commits guarded worktree changes|escapes and bounds untrusted|revalidates active lease ownership|reports positive setup elapsed|does not report a scheduled retry'`；`npx vitest run --testTimeout=15000` | 通过；main 自动合并/关闭 16 项回归保留；新增恢复→重试→workflow_run 自动合并/关闭、恢复后租约复验、marker 失败保留工作树、清理余量与启动前正耗时、observe/dry-run CI 失败只读守卫、review 前检查点、不可信 issue 边界等集成回归并通过。 |
-| REQ-INT-05 | 全量验证与副本/协议检查 | `npm run check`；`npx vitest run --testTimeout=15000`；`node .github/scripts/bmad-gh-autopilot.mjs --check`；两项 `cmp`；`tickets.py trace`；BMAD validators；配置校验；固定版本 OpenCode v2 门禁 | 通过；见下方命令实跑记录。工作区全局 `opencode 2.6.7` 暴露额外内置 skill，使用仓库 CI 固定版本 `2.0.32` 隔离运行门禁通过。 |
+| REQ-INT-05 | 全量验证与副本/协议检查 | `npm run check`；`npx vitest run --testTimeout=15000`；`node .github/scripts/bmad-gh-autopilot.mjs --check`；两项 `cmp`；`tickets.py trace`；BMAD validators；配置校验；固定版本 OpenCode v2 门禁 | 通过；见下方命令实跑记录。原任务以仓库 CI 固定版本 `2.0.32` 通过；后续在 `0378613` 上补齐 v2.6.7 `skill://` 宿主内置技能兼容后，本机真实 `opencode 2.6.7` 也已实测通过，详见 Follow-up。 |
 
 Executed verification commands:
 
@@ -42,12 +42,49 @@ uv run _bmad/method/scripts/tickets.py --project-root . trace _bmad-output/initi
 cmp skills/bmad-gh-autopilot/scripts/autopilot.mjs .github/scripts/bmad-gh-autopilot.mjs -> exit 0
 cmp skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml .github/workflows/bmad-gh-autopilot.yml -> exit 0
 git diff --check -> exit 0
-OPENCODE_BIN=/tmp/opencode-v2-2.0.32/node_modules/.bin/opencode npm run test:opencode-v2 -> exit 0 (pinned OpenCode v2.0.32; default global v2.6.7 exposes extra host builtins and is outside the pinned CI contract)
+OPENCODE_BIN=/tmp/opencode-v2-2.0.32/node_modules/.bin/opencode npm run test:opencode-v2 -> exit 0 (pinned OpenCode v2.0.32; hostBuiltinSkillIds=["opencode","report"])
 ```
 
 RED baseline（集成）：在变基前 HEAD `9dceed2` 上运行 `origin/main` 的自动合并/关闭回归失败；修复阶段对累计恢复 guardrails、规范恢复分支名、所有权失败不恢复、过期租约清理、预算耗尽耗时、不可信 issue JSON 边界与 review 检查点新增/强化回归，均先在未修复代码上观察到失败，再统一修复。
 
+## Follow-up: OpenCode v2.6.7 宿主内置技能 URI 兼容（baseline 0378613）
+
+- Spec: `_bmad-output/spec-opencode-v2-host-skill-uri.md`。
+
+| ID | Implementation (file:line) | Executed Test / Command | Observed Result |
+|---|---|---|---|
+| INV-1 | `scripts/opencode-v2-regression.mjs:960-991` | 真实 `opencode v2.0.32` 与 `opencode v2.6.7` 分别运行 `npm run test:opencode-v2` | 两版本门禁均退出 0；旧 `/builtin/` 内置技能继续被识别，v2.6.7 `skill://<id>/SKILL.md` 不再被误判为 unexpected skill。 |
+| INV-2 | `scripts/opencode-v2-regression.mjs:973-990` | `npx vitest run tests/bmad-gh/opencode-v2-host.test.mjs --testTimeout=15000 -t 'forged skill URI'` | 3/3 通过；authority 与 id 不匹配、路径穿越、含凭据/查询的 `skill://` 路径均按 unexpected skill 失败。 |
+| INV-3 | `scripts/opencode-v2-regression.mjs:960-991`；`tests/bmad-gh/opencode-v2-host.test.mjs` | `npx vitest run tests/bmad-gh/opencode-v2-host.test.mjs --testTimeout=15000` | 62/62 通过；原有载荷、路径、负向隔离、宿主版本/启动阻断与报告断言未削弱。 |
+| REQ-01 | `scripts/opencode-v2-regression.mjs:960-991` | 真实 `opencode v2.0.32`、`opencode v2.6.7` 门禁 | 保留绝对 `/builtin/` 路径识别，并新增严格匹配条目 id 的 `skill://<id>/SKILL.md` URI 识别。 |
+| REQ-02 | `tests/fixtures/fake-opencode.mjs:29-42,287-296,498-502`；`tests/bmad-gh/opencode-v2-host.test.mjs:361-379` | `npx vitest run tests/bmad-gh/opencode-v2-host.test.mjs --testTimeout=15000 -t 'accepts legacy and v2.6.7 skill URI host builtins together'` | 通过；fake 宿主同时返回 `/builtin/` 与 v2.6.7 `skill://` 内置技能时，正负阶段均通过且 `hostBuiltinSkillIds = ["browser","opencode","report"]`。 |
+| REQ-03 | `tests/bmad-gh/opencode-v2-host.test.mjs:649-674` | `npx vitest run tests/bmad-gh/opencode-v2-host.test.mjs --testTimeout=15000 -t 'forged skill URI'` | 通过；伪造或不匹配的 `skill://` 路径均触发 `unexpected skills` 并令门禁失败。 |
+| REQ-04 | `docs/development/testing.md:27,92,159`；`docs/architecture.md:25,60`；`docs/development/development.md:17` | `npx vitest run tests/packaging.test.mjs tests/bmad-gh/skills.test.mjs --testTimeout=15000`；`git diff --name-only -- README.md` | 141/141 通过；文档说明两种内置技能形态，README 保持未改动。 |
+| REQ-05 | 本 result 与工单树 result；`scripts/opencode-v2-regression.mjs:960-991` | `npm run test:opencode-v2`（真实 `/usr/bin/opencode`，`opencode v2.6.7`） | 退出 0；`status=passed`，正负阶段均注册 10/10 个打包 skill，`E01-REQ-01/02/03/06` 全通过，`hostBuiltinSkillIds = ["browser","opencode","report"]`。 |
+
+Executed verification commands:
+
+```text
+npm run test:opencode-v2 (global /usr/bin/opencode, opencode v2.6.7) -> exit 0; status=passed; E01-REQ-01/02/03/06 passed; positive/negative 10/10; hostBuiltinSkillIds=["browser","opencode","report"]
+OPENCODE_BIN=/tmp/opencode-v2-2.0.32/node_modules/.bin/opencode npm run test:opencode-v2 -> exit 0; opencode v2.0.32; status=passed; positive/negative 10/10; hostBuiltinSkillIds=["opencode","report"]
+npx vitest run tests/bmad-gh/opencode-v2-host.test.mjs --testTimeout=15000 -> exit 0; 62/62 passed; 112.58s
+npx vitest run tests/packaging.test.mjs tests/bmad-gh/skills.test.mjs --testTimeout=15000 -> exit 0; 141/141 passed
+npm run check -> exit 0; 12 files checked; no fixes or warnings
+uv run _bmad/method/scripts/tickets.py --project-root . trace _bmad-output/initiative-bmad-gh -> exit 0; clean=true
+git diff --check -> exit 0
+```
+
+RED baseline（follow-up）：在 `0378613` 上实跑 `npm run test:opencode-v2`（`opencode v2.6.7`）退出 1，报 `unexpected skills: browser, opencode, report`；新增 mixed fake-host 回归也在未修复代码上失败（门禁返回 1）。修复后真实 v2.6.7 与 v2.0.32 门禁及定向测试均通过。
+
 ## Review
+
+### Follow-up medium review (baseline 0378613)
+
+- **Executed level:** `medium`（1 个全新只读 reviewer 执行两遍协议）。
+- **Reviewer target/model/fallback:** `collaboration.spawn_agent(fork_turns="none")` 两次未投递任务正文（仅返回要求补充任务的空响应），改用独立只读 `codex exec --ephemeral --sandbox read-only --no-subagents --no-read-memories` 会话，继承 `deepseek-flash`（high reasoning）；reviewer 未修改工作树。
+- **Checked:** `scripts/opencode-v2-regression.mjs`、`tests/fixtures/fake-opencode.mjs`、`tests/bmad-gh/opencode-v2-host.test.mjs`、`docs/development/testing.md`、`docs/architecture.md`、`docs/development/development.md`、`AGENTS.md`、`CONTRIBUTING.md`、`docs/development/review.md`、本 spec/result、`.opencode/plugins/bmad-gh.js`、`tests/packaging.test.mjs` 与 `tests/bmad-gh/skills.test.mjs` 的文档契约，以及 `isHostBuiltinSkill -> indexEntries -> validatePositive/validateNegative -> runOpenCodeV2Regression` 与 fake `/api/skill` 提供方。
+- **Findings:** CONFIRMED 1（contract gap，评审时）：两份 result 当时尚未更新 v2.6.7 实测并保留旧“不支持/不在契约内”说明；已由随后的 Follow-up 更新修复。PLAUSIBLE 0，REFUTED 0。
+- **Coverage gaps / unverified risks:** 本轮已完成真实 OpenCode v2.0.32 与 v2.6.7 宿主门禁；未执行真实 GitHub Actions/GraphQL/SSH 或真实 Codex 多代理运行。
 
 ### Integration rebase review (baseline db48a1f)
 
@@ -60,7 +97,7 @@ RED baseline（集成）：在变基前 HEAD `9dceed2` 上运行 `origin/main` �
 - **Risk specialist (`risk-specialist`):** Checked workflow/token/secret 隔离、event 触发、plan/consume concurrency、自动合并/关闭、lease 唯一性、恢复分支与 force-with-lease、路径/规模及独立多代理评审边界。CONFIRMED：累计恢复 guardrails 绕过；过期租约仍被 `latestOpenLease` 当作恢复所有权。均先补失败测试后修复；REFUTED：无。
 - **Resolved claims ruling:** 无被驳回的评审发现。`_bmad-output/autopilot-timeout-budget-recovery-result.md` 依用户要求在本地更新，但按仓库治理规则不进入 Git 索引；工单树内 result 保留全部验证与裁决记录。
 - **Fresh gap sweep (`gap-sweep`):** 唯一一次独立只读会话检查最终 staged diff，CONFIRMED 4 且全部修复并回归：恢复发布前后使用过期租约时间且发布后未复验；租约受限阶段超时缺少清理余量；失败 marker 写入失败仍强制删除 worktree；启动前预算耗尽报告 0 耗时。修复后再次全量验证通过，未重复执行第二次 sweep。Checked：最终 staged diff（baseline `db48a1f`）、两份引擎副本、workflow/模板/策略、全部测试、文档/spec/工单树及恢复/consume/executePlan 调用链。
-- **Coverage gaps / unverified risks:** 仓库 CI 固定的真实 OpenCode v2.0.32 门禁已通过（以临时 `OPENCODE_BIN` 运行）；本机全局 `opencode 2.6.7` 额外暴露 `browser`/`opencode`/`report` 内置 skill，未列为本项目固定支持证据；未执行真实 GitHub Actions/GraphQL/SSH 或真实 Codex 多代理运行，行为由 fake GitHub/Codex 与真实临时 Git 仓库覆盖。
+- **Coverage gaps / unverified risks:** 仓库 CI 固定的真实 OpenCode v2.0.32 门禁已通过（以临时 `OPENCODE_BIN` 运行）；**后续更新（baseline 0378613）：** 本机全局 `opencode 2.6.7` 在修复 `skill://<id>/SKILL.md` 宿主内置技能识别后也已实测通过，见上方 Follow-up；未执行真实 GitHub Actions/GraphQL/SSH 或真实 Codex 多代理运行，行为由 fake GitHub/Codex 与真实临时 Git 仓库覆盖。
 
 ### Pre-rebase implementation review (1312bcd)
 
@@ -72,7 +109,7 @@ RED baseline（集成）：在变基前 HEAD `9dceed2` 上运行 `origin/main` �
 - **Informed contract/standards (`informed-contract`):** Checked spec, policy schema, docs distribution, marker/report contracts and contributor docs. CONFIRMED 3 and fixed: implement budget was anchored to consume start instead of stage start; recovery base-conflict file names were dropped; `CONTRIBUTING.md` still described the old shared timeout and `require_labels = ["story"]` contract.
 - **Risk specialist (`risk-specialist`):** Checked permission/token routing, secret handling, recovery persistence, path/change-count guardrails, lease uniqueness and idempotency. CONFIRMED 4 and fixed: literal pathspec expansion; symlink/path/unreadable secret scan gaps; historical/net recovery file-set mismatch; recovery push after losing lease ownership. PLAUSIBLE 1 and fixed: recovery metadata with missing/unknown status now fails closed.
 - **Fresh gap sweep (`gap-sweep`):** Checked the final diff and resolved locations. CONFIRMED 6 and fixed: carried metadata lost source `run_id`; later excluded-only incremental work discarded a still-valid safe snapshot; reused blobs hid secret-bearing historical paths; redacted display paths could merge and break file-count validation; commit-message scanning could fail open on large output/errors; unused default `execution_timeout_minutes` rejected otherwise-valid short-lease policies. REFUTED: an apparent deleted schedule/store test was confirmed to be relocated, not removed. No second sweep was run.
-- **Coverage gaps / unverified risks:** real OpenCode v2 host gate remains `NOT VERIFIED` because `opencode` is not installed; live GitHub Actions/GraphQL/SSH behavior and live Codex multi-agent execution were not executed (fake Codex/Git/GitHub + real temporary Git repositories were used). The prompt and Codex arguments prove subagent/multi-agent capability is not disabled, while actual model-side subagent availability remains host-dependent.
+- **Coverage gaps / unverified risks（历史记录，已关闭）：** 当时 real OpenCode v2 host gate 因未安装 `opencode` 为 `NOT VERIFIED`；**后续更新（baseline 0378613）：** 已使用本机真实 `opencode v2.6.7` 实测 `npm run test:opencode-v2` 通过，旧 OpenCode 未验证缺口已关闭。仍未执行 live GitHub Actions/GraphQL/SSH 与 live Codex multi-agent execution（使用 fake Codex/Git/GitHub + real temporary Git repositories）；prompt 与 Codex 参数不禁止 subagent/multi-agent，实际模型侧可用性仍取决于宿主。
 
 ## Rulings
 

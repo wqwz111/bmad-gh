@@ -960,9 +960,33 @@ function normalizeEntry(raw) {
 function isHostBuiltinSkill(entry) {
   if (!entry || typeof entry !== 'object' || typeof entry.path !== 'string') return false;
   const normalized = entry.path.replaceAll('\\', '/');
-  return (
+  if (
     isAbsolute(entry.path) &&
     (normalized.startsWith('/builtin/') || /^[A-Za-z]:\/builtin\//.test(normalized))
+  ) {
+    return true;
+  }
+
+  // OpenCode v2.6.7 exposes host builtins as skill://<id>/SKILL.md. Accept only
+  // that canonical one-segment URI so arbitrary skill:// paths remain subject
+  // to the unexpected-skills check.
+  if (entry.path.includes('\\')) return false;
+  const match = /^skill:\/\/([A-Za-z0-9][A-Za-z0-9._-]*)\/SKILL\.md$/.exec(entry.path);
+  if (!match || match[1] !== entry.id) return false;
+  let uri;
+  try {
+    uri = new URL(entry.path);
+  } catch {
+    return false;
+  }
+  return (
+    uri.protocol === 'skill:' &&
+    uri.pathname === '/SKILL.md' &&
+    uri.username === '' &&
+    uri.password === '' &&
+    uri.port === '' &&
+    uri.search === '' &&
+    uri.hash === ''
   );
 }
 

@@ -7,7 +7,7 @@
 - [`uv`](https://docs.astral.sh/uv/)，用于 BMAD validators 和 v7 工单脚本。
 - `gh` CLI 2.94+；只在执行 Autopilot 真实 plan/consume 或人工 GitHub 联调时需要。
 - 可选：Codex CLI，用于 Autopilot `consume` 的非交互调用；单元测试使用 fake `codex`，不会访问真实模型。
-- 可选：OpenCode v2 CLI（`opencode --version` 主版本为 2；CI 与本地门禁验证 v2.0.32），用于 `npm run test:opencode-v2`；单元测试使用 fake `opencode`，仅覆盖门禁分支。
+- 可选：OpenCode v2 CLI（`opencode --version` 主版本为 2；CI 与固定版本门禁验证 v2.0.32，兼容 v2.6.7 的 `skill://` 宿主内置技能），用于 `npm run test:opencode-v2`；单元测试使用 fake `opencode`，仅覆盖门禁分支。
 
 ## 初始化
 
