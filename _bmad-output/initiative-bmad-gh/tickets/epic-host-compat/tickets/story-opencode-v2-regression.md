@@ -14,7 +14,7 @@ refined: true
 hitl: false
 risk: medium
 remote: "https://github.com/wqwz111/bmad-gh/issues/3"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # OpenCode v2 技能注册回归测试
