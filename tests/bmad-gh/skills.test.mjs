@@ -249,6 +249,69 @@ describe('shared steps live in one skill', () => {
     }
   });
 
+  it('routes scenario judgement through the shared context reference', () => {
+    const context = skillText(CONTEXT);
+    const scenariosPath = join(SKILLS_ROOT, CONTEXT, 'references/bmad-scenarios.md');
+    const templatePath = join(SKILLS_ROOT, CONTEXT, 'references/rules-template.toml');
+    expect(context).toMatch(/read `references\/bmad-scenarios\.md`/);
+    expect(existsSync(scenariosPath)).toBe(true);
+    expect(existsSync(templatePath)).toBe(true);
+    const scenarios = readFileSync(scenariosPath, 'utf-8');
+    for (const token of [
+      '# BMAD 场景规范',
+      '## 版本与执行入口',
+      '## 场景判定',
+      '### 配置与文档小改',
+      '### 单次小改',
+      '### 独立 ticket 闭环',
+      '### Epic/Initiative',
+      '### 受控无人值守与 Autopilot',
+      '### 现有代码库',
+      '### 澄清、对话与原型',
+      '### PR 与代码评审',
+      '### 团队治理与定制',
+      'BMAD v7.3+ 的 `bmad-agent-dev`（`BUILD`/auto/`ORCHESTRATE`）与 `bmad-code-review`（`low|medium|high`，默认 `medium`）',
+      'BMAD v7.2.1 的 `bmad-code-review` 只接受 `quick|thorough` 且默认 `thorough`',
+      '`bmad-build`',
+      '`bmad-build`（包括 v7.3 中的兼容别名）只接受 `none|quick|thorough|auto`，不要直接传 `medium`/`high`',
+      '`quick`/`thorough`/`auto`',
+      'review=medium',
+      'review=high',
+      'bmad-agent-dev',
+      '`bmad-agent-dev` auto',
+      '`ORCHESTRATE`',
+      '`bmad-loop`',
+      '`[stories] source = "tickets"`',
+      'worktree isolation',
+      'bmad-code-review',
+      'bmad-project-context',
+      'bmad-walkthrough',
+      'bmad-deep-recon',
+      'bmad-distill',
+      'John',
+      'Sally',
+      'Winston',
+      'Sofia',
+      'bmad-review',
+      'lenses',
+      'bmad-customize',
+      'bmad-retrospective',
+      'bmad-toolsmith',
+      'Story Sync CI 只回写',
+      '不清理开发机 worktree',
+      'customize.toml',
+      'rules.toml',
+      'config.user.toml',
+      'https://docs.bmad-method.org/start/how-bmad-works/',
+      'https://docs.bmad-method.org/build/autonomous-development-loops/',
+      'https://github.com/bmad-code-org/BMAD-METHOD',
+    ]) {
+      expect(scenarios, token).toContain(token);
+    }
+    expect(scenarios).not.toContain('或在 PR 上追加 Story Review');
+    expect(scenarios).not.toMatch(/\bL[0-4]\b|分级|分档/);
+  });
+
   it('the CI workflow only runs the script Story Sync installs beside it', () => {
     const sync = join(SKILLS_ROOT, 'bmad-gh-story-sync');
     const workflow = readFileSync(join(sync, 'assets/bmad-story-sync.yml'), 'utf-8');
@@ -391,6 +454,9 @@ describe('workflow skill safety contracts', () => {
     expect(review).toContain('state is not `OPEN`');
     expect(review).toContain('git status --porcelain');
     expect(review).toContain('If only `{plan_file}` changed');
+    expect(review).not.toContain('sole reviewer');
+    expect(review).toContain('Review is completed by the agent independently');
+    expect(review).toContain('high review depth');
   });
 
   it('Story Open PR refreshes shared labels when updating an existing PR', () => {
@@ -413,6 +479,8 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
   );
   const skillText = readFileSync(join(autopilotRoot, 'SKILL.md'), 'utf-8');
   const setupText = readFileSync(join(setupRoot, 'SKILL.md'), 'utf-8');
+  const autonomyPath = join(autopilotRoot, 'references/autonomy-model.md');
+  const templatePolicyPath = join(autopilotRoot, 'assets/gh-autopilot.toml');
 
   it('keeps both autopilot skills self-contained with complete metadata', () => {
     for (const root of [autopilotRoot, setupRoot]) {
@@ -424,16 +492,104 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       'scripts/autopilot.mjs',
       'assets/bmad-gh-autopilot.yml',
       'assets/gh-autopilot.toml',
+      'references/autonomy-model.md',
     ]) {
       expect(existsSync(join(autopilotRoot, rel)), rel).toBe(true);
     }
     expect(skillText).toContain('./scripts/autopilot.mjs');
     expect(skillText).toContain('./assets/bmad-gh-autopilot.yml');
     expect(skillText).toContain('./assets/gh-autopilot.toml');
+    expect(skillText).toContain('./references/autonomy-model.md');
+    expect(skillText).toContain('自主执行与人工闸门');
     expect(setupText).toContain('bmad-gh-autopilot');
     expect(setupText).toMatch(/覆盖|overwrite/i);
     expect(setupText).toMatch(/权限|permissions/i);
     expect(setupText).toMatch(/密钥|secret/i);
+    expect(setupText).toContain('受控无人值守');
+    expect(setupText).toContain('mode = "observe"');
+    expect(setupText).toContain('auto_merge = false');
+    expect(setupText).not.toMatch(/\bL[0-4]\b/);
+  });
+
+  it('documents autonomous execution, human gates, and conservative template defaults', () => {
+    expect(existsSync(autonomyPath)).toBe(true);
+    const autonomy = readFileSync(autonomyPath, 'utf-8');
+    for (const token of [
+      '# 自主执行与人工闸门',
+      '开始前',
+      '`refined`',
+      '验收条件',
+      '`after`/blocked-by',
+      '`tickets.py next --synced`',
+      '租约冲突',
+      '`exclude_labels`',
+      '`allowed_paths`',
+      '`forbid_paths`',
+      '`max_changed_files`',
+      '`max_parallel`',
+      '`max_daily_runs`',
+      '`lease_ttl_minutes`',
+      '`execution_timeout_minutes`',
+      '`models.roles`/`models.profiles`',
+      'issue → consume → build → review → PR → CI 绿灯 → auto_merge → Story Sync',
+      'hitl=false',
+      'auto_merge = true',
+      'require_ci_green = true',
+      '无需人工',
+      'hitl=true',
+      '已映射工单',
+      '无需额外 intake 标签',
+      '高风险',
+      '安全',
+      '迁移',
+      '共享契约',
+      '引擎本身不读取工单 `risk` 字段',
+      '自动重试',
+      'guardrail',
+      'CI 失败',
+      '冲突',
+      'head 变化',
+      '超过重试',
+      'mode = "assist"',
+      'autopilot:paused',
+      'needs-human',
+      '只有列入 `consume.exclude_labels`',
+      '`recovery_skipped`',
+      'HITL',
+      '工单属性',
+      'review=medium',
+      'review=high',
+      '`none|quick|thorough|auto`',
+      '独立执行',
+      'bmad-agent-dev auto',
+      '停在 `built`',
+      'Story Sync',
+      'mode = "observe"',
+      'auto_merge = false',
+      '显式',
+    ]) {
+      expect(autonomy, token).toContain(token);
+    }
+    expect(autonomy).not.toMatch(/\bL[0-4]\b|分级|分档/);
+
+    for (const token of [
+      '自主执行与人工闸门',
+      'hitl` 是工单属性',
+      '`auto_merge = false`',
+      '人工闸门',
+      '`require_ci_green = true`',
+      '自动重试',
+      '引擎不读取 `risk` 字段',
+    ]) {
+      expect(skillText, token).toContain(token);
+    }
+    expect(skillText).not.toMatch(/\bL[0-4]\b|分级|分档/);
+
+    const templatePolicy = readFileSync(templatePolicyPath, 'utf-8');
+    for (const token of ['guardrails', '受控无人值守', 'require_ci_green', 'auto_merge']) {
+      expect(templatePolicy, token).toContain(token);
+    }
+    expect(templatePolicy).not.toMatch(/\bL[0-4]\b|分级|分档/);
   });
 
   it('installs the autopilot workflow and script byte-for-byte while keeping policy mode and auto_merge distinct', () => {
@@ -768,6 +924,11 @@ describe('BMad v7 module record (bmod.toml)', () => {
     expect(routing).toContain('docs_url = "https://github.com/wqwz111/bmad-gh"');
     expect(routing).toContain('recommend = "bmad-gh-story-build"');
     expect(routing).toContain('recommend = "bmad-gh-story-setup-autopilot"');
+    expect(routing).toContain('bmad-gh-story-context');
+    expect(routing).toContain('references/bmad-scenarios.md');
+    expect(routing).toContain('bmad-gh-autopilot');
+    expect(routing).toContain('references/autonomy-model.md');
+    expect(routing).not.toMatch(/\bL[0-4]\b|分级|分档/);
     expect(routing).not.toContain(['bmad', 'github'].join('-'));
   });
 });

@@ -1,0 +1,82 @@
+# 自主执行与人工闸门
+
+本参考说明 BMAD Autopilot 何时可以自主执行、何时进入自动重试或人工闸门，以及策略字段、工单属性与当前引擎行为如何共同决定交付路径。它描述现有实现，不新增执行器行为。
+
+## 自动执行前提
+
+开始前，工单、依赖与仓库策略必须同时满足以下条件：
+
+- 工单已细化（`refined` 满足），验收条件可验证，且没有阻塞性的开放问题或 `Unknown:` 项。
+- `after`/blocked-by 等前置依赖已满足；`tickets.py next --synced` 能把工单识别为 `ready_to_start`，而不是 `ready_to_refine`、`blocked` 或 `in_progress`。
+- 新 intake issue 满足 `intake.mode` 与 `require_labels`；已映射工单带有效 `tracker_id`，无需额外 intake 标签，但仍必须满足消费状态、`scope_labels`/`exclude_labels`、人工 assignee 与 `hitl` 约束。
+- 不存在租约冲突、未获批准的人工 assignee，以及 `autopilot:paused`、`autopilot:failed` 或命中 `consume.exclude_labels` 的排除标签。安装模板的 `consume.exclude_labels` 包含 `needs-human`；只有列入 `consume.exclude_labels` 的标签（包括 `needs-human`）才会作为可配置排除标签阻断消费。
+- 命中策略允许的调度时间窗，并且未超过 `consume.max_parallel`、`consume.max_daily_runs` 与 `consume.max_attempts`。
+- 路径与规模 guardrails 已明确：`allowed_paths`、`forbid_paths`、`max_changed_files` 允许本次改动；默认禁止修改 Autopilot 控制面、CI、个人配置密钥等受保护路径。
+- 执行边界已配置：`lease_ttl_minutes`、`execution_timeout_minutes`、`max_parallel`、`max_daily_runs`、`retry_backoff_minutes` 与 `models.roles`/`models.profiles` 完整有效，且执行超时严格小于租约 TTL。
+- 工单风险为低或中。高风险、安全、迁移、共享契约等变更不得默认视为可自主执行；维护者必须用 `hitl=true`、排除标签、暂停策略或明确的人工批准把它编码为人工闸门。当前策略 schema 没有独立 `risk` 放行字段，引擎本身不读取工单 `risk` 字段，因此仅写风险说明不会自动阻断消费。
+
+## 受控无人值守交付路径
+
+在 `mode = "auto"`、工单 `hitl=false`、风险为低或中、依赖与 guardrails 全部满足、`auto_merge = true` 且 `require_ci_green = true` 时，受控无人值守的正常路径为：
+
+`issue → consume → build → review → PR → CI 绿灯 → auto_merge → Story Sync`
+
+1. `plan` 从 `tickets.py next --synced` 就绪队列选择 issue，并领取租约。
+2. `consume` 在独立 worktree 中运行 implement 与 review 阶段，完成构建、验证和独立评审。
+3. 父进程校验路径与规模 guardrails 后推送分支，创建带 `Closes #N` 的 PR。
+4. CI 绿灯且自动合并 guardrails 通过时，Autopilot 在重新确认 head commit 未变化后执行 `auto_merge`。
+5. PR 合并并关闭 issue 后，Story Sync 按相同字段把本地工单回写为 `done`。
+
+满足上述条件时，这条正常路径无需人工闸门。`auto_merge = false` 时路径停在 PR 与 CI 之后，等待人工合并；`require_ci_green = false` 不属于受控无人值守的保守默认，模板保持 `true`。
+
+## 自动重试、排队与人工闸门
+
+### 自动重试与排队边界
+
+以下情况会限制或打断单次自动尝试，但不立即要求人工决定：
+
+- 并发、每日上限、调度窗口或退避时间未到属于排队与背压，系统等待下一窗口或下一次计划。
+- guardrail 违反或 CI 失败/超时在剩余尝试内进入自动重试：引擎把 issue 退回 `backlog`，按 `retry_backoff_minutes` 退避，并在下一轮重新领取。
+- 合并前 head 变化会跳过当次 `auto_merge`；后续计划重新读取 head、CI 与合并状态，只有新 head 仍满足全部条件才会合并。
+- PR 冲突会阻止自动合并并记录冲突生命周期；若分支状态恢复为可合并，后续计划可重新评估。
+
+### 人工闸门触发条件
+
+以下情况会停止正常无人路径或要求人工决定：
+
+- 工单 `hitl=true`，且没有该 issue 的授权 `/bmad run` 批准。
+- 高风险、安全、迁移或共享契约变更未编码为 `hitl=true`、排除标签或明确的人工批准；策略与维护者未放行时不得按普通自动任务处理。
+- 工单未细化、仍有阻塞开放问题，或 `after`/blocked-by 未满足。
+- guardrail 违反或 CI 失败/超时在无法自动恢复、超过重试次数或达到 `max_attempts` 后；PR 冲突未解除、合并前 head 变化后仍无法通过校验，或 lease 恢复出现 `recovery_skipped` 时。
+- 策略处于 `mode = "assist"`，只能消费已获授权 `/bmad run` 的 issue。
+- issue 带内部 `autopilot:paused`，或带 `consume.exclude_labels` 中的标签（安装模板包含 `needs-human`）；此外存在未获批准的人工 assignee 也会阻断。
+- 达到重试上限后引擎添加 `autopilot:failed` 并暂停；需要人工检查后使用 `/bmad retry` 恢复。
+
+## HITL 语义
+
+`hitl` 是工单属性，不是 `mode = "auto"` 的全局人工门槛。`hitl=false` 的已细化低/中风险工单可以在 guardrails 内自主执行；`hitl=true` 只阻止该工单未经批准被消费，维护者可通过授权 `/bmad run` 为当前 issue 提供人工批准。`hitl=false` 不会绕过依赖、排除标签、租约或路径 guardrails。
+
+## Review 与人工参与解耦
+
+代码评审由代理独立执行，不依赖人工参与才能完成。BMAD v7.3+ 的 `bmad-agent-dev`/`bmad-code-review` 默认 `review=medium`，高风险、安全、迁移、共享契约或治理变更使用 `review=high`；BMAD v7.2.1 与当前 Story Build/Autopilot 的 `bmad-build` 路径接受 `none|quick|thorough|auto`，常规评审按风险使用 `quick` 或 `thorough`，不直接传 `medium`/`high`。`gh-autopilot.toml` 不设置 review depth。
+
+`bmad-gh-story-review` 调用 `bmad-code-review`；追加一轮 Story Review 不会自动把默认 `medium` 提升为 `high`，高风险变更必须确保使用 high 或对应的 thorough 级评审。
+
+`bmad-agent-dev auto` 只负责实现、验证与独立评审，正常停在 `built`，不会自行完成端到端交付。端到端无人交付由 Autopilot 的 implement/review 两阶段、PR 创建、CI 绿灯、`auto_merge` 与 Story Sync 回写共同完成；人工参与只在人工闸门触发或策略显式关闭自动合并时介入。
+
+## 策略字段与保守模板默认
+
+| 字段或属性 | 对自主执行与人工闸门的作用 |
+|---|---|
+| `mode` | `observe` 只计划与同步，不修改 issue、不消费；`assist` 仅消费授权 `/bmad run` 的 issue；`auto` 才在策略窗口与 guardrails 内自动消费。 |
+| `consume.auto_merge` | 默认 `false`，交付停在 PR 等待人工合并；显式设为 `true` 后，仅在 CI 绿灯、可信作者、非 draft、无冲突、路径 guardrails 与 head 重验均通过时自动合并。 |
+| `consume.require_ci_green` | 保守默认 `true`；受控无人值守要求 CI 绿灯，自动合并前仍会重新读取 CI 与合并状态。 |
+| `consume.allowed_paths`、`forbid_paths`、`max_changed_files` | 限制可自动修改的范围与规模；违反时本次交付失败并进入失败恢复，无法自动重试时转人工。 |
+| `consume.max_parallel`、`max_daily_runs`、`max_attempts`、`lease_ttl_minutes`、`execution_timeout_minutes` | 限制并发、每日运行、重试、租约与执行预算，防止失控或重复消费。 |
+| `consume.exclude_labels` | 命中列表中的标签时阻断自动消费；安装模板包含 `needs-human`，但该阻断依赖于它仍在策略列表中。 |
+| `models.roles`、`models.profiles` | 指定 triage/plan/implement/review 使用的 profile；模型密钥只注入 consume，review 阶段使用对应 `review_model`。 |
+| `schedule` | 限制自动执行的时间窗、周期与窗口外动作；高峰或窗口外按策略暂停。 |
+| `hitl`（工单属性，不在 `gh-autopilot.toml`） | 为 `true` 时该 issue 需要授权 `/bmad run` 才能消费；不是全局模式开关。 |
+| `risk`（工单属性，不在 `gh-autopilot.toml`） | 引擎本身不读取工单 `risk` 字段；高风险人工闸门必须通过 `hitl=true`、排除标签、暂停策略或人工批准执行。 |
+
+安装模板保持保守默认：`mode = "observe"`、`auto_merge = false`、`require_ci_green = true`。维护者必须先审阅 `--check` 与 `plan --dry-run`、配置模型密钥和 guardrails，再显式调整 `mode` 与 `auto_merge`，才会进入受控无人值守交付。

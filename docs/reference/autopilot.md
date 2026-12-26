@@ -2,7 +2,7 @@
 
 > 文档入口：[文档索引](../README.md) · [配置参考](configuration.md) · [仓库 README](../../README.md)
 
-BMAD Autopilot 是可选扩展，用于让 BMAD 管理的仓库按一仓一策自动消费 GitHub Issues。它不替代 Sofia 的规划、`bmad-build` 的实现或人工评审，而是把 issue 同步、队列选择、租约、Codex 调用、命令授权、PR 生命周期和自动合并 guardrails 放到同一个可审计流程中。
+BMAD Autopilot 是可选扩展，用于让 BMAD 管理的仓库按一仓一策自动消费 GitHub Issues。它不替代 Sofia 的规划或 `bmad-build` 的实现；review 由代理独立执行，人工参与只在人工闸门触发或显式关闭自动合并时介入。Autopilot 把 issue 同步、队列选择、租约、Codex 调用、命令授权、PR 生命周期和自动合并 guardrails 放到同一个可审计流程中。
 
 ## 一仓一策
 
@@ -67,6 +67,32 @@ DeepSeek 官方价格与峰谷时段可能调整，修改窗口前请核对官�
 `--dry-run` 在任何模式下都不修改 GitHub issue、工单文件或调用 Codex；`mode = "observe"` 不会写 issue，也不会触发 consume。
 
 本仓库当前 `_bmad/custom/gh-autopilot.toml` 使用 `mode = "auto"` 且 `auto_merge = true`，而安装到新仓库时的默认模板仍为 `mode = "observe"` 且 `auto_merge = false`；两者除 `mode`、`consume.auto_merge` 与说明注释外保持同一策略结构。
+
+## 自主执行与人工闸门
+
+完整的自主执行前提、人工闸门、HITL 语义与策略字段对应见 `skills/bmad-gh-autopilot/references/autonomy-model.md`。该参考只说明现有行为，不改变引擎、workflow 或模板默认值。
+
+### 自动执行前提
+
+开始自动执行前，工单必须已细化并具备可验证的验收条件，没有阻塞性开放问题；`after`/blocked-by 等依赖已满足，`tickets.py next --synced` 能把它识别为 `ready_to_start`。新 intake issue 需满足 `intake.mode` 与 `require_labels`；已映射工单带有效 `tracker_id` 时无需额外 intake 标签，但仍需满足状态、scope/exclude 标签、assignee 与 `hitl` 约束。同时必须不存在租约冲突、人工 assignee、`autopilot:paused`/`autopilot:failed` 或命中 `consume.exclude_labels` 的标签，并满足路径/规模/并发/租约/超时/模型 guardrails。
+
+风险为低或中时才进入默认自主路径。高风险、安全、迁移或共享契约变更必须通过 `hitl=true`、排除标签、暂停策略或人工批准编码为人工闸门；当前策略 schema 没有独立 `risk` 放行字段，引擎本身不读取工单 `risk` 字段。
+
+### 受控无人值守路径
+
+当 `mode = "auto"`、工单 `hitl=false`、风险为低/中、依赖与 guardrails 均满足、`auto_merge = true` 且 `require_ci_green = true` 时，正常无人交付路径为：issue → consume → build → review → PR → CI 绿灯 → auto_merge → Story Sync 回写 `done`。这条路径无需人工闸门；`auto_merge = false` 时交付停在 PR 与 CI 之后，等待人工合并。
+
+### 人工闸门
+
+guardrail 违反、CI 失败/超时等可重试失败会先按 `retry_backoff_minutes` 自动重试；合并前 head 变化会跳过当次合并并在后续计划重新读取状态。以下情况会直接阻断或升级为人工闸门：`hitl=true` 且未获授权 `/bmad run`；高风险/安全/迁移/共享契约未获策略与维护者放行；工单未细化、存在阻塞问题或依赖未满足；guardrail 违反或 CI 失败/超时超过重试或达到 `max_attempts`；PR 冲突未解除、head 变化后仍无法通过校验或 lease 恢复出现 `recovery_skipped`；策略处于 `mode = "assist"`；issue 带 `autopilot:paused` 或命中 `consume.exclude_labels`（安装模板包含 `needs-human`）。
+
+`hitl` 是工单属性，不是 `mode = "auto"` 的全局人工门槛。`hitl=true` 的 issue 可由授权 `/bmad run` 提供人工批准；`hitl=false` 不会绕过依赖、排除标签、租约或路径 guardrails。
+
+### Review 与人工参与
+
+review 与人工参与解耦。BMAD v7.3+ 的 `bmad-agent-dev`/`bmad-code-review` 默认 `review=medium`，高风险使用 `review=high`；BMAD v7.2.1 与 Story Build/Autopilot 的 `bmad-build` 路径只接受 `none|quick|thorough|auto`，常规评审按风险选择 `quick` 或 `thorough`，不直接传 `medium`/`high`。`bmad-gh-story-review` 追加一轮评审时不会自动提升默认 `medium`，高风险变更仍需确保 high 或对应的 thorough 级评审。`gh-autopilot.toml` 不设置 review depth；Autopilot 的 implement 与 review 两个 Codex 阶段由对应 profile 独立执行。`bmad-agent-dev auto` 正常停在 `built`，端到端无人交付由 Autopilot 的 `auto_merge` 与 Story Sync 完成。
+
+安装模板保持保守默认 `mode = "observe"`、`auto_merge = false` 与 `require_ci_green = true`；维护者审阅 `--check`、`plan --dry-run`、密钥与 guardrails 后显式配置，才进入受控无人值守交付。
 
 ## 支持的全部场景
 

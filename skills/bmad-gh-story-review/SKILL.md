@@ -11,8 +11,7 @@ opinion on the open PR, for example after you addressed PR comments, or with a d
 
 `bmad-code-review` appends a `## Code Review` block to the ticket's plan and never changes the ticket's status. The ticket
 stays in review: **merging the PR makes it `done`**, through Story Sync (`bmad-gh-story-sync`) or the Story Sync CI
-workflow. Story Sync records a manual close only when the user explicitly approves it with `--accept-closed`. The user is
-the sole reviewer and merger of PRs — this is the quality gate.
+workflow. Story Sync records a manual close only when the user explicitly approves it with `--accept-closed`. Review is completed by the agent independently; merge approval is a human or policy gate, and Autopilot may auto-merge when `auto_merge` and its guardrails allow it.
 
 **IMPORTANT:** Run this skill from the ticket's worktree (created by Story Build), not from the main checkout.
 
@@ -46,6 +45,9 @@ Invoke the `bmad-gh-story-context` skill. It resolves `{context}` and, from the 
 ## Phase 1: Review with `bmad-code-review`
 
 Invoke the `bmad-code-review` skill. Tell it to review the PR for this branch, against the plan `{plan_file}`.
+
+For high-risk, security, migration or shared-contract changes, use the high review depth when the host supports it (or
+the configured thorough equivalent); do not assume the default medium review is sufficient.
 
 If `bmad-code-review` is not installed, HALT and offer to install it the way `{skill-root}/bmod.toml` says this skill was
 installed (the BMad Method module).
@@ -112,13 +114,13 @@ When commits were pushed, update the PR:
 Ticket:  {ref} - {title}
 Branch:  story/<ticket_key>
 PR:      <pr_url>
-Result:  PASSED - ready for your review
+Result:  PASSED - ready for merge
 
-The ticket stays in review until you merge the PR.
+The ticket stays in review until the PR is merged by a maintainer or by Autopilot when `auto_merge` and guardrails allow it.
 
 Next steps:
-  1. Review the PR on GitHub: <pr_url>
-  2. Merge when satisfied (this closes issue #{issue_number})
+  1. Review the PR on GitHub when a human gate applies: <pr_url>
+  2. Merge when satisfied, or let Autopilot evaluate `auto_merge` (this closes issue #{issue_number})
   3. Run Story Sync (`bmad-gh-story-sync`) from the main checkout, unless the Story Sync CI workflow is installed
 ```
 

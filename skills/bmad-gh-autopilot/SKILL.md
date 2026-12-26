@@ -55,6 +55,17 @@ node .github/scripts/bmad-gh-autopilot.mjs --check \
 
 `--dry-run` 在任何模式下都不修改 GitHub issue、工单文件或执行 Codex。`observe` 与 workflow 默认策略不会自动改 issue，也不会触发 consume。
 
+## 自主执行与人工闸门
+
+受控无人交付边界详见 `./references/autonomy-model.md`。
+
+- 在 `mode = "auto"`、工单已细化、`hitl=false`、风险为低/中、依赖与 guardrails 均满足、`auto_merge = true` 且 `require_ci_green = true` 时，正常路径为 issue → consume → build → review → PR → CI 绿灯 → auto_merge → Story Sync 回写 `done`，无需人工闸门。
+- `hitl` 是工单属性，不是 `mode = "auto"` 的全局人工门槛。`hitl=true` 的 issue 仅在获授权 `/bmad run` 后消费；`mode = "assist"` 也要求授权 `/bmad run`。
+- 未细化或存在阻塞开放问题、`after`/blocked-by 未满足、未批准 `hitl=true`、高风险/安全/迁移/共享契约未编码为 `hitl`/排除标签/人工批准、`mode = "assist"`、`autopilot:paused`，或列入 `consume.exclude_labels` 的标签（安装模板含 `needs-human`）都会阻断消费。当前引擎不读取 `risk` 字段，高风险闸门必须由这些策略字段或人工流程执行。
+- guardrail 违反、CI 失败/超时等可重试失败会先自动重试并退避；超过重试、PR 冲突、合并前 head 变化后仍无法通过校验、达到 `max_attempts` 或 lease 恢复出现 `recovery_skipped` 时转人工闸门。
+- review 由代理独立执行：BMAD v7.3+ 默认 `review=medium`，高风险使用 `review=high`；`bmad-build` 只接受 `none|quick|thorough|auto`。`bmad-agent-dev auto` 正常停在 `built`，端到端无人交付由 Autopilot 的 `auto_merge` 与 Story Sync 完成。`gh-autopilot.toml` 不设置 review depth。
+- 安装模板默认 `mode = "observe"` 且 `auto_merge = false`；维护者审阅 `--check`、`plan --dry-run`、密钥与 guardrails 后显式调整策略，才进入受控无人值守路径。
+
 ## 子命令
 
 从仓库根目录执行：

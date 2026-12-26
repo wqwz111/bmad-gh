@@ -1,10 +1,12 @@
 # bmad-gh Autopilot 一仓一策模板。
-# 安装模板默认 observe：只生成可审计计划与同步，不修改 GitHub issue，也不执行 consume。
-# 真实自动消费前必须配置 GitHub Actions secret DEEPSEEK_API_KEY，并确认 guardrails 与 dry-run 计划。
+# 保守默认 observe 且 auto_merge = false：只生成可审计计划与同步，不修改 GitHub issue，不执行 consume，也不自动合并。
+# 维护者必须配置 GitHub Actions secret DEEPSEEK_API_KEY、确认 guardrails 并审阅 dry-run，
+# 再显式切换 mode 并按需开启 auto_merge，才会进入受控无人值守交付。
 
 version = 1
 enabled = true
-# 安装模板保持 observe；仓库确认后再改为 assist 或 auto。
+# observe 只计划不改 issue；assist 仅消费授权 /bmad run；auto 在时间窗与 guardrails 内自动消费。
+# 安装模板保持保守默认 observe。
 mode = "observe"
 timezone = "Asia/Shanghai"
 
@@ -19,6 +21,7 @@ issue_edit = "warn"
 [consume]
 # BMAD tickets 状态语义：ready 表示 tickets.py next 的 ready_to_start。
 statuses = ["backlog", "ready"]
+# 并发、每日上限、租约与执行超时共同限制受控无人值守的执行预算。
 max_parallel = 1
 max_attempts = 3
 lease_ttl_minutes = 60
@@ -28,9 +31,12 @@ retry_backoff_minutes = 30
 # 已映射工单无需额外范围标签；exclude_labels、状态、assignee 与 hitl 仍生效。
 scope_labels = []
 exclude_labels = ["needs-human", "autopilot:paused", "autopilot:failed"]
-# 默认关闭自动合并；仅在 require_ci_green、无冲突与路径 guardrails 均通过时才会合并。
+# 默认 false，交付停在 PR 等待人工合并；显式 true 且 CI 绿灯、可信作者、非 draft/无冲突、
+# 路径 guardrails 与合并前 head 重验均通过时，才进入受控无人值守的 PR→auto_merge→Story Sync 路径。
 auto_merge = false
+# 保守默认 true；受控无人值守要求 CI 绿灯，自动合并前会重新读取 CI 与合并状态。
 require_ci_green = true
+# 路径与规模 guardrails：违反 allowed_paths/forbid_paths/max_changed_files 时不推送、不创建 PR、不合并。
 max_changed_files = 40
 allowed_paths = []
 forbid_paths = [
