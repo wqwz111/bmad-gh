@@ -235,29 +235,38 @@ export function parseSkill(filePath, id = path.basename(path.dirname(filePath)))
     : parseYamlScalar(descriptionField?.raw);
   if (!description) throw new Error(`Missing description in ${id}/SKILL.md`);
 
-  return { id, name, description, path: filePath, content: match[2] };
+  return { id, name, description, path: path.resolve(filePath), content: match[2] };
 }
 
-export function loadSkills(root = skillsDir) {
+function listSkillIds(root = skillsDir) {
   return readdirSync(root)
     .filter((entry) =>
       statSync(path.join(root, entry, 'SKILL.md'), { throwIfNoEntry: false })?.isFile(),
     )
-    .sort()
-    .map((id) => parseSkill(path.join(root, id, 'SKILL.md'), id));
+    .sort();
+}
+
+export function loadSkills(root = skillsDir) {
+  return listSkillIds(root).map((id) => parseSkill(path.join(root, id, 'SKILL.md'), id));
+}
+
+function errorMessage(error) {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return message.trim().replace(/\s+/g, ' ') || 'unknown error';
 }
 
 export default {
   id: 'bmad-gh',
 
   async setup(ctx) {
-    const skills = loadSkills(skillsDir);
+    const skillIds = listSkillIds(skillsDir);
     await ctx.skill.transform((editor) => {
-      for (const skill of skills) {
+      for (const id of skillIds) {
         try {
+          const skill = parseSkill(path.join(skillsDir, id, 'SKILL.md'), id);
           editor.add({ ...skill });
         } catch (error) {
-          console.error(`[bmad-gh] skipped skill ${skill.id}:`, error);
+          console.error(`[bmad-gh] skipped skill ${id}: ${errorMessage(error)}`);
         }
       }
     });

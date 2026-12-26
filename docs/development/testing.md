@@ -10,8 +10,9 @@ npm run check
 npm test
 ```
 
-- `npm run check` 运行 Biome 检查 `.opencode/**/*.js`、`skills/**/*.mjs` 与 `tests/**/*.mjs`。
-- `npm test` 运行 Vitest 全部 5 个测试文件；测试不访问真实 GitHub，也不写入工单树。
+- `npm run check` 运行 Biome 检查 `.opencode/**/*.js`、`scripts/**/*.mjs`、`skills/**/*.mjs` 与 `tests/**/*.mjs`。
+- `npm test` 运行 Vitest 全部 6 个测试文件；测试不访问真实 GitHub，也不写入工单树。
+- `npm run test:opencode-v2` 在隔离环境驱动真实 OpenCode v2 宿主门禁；缺少宿主或主版本不是 2 时以 `blocked` 非零退出。
 - `npm ci` 按 `package-lock.json` 安装锁定依赖，适用于本地干净复现和 CI。
 
 ## 测试文件与覆盖范围
@@ -23,6 +24,7 @@ npm test
 | `tests/bmad-gh/sync-github-status.test.mjs` | `sync-github-status.mjs` 的 store 配置解析、状态映射、标签清理、分支匹配、同步计划、旧 issue map 接管与 CLI 模式；CLI 测试用临时假 `uv`/`gh` 可执行文件驱动真实入口，不访问网络。 |
 | `tests/bmad-gh/autopilot-policy.test.mjs` | Autopilot TOML 解析、完整 schema 校验、缺失/非法字段、`story` intake/空 scope 策略、`execution_timeout_minutes` 默认值/正整数/严格小于租约 TTL 校验、本仓与模板 180/120 超时与代码默认 60/45、`24:00` 全天窗口、`dates` 日期窗口、跨年、跨午夜、DST、多时区、窗口外 `pause|fallback|run`、DeepSeek 峰谷/节假日规则、本仓 `auto`/`auto_merge = true` 与模板 `observe`/`auto_merge = false` 和 Codex CLI/profile 构造。 |
 | `tests/bmad-gh/autopilot-engine.test.mjs` | 队列优先级、blocked/after、hitl、assignee、无 scope 标签消费、并发/真实每日尝试上限（排除 `pr-*` 合成失败 marker）、租约 TTL、重试退避、`max_attempts`、自然中文评论与 marker 解析、meta 静默去重、marker 防伪/字符串 comment ID、命令授权、全部 issue/PR 生命周期、策略 hash 变化后的所有权/分支匹配、auto_merge ownership/head pin、路径重命名 guardrails、workspace/schedule tick、fake Codex 超时进程组终止与 fake `gh`/`uv`/`codex` 端到端。 |
+| `tests/bmad-gh/opencode-v2-host.test.mjs` | OpenCode v2 隔离宿主门禁的通过、缺项、载荷损坏、宿主拒绝、安装失败、探针不支持、宿主缺失与 v1/v3 阻断；插件逐条解析/注册失败隔离；workflow 固定 SHA、最小权限、`**` 分支、无 fake 替代与上传报告契约；包脚本和 Biome 覆盖静态断言。 |
 
 运行单个文件：
 
@@ -32,6 +34,7 @@ npx vitest run tests/bmad-gh/skills.test.mjs
 npx vitest run tests/bmad-gh/sync-github-status.test.mjs
 npx vitest run tests/bmad-gh/autopilot-policy.test.mjs
 npx vitest run tests/bmad-gh/autopilot-engine.test.mjs
+npx vitest run tests/bmad-gh/opencode-v2-host.test.mjs
 ```
 
 ## BMAD v7 validators
@@ -76,15 +79,29 @@ CODEX_HOME="$SMOKE_HOME" codex plugin list --marketplace bmad-gh --json
 
 预期输出包含 `bmad-gh@bmad-gh`、与 `package.json` 一致的版本、`installed: true` 和 `enabled: true`。完成 smoke 后可删除临时目录。
 
-## 真实 OpenCode v2 插件加载验证
+## OpenCode v2 隔离宿主回归门禁
 
-OpenCode 宿主验证必须在安装 OpenCode v2（`engines.opencode >= 2.0.0`）的真实环境中执行；普通 Node/Vitest 测试不能替代宿主加载。发布后执行：
+真实宿主门禁在隔离的临时 `HOME`、XDG 配置/数据/缓存与 npm 缓存中执行 `npm pack`、解包，并通过本地 tarball 调用真实 `opencode plugin add`。门禁先动态比较仓库与打包产物的 `skills/*/SKILL.md` id 集合，并以源 `SKILL.md` 作为 description 与正文的预期值；再从真实宿主注册清单逐项校验稳定 `id`、与源一致的 `description`、绝对 `SKILL.md` 路径与去 frontmatter 正文，同时确认启动日志没有 `[bmad-gh]` 插件错误。负向阶段在解包副本中注入缺少 `description` 的 `a-broken-opencode-smoke` 临时 skill 重新打包安装，确认坏条目未注册、其余 skill 完整且诊断包含坏条目 id 与原因。
+
+```bash
+npm run test:opencode-v2
+node scripts/opencode-v2-regression.mjs --help
+node scripts/opencode-v2-regression.mjs --report /tmp/opencode-v2-report.json
+```
+
+- 脚本先执行 `opencode --version`，只有主版本严格为 `2` 才继续；可执行文件缺失、版本输出无法解析或主版本为 `1`/`3` 时以 `blocked` 结束。
+- 默认按集中配置依次探测 `skill list --json`、`skills --json`、`debug skills --json` 与 `debug skill --json`；特定 OpenCode v2 版本可用 `OPENCODE_V2_SKILLS_ARGS`（JSON 字符串数组或空白分隔参数）或 `--probe-args` 覆盖单条探测命令，用 `OPENCODE_BIN` 或 `--opencode` 指向真实宿主可执行文件。
+- JSON 报告输出到 stdout 和 `--report`，并在设置 `GITHUB_STEP_SUMMARY` 时追加中文摘要；报告记录 `E01-REQ-01`、`E01-REQ-02`、`E01-REQ-03`、`E01-REQ-06` 的 `passed`/`failed`/`blocked`，退出码固定为 `0`（passed）、`1`（failed）、`2`（blocked）。
+- `.github/workflows/opencode-v2-regression.yml` 在 push 与 pull_request 的 `**` 分支上安装真实 `@opencode/cli@2` 并执行该门禁，使用 `contents: read` 最小权限、上传 JSON 报告，非 `passed` 结果会阻断合并。分支保护仍需把该 workflow 检查设为必需项。
+- `tests/fixtures/fake-opencode.mjs` 只用于验证门禁的通过/失败/阻断分支，不进入发布包，也不作为真实宿主通过证据；workflow 不得引用 fake 环境或 fixture。
+
+发布后可用远程源复核实际安装：
 
 ```bash
 opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"
 ```
 
-重启 OpenCode，确认启动日志没有插件加载错误，skill 选择器能看到 9 个成员 skill（含 `bmad-gh-autopilot` 与 `bmad-gh-story-setup-autopilot`；`bmod-bmad-gh` 是模块记录，不单独调用），并调用 `bmad-gh-story-context` 验证 skill 已注册且可执行。当前自动化环境如果没有 `opencode` 可执行文件，应在结果文档中把该检查记为 `NOT VERIFIED`。
+重启 OpenCode 后确认启动日志没有插件加载错误，宿主注册清单包含打包产物全部 9 个成员 skill 与 `bmod-bmad-gh` 模块记录（模块记录不单独调用）；真实宿主自动化证据以隔离宿主门禁报告和 CI 结果为准。
 
 ## Story Sync 本地 dry-run
 
@@ -125,7 +142,7 @@ node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-28T02:00
 ## 已知外部前提
 
 - **真实发布后的远程安装验证**：`codex plugin marketplace add wqwz111/bmad-gh`、`opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"`、`npx skills add wqwz111/bmad-gh/skills --skill '*'` 指向远程源；在提交推送并发布前只能验证本地路径和打包内容，不能声称远程安装已通过。
-- **OpenCode v2 宿主**：本仓库 CI 不安装 OpenCode v2，因此真实插件加载需要独立宿主环境手工验证。
+- **OpenCode v2 宿主**：`.github/workflows/opencode-v2-regression.yml` 安装真实 `@opencode/cli@2` 并运行隔离门禁；宿主包或可执行文件不可用时脚本明确返回 `blocked` 与退出码 `2`，不得以 fake-host 结果替代。需在分支保护中将该工作流检查设为必需项以阻断合并。
 - **GitHub Actions 运行时**：Story Sync workflow 只在 issue completed 关闭时触发；Autopilot workflow 覆盖 `issues`、`issue_comment`、`pull_request`、`check_suite`、`schedule` 与 `workflow_dispatch`，并采用 per-repo 单实例 concurrency。本地测试校验静态契约和脚本行为，不触发远程 workflow。Story Sync 至少需要 `contents: write`、`issues: write` 与 `pull-requests: read`；Autopilot 需要 `contents: write`、`issues: write` 与 `pull-requests: write`。
 - **GitHub Actions 机器人推送**：Story Sync CI 使用默认 `GITHUB_TOKEN` 推送到 `main`；GitHub 不会自动为该推送触发 `ci.yml`，runner 也不会清理开发机 worktree。需要额外验证或本机清理时由维护者执行对应检查与手工 Story Sync。
 - **`gh` 网络与权限**：dry-run 未使用 fake `gh` 时会读取 GitHub Issues，需要有效 `GH_TOKEN`/`gh auth login` 和仓库只读权限。

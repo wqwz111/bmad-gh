@@ -49,7 +49,7 @@ codex plugin add bmad-gh@bmad-gh
 opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"
 ```
 
-安装后重启 OpenCode。按目录配置插件时使用根目录的 `index.js`，通过 npm/git 包安装时使用 `package.json` 的 `main`/`exports`；两个入口都导出 `.opencode/plugins/bmad-gh.js` 中同一个 OpenCode v2 插件对象。插件在 `setup(ctx)` 中遍历 `skills/`，解析每个 `SKILL.md` 的 frontmatter，并通过 `ctx.skill.transform` 一次注册全部 skill。包的 `engines.opencode` 要求 `>=2.0.0`。
+安装后重启 OpenCode。按目录配置插件时使用根目录的 `index.js`，通过 npm/git 包安装时使用 `package.json` 的 `main`/`exports`；两个入口都导出 `.opencode/plugins/bmad-gh.js` 中同一个 OpenCode v2 插件对象。插件在 `setup(ctx)` 中按目录发现 `skills/*/SKILL.md` 的 id，再逐条解析并调用 `ctx.skill.transform` 注册；单个 skill 解析失败或被宿主拒绝时记录 `[bmad-gh] skipped skill <id>: <reason>` 并继续注册其余条目，`parseSkill` 返回绝对 `SKILL.md` 路径。可用 `npm run test:opencode-v2` 在隔离环境用真实 OpenCode v2 宿主回归验证，CI 工作流 `.github/workflows/opencode-v2-regression.yml` 会在结果非 passed 时阻断合并。包的 `engines.opencode` 要求 `>=2.0.0`。
 
 ### 作为 BMAD v7 模块安装
 

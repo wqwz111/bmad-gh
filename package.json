@@ -23,6 +23,7 @@
   "scripts": {
     "check": "biome check .",
     "test": "vitest run",
+    "test:opencode-v2": "node scripts/opencode-v2-regression.mjs",
     "test:watch": "vitest"
   },
   "keywords": [

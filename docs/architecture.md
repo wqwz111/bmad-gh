@@ -20,9 +20,10 @@
 
 ### OpenCode v2
 
-- `.opencode/plugins/bmad-gh.js` 导出 `{ id, setup(ctx) }`；`setup` 遍历 `skills/`，解析每个 `SKILL.md` 的 YAML frontmatter，并通过 `ctx.skill.transform` 注册 `{ id, name, description, path, content }`。
+- `.opencode/plugins/bmad-gh.js` 导出 `{ id, setup(ctx) }`；`setup` 先按目录发现 `skills/*/SKILL.md` 的 id，再逐条解析 YAML frontmatter，并通过 `ctx.skill.transform` 注册 `{ id, name, description, path, content }`。`parseSkill` 返回绝对 `SKILL.md` 路径，`loadSkills` 保留批量解析行为。
 - `index.js` 直接导出同一个 OpenCode 插件对象，供目录式入口使用；`package.json` 的 `main` 与 `exports` 指向 `.opencode/plugins/bmad-gh.js`，`engines.opencode` 要求 `>=2.0.0`。
-- frontmatter 解析器支持单引号转义、双引号转义、块标量和 BOM；单个 skill 注册失败时记录错误并继续注册其他 skill。
+- frontmatter 解析器支持单引号转义、双引号转义、块标量和 BOM；单个 skill 的解析或 `editor.add` 异常在独立 `try/catch` 中处理，记录 `[bmad-gh] skipped skill <id>: <reason>` 后继续注册其余 skill。
+- `scripts/opencode-v2-regression.mjs` 是真实 OpenCode v2 宿主门禁：校验 `opencode --version` 主版本严格为 2，在隔离 `HOME`、XDG 与 npm 缓存中执行 `npm pack`、解包和 `opencode plugin add`，读取真实宿主注册清单并校验全部 skill id、description、绝对路径与去 frontmatter 正文；随后注入缺少 `description` 的临时 skill 重新打包，验证单点失败隔离与诊断。报告为 JSON，`status` 为 `passed`/`failed`/`blocked`，退出码分别为 `0`/`1`/`2`；宿主缺失或非 v2 明确阻断。`tests/fixtures/fake-opencode.mjs` 只驱动门禁分支的契约测试，不进入发布包，也不作为真实宿主通过证据。
 
 ### BMAD v7 模块
 
@@ -52,6 +53,7 @@
 ## 测试架构
 
 - `tests/packaging.test.mjs` 验证 Codex/OpenCode/npm 打包契约、manifest 版本一致性、frontmatter 解析、宿主边界、禁用标记、上游引用隔离与仓库文档。
+- `tests/bmad-gh/opencode-v2-host.test.mjs` 验证隔离宿主门禁的通过、缺项、载荷损坏、宿主拒绝、安装失败、探针不支持、宿主缺失与 v1/v3 阻断，覆盖插件逐条失败隔离、workflow 固定 SHA/最小权限/无 fake 替代，以及包脚本和 Biome 覆盖。
 - `tests/bmad-gh/skills.test.mjs` 验证 BMAD v7 skill 布局、模块记录、唯一性、路由、workflow 固定 SHA、Story Sync 安装副本以及版本一致性。
 - `tests/bmad-gh/sync-github-status.test.mjs` 验证同步计划、状态/标签映射、worktree/分支匹配、v2 issue map 接管和真实 CLI 入口；CLI 测试通过临时假 `uv`/`gh` 在隔离 PATH 上运行，不依赖网络。
 - `tests/bmad-gh/autopilot-policy.test.mjs` 验证策略解析/schema、`story` intake 与空 scope、`execution_timeout_minutes` 校验、`24:00` 全天与 `dates` 日期窗口、跨年/跨午夜/DST/多时区、窗口外动作、DeepSeek 峰谷与节假日规则、本仓 `auto`/`auto_merge = true` 与模板 `observe`/`auto_merge = false` 和 Codex profile 参数/配置。
@@ -65,6 +67,12 @@
 - 使用 Node.js 26 执行 `npm ci`、`npm run check` 与 `npm test`。
 - 检出固定提交的 BMAD Method，运行 `validate_manifests.py` 与逐 skill `validate_skills.py --strict`。
 - 所有 actions 固定到完整提交 SHA，并在行尾保留 tag 注释。
+
+### `.github/workflows/opencode-v2-regression.yml`
+
+- 在 push 与 pull_request 的 `**` 分支上运行，使含 `/` 的分支同样触发；权限仅为 `contents: read`。
+- 安装真实 `@opencode/cli@2` 后执行 `node scripts/opencode-v2-regression.mjs --report opencode-v2-report.json`，并在 `if: always()` 条件下上传 JSON 报告。门禁步骤不得设置 `continue-on-error`，`failed`/`blocked` 会以非零退出阻断合并。
+- 工作流不引用 fake-host fixture 或 `FAKE_OPENCODE*` 环境变量；所有 actions 固定到完整提交 SHA 并保留 tag 注释。
 
 ### `.github/workflows/bmad-story-sync.yml`
 
