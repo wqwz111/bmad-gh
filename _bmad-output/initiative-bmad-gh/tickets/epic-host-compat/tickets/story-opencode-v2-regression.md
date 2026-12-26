@@ -40,12 +40,12 @@ tracker_status: backlog
 
 | Case / ID | Input / Condition | Expected Observable Output | Check Method |
 | --- | --- | --- | --- |
-| E01-REQ-01 | 在隔离目录解包 npm pack 产物并启动 OpenCode v2 | 全部 8 个 skill 条目完成注册，插件启动日志无 error | 真实 OpenCode v2 宿主 smoke |
+| E01-REQ-01 | 在隔离目录解包 npm pack 产物并启动 OpenCode v2 | 全部 `skills/*/SKILL.md` 条目（当前 10 个）完成注册，插件启动日志无 error | 真实 OpenCode v2 宿主 smoke |
 | E01-REQ-02 | 读取真实宿主注册清单 | 每个条目包含稳定 id、非空 description、绝对路径且 content 不含 frontmatter | 宿主 smoke 断言 |
 | E01-REQ-03 | 注入一个无法解析的临时 skill 条目 | 其余 skill 继续注册，诊断包含坏条目 id 和错误原因 | 负向宿主契约测试 |
 | E01-REQ-06 | 运行通过场景与故意失败场景的 CI 门禁 | 报告记录 OpenCode v2 状态，失败场景返回非零并阻断合并 | CI workflow 验证 |
 
-Verify: 在隔离环境执行 OpenCode v2 真实宿主 smoke，确认打包产物注册的 8 个 skill 载荷完整；注入单个坏 skill 后其余 skill 仍注册并输出对应 id。
+Verify: 在隔离环境执行 OpenCode v2 真实宿主 smoke，确认打包产物注册全部 `skills/*/SKILL.md` 载荷完整（当前 10 个）；注入单个坏 skill 后其余 skill 仍注册并输出对应 id。
 
 ## References
 

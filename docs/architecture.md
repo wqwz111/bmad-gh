@@ -20,9 +20,10 @@
 
 ### OpenCode v2
 
-- `.opencode/plugins/bmad-gh.js` 导出 `{ id, setup(ctx) }`；`setup` 遍历 `skills/`，解析每个 `SKILL.md` 的 YAML frontmatter，并通过 `ctx.skill.transform` 注册 `{ id, name, description, path, content }`。
+- `.opencode/plugins/bmad-gh.js` 导出 `{ id, setup(ctx) }`；`setup` 动态枚举 `skills/*/SKILL.md`，逐条解析 YAML frontmatter 并通过 `ctx.skill.transform` 注册 `{ id, name, description, path, content }`（`path` 为绝对路径）。单个 skill 解析或宿主 `editor.add` 失败时，插件输出 `[bmad-gh] skipped skill <id>: <reason>` 并继续注册其余条目。
 - `index.js` 直接导出同一个 OpenCode 插件对象，供目录式入口使用；`package.json` 的 `main` 与 `exports` 指向 `.opencode/plugins/bmad-gh.js`，`engines.opencode` 要求 `>=2.0.0`。
-- frontmatter 解析器支持单引号转义、双引号转义、块标量和 BOM；单个 skill 注册失败时记录错误并继续注册其他 skill。
+- OpenCode v2.0.32 的 `/api/skill` 在 session 创建后才物化技能；`scripts/opencode-v2-regression.mjs` 在隔离源快照中执行 `npm pack`，通过临时 Git 仓库执行 `opencode plugin add git+file://<temp-repo>`，启动真实 `opencode serve`，调用 `POST /api/session`，先轮询 `/api/plugin` 到 `bmad-gh` 包插件 `active`，再校验 `/api/skill` 并要求注册路径位于隔离宿主根目录内。门禁动态核对全部 `skills/*/SKILL.md`，仅豁免宿主 `/builtin/` 根下的内置技能，并注入坏 skill 验证失败隔离；JSON 报告与退出码 `0/1/2` 供本地和 CI 使用。
+- `tests/fixtures/fake-opencode.mjs` 仅模拟门禁分支的真实安装与 HTTP 契约：拒绝 `file:`/本地路径，只接受带已提交 HEAD 的 `git+file://`，并在 `/api/session` 后物化 `/api/plugin` 与 `/api/skill`。fake 结果不作为真实宿主证据。
 
 ### BMAD v7 模块
 
@@ -56,6 +57,7 @@
 - `tests/bmad-gh/sync-github-status.test.mjs` 验证同步计划、状态/标签映射、worktree/分支匹配、v2 issue map 接管和真实 CLI 入口；CLI 测试通过临时假 `uv`/`gh` 在隔离 PATH 上运行，不依赖网络。
 - `tests/bmad-gh/autopilot-policy.test.mjs` 验证策略解析/schema、`story` intake 与空 scope、`execution_timeout_minutes` 校验、`24:00` 全天与 `dates` 日期窗口、跨年/跨午夜/DST/多时区、窗口外动作、DeepSeek 峰谷与节假日规则、本仓 `auto`/`auto_merge = true` 与模板 `observe`/`auto_merge = false` 和 Codex profile 参数/配置。
 - `tests/bmad-gh/autopilot-engine.test.mjs` 验证选择优先级、blocked/after、hitl、assignee、无 scope 标签消费、并行/真实每日尝试上限（排除 `pr-*` 合成失败 marker）、租约回收、自然中文评论与静默 meta 去重、重试退避、命令授权、issue/PR 生命周期、策略 hash 变化后的 PR 所有权、auto_merge guardrails、Codex 超时进程组终止与 fake `gh`/`uv`/`codex` 端到端。
+- `tests/bmad-gh/opencode-v2-host.test.mjs` 验证 OpenCode v2 门禁的真实安装契约、session 物化后的 `/api/plugin` 与 `/api/skill` 校验、内置技能过滤、全部 skill 载荷、负向失败隔离、宿主版本/启动阻断、插件逐条失败隔离，以及 workflow 固定 SHA、最小权限、上传报告与 package/Biome 接入。
 
 ## GitHub Actions 分工
 
@@ -73,6 +75,12 @@
 - 运行 `.github/scripts/bmad-story-sync.mjs --issue "$ISSUE_NUMBER" --event-repo "$GITHUB_REPOSITORY"`，只暂存报告中的 `changed_files` 并提交推送；CI 运行在 GitHub runner 中，不清理开发机 worktree。
 - 它和 `.github/workflows/ci.yml` 使用相同的 `astral-sh/setup-uv` 固定提交；与手工 Story Sync 共用同一脚本逻辑。
 
+### `.github/workflows/opencode-v2-regression.yml`
+
+- 在 push 与 pull_request 的 `branches: ['**']` 上运行，只请求 `contents: read` 权限；所有 actions 固定到完整提交 SHA 并保留 tag 注释。
+- checkout 关闭凭证持久化；安装真实 `@opencode/cli@2.0.32`（可通过仓库变量 `OPENCODE_V2_VERSION` 覆盖）后执行 `node scripts/opencode-v2-regression.mjs --report opencode-v2-report.json`，并在 `if: always()` 条件下上传报告 artifact。安装步骤 outcome 通过 `OPENCODE_INSTALL_OUTCOME` 传入，安装失败时直接输出 `blocked` 报告且不使用预装二进制。
+- 门禁步骤不设置 `continue-on-error`，`failed`/`blocked` 以非零退出阻断合并；workflow 不引用 fake-host fixture 或 `FAKE_OPENCODE*` 环境变量。分支保护需将该检查设为必需项。
+
 ### `.github/workflows/bmad-gh-autopilot.yml`
 
 - 由 `bmad-gh-story-setup-autopilot` 安装，触发 `issues`（opened/edited/labeled/unlabeled/reopened/closed/assigned/unassigned）、`issue_comment`、`pull_request`（closed/synchronize/reopened/ready_for_review）、`check_suite`（completed）、每 30 分钟 `schedule` 与 `workflow_dispatch`。`plan` 条件仅允许 `head_branch` 非空且非默认分支的已完成 check suite，避免 Autopilot 自身在默认分支产生链式自触发。
@@ -89,4 +97,4 @@
 2. 适配器必须发现所有包含 `SKILL.md` 的 skill 目录，并复用一致的 frontmatter 解析规则。
 3. 新宿主 manifest 的名称与版本必须和 `package.json`、`.codex-plugin/plugin.json`、`.agents/plugins/marketplace.json`、`skills/bmod-bmad-gh/bmod.toml` 保持一致。
 4. 更新 `package.json` 的 `files`、入口导出和打包测试，确保新宿主所需文件随包发布，同时继续排除 `tests/`、`_bmad/`、`_bmad-output/` 与 `.github/` 中的开发文件。
-5. 增加真实宿主加载 smoke 与静态契约测试，并在 `docs/architecture.md`、`README.md` 和 `CONTRIBUTING.md` 记录安装与验证方式。
+5. 增加真实宿主加载 smoke 与静态契约测试，验证真实安装与注册 API，不把 fake-host 输出当作宿主证据；在 `docs/architecture.md`、`README.md` 和 `CONTRIBUTING.md` 记录安装与验证方式。

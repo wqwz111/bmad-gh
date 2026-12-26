@@ -7,6 +7,7 @@
 - [`uv`](https://docs.astral.sh/uv/)，用于 BMAD validators 和 v7 工单脚本。
 - `gh` CLI 2.94+；只在执行 Autopilot 真实 plan/consume 或人工 GitHub 联调时需要。
 - 可选：Codex CLI，用于 Autopilot `consume` 的非交互调用；单元测试使用 fake `codex`，不会访问真实模型。
+- 可选：OpenCode v2 CLI（`opencode --version` 主版本为 2；CI 与本地门禁验证 v2.0.32），用于 `npm run test:opencode-v2`；单元测试使用 fake `opencode`，仅覆盖门禁分支。
 
 ## 初始化
 
@@ -19,6 +20,7 @@ npm ci
 | 命令 | 说明 |
 |---|---|
 | `npm test` | 一次运行全部 Vitest 测试。 |
+| `npm run test:opencode-v2` | 在隔离环境运行真实 OpenCode v2 宿主回归门禁（0 passed / 1 failed / 2 blocked）。 |
 | `npm run test:watch` | 监听模式运行 Vitest。 |
 | `npm run check` | 运行 Biome 检查与格式校验。 |
 
@@ -33,6 +35,9 @@ tests/
     sync-github-status.test.mjs # Story Sync 计划、旧 v2 接管与 fake uv/gh CLI 边界
     autopilot-policy.test.mjs   # 策略解析/校验、story 标签与执行超时、全天/日期窗口、时区、跨年、跨午夜、DST、窗口外动作与 Codex profile 构造
     autopilot-engine.test.mjs   # 选择、租约、自然中文评论、meta 去重、命令授权、生命周期、超时进程组、guardrails 与 fake gh/uv/codex 端到端
+    opencode-v2-host.test.mjs   # OpenCode v2 真实安装/API 门禁、插件失败隔离、workflow 与包脚本静态契约
+  fixtures/
+    fake-opencode.mjs           # 仅用于门禁分支测试的 OpenCode CLI/HTTP 替身，不进入发布包
   packaging.test.mjs            # Codex/OpenCode v2/npm 打包、YAML 解析、宿主边界、文档与上游隔离
 ```
 
@@ -43,10 +48,11 @@ npx vitest run tests/bmad-gh/autopilot-policy.test.mjs
 npx vitest run tests/bmad-gh/autopilot-engine.test.mjs
 npx vitest run tests/bmad-gh/sync-github-status.test.mjs
 npx vitest run tests/bmad-gh/skills.test.mjs
+npx vitest run tests/bmad-gh/opencode-v2-host.test.mjs
 npx vitest run tests/packaging.test.mjs
 ```
 
-CLI 测试把临时 fake `uv`、`gh`、`codex` 可执行文件放到 `PATH` 前面，驱动真实脚本入口而不访问网络。覆盖 Story Sync 的 dry-run、单 issue 同步、事件仓库匹配、人工接受关闭、旧 issue map 接管和非 GitHub store；也覆盖 Autopilot 的 `--check`、固定 `--now` 的峰谷/周末/节假日 `plan --dry-run`、`handle`、`consume`、可读中文评论与静默 meta 去重、无 `bmad` 标签的 `story` intake/已映射消费、Codex 超时/崩溃/父进程取消时的进程组清理、租约恢复、命令权限、PR 生命周期、模型密钥与输出脱敏、损坏报告 fallback 去重与失败退避。
+CLI 测试把临时 fake `uv`、`gh`、`codex` 可执行文件放到 `PATH` 前面；OpenCode fake 通过 `--opencode`（或 `OPENCODE_BIN`）显式传入，不依赖 `PATH`。覆盖 Story Sync 的 dry-run、单 issue 同步、事件仓库匹配、人工接受关闭、旧 issue map 接管和非 GitHub store；也覆盖 Autopilot 的 `--check`、固定 `--now` 的峰谷/周末/节假日 `plan --dry-run`、`handle`、`consume`、可读中文评论与静默 meta 去重、无 `bmad` 标签的 `story` intake/已映射消费、Codex 超时/崩溃/父进程取消时的进程组清理、租约恢复、命令权限、PR 生命周期、模型密钥与输出脱敏、损坏报告 fallback 去重与失败退避。OpenCode v2 门禁测试覆盖隔离源快照中的 `npm pack`、`git+file://` 安装契约、先 `/api/plugin` 后 `/api/skill` 的 session 物化、内置技能过滤、载荷/失败隔离、宿主缺失/v1/v3/server 阻断与 workflow 静态契约；真实宿主证据由本地 `npm run test:opencode-v2` 或 `.github/workflows/opencode-v2-regression.yml` 提供。
 
 ### BMAD v7 validators
 
@@ -76,9 +82,9 @@ done
 
 ### Workflow pins
 
-`.github/workflows/ci.yml`、`skills/bmad-gh-story-sync/assets/bmad-story-sync.yml` 与
+`.github/workflows/ci.yml`、`.github/workflows/opencode-v2-regression.yml`、`skills/bmad-gh-story-sync/assets/bmad-story-sync.yml` 与
 `skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml` 中的每个 action 都必须固定到完整 40 位提交 SHA，并在行尾保留
-`# vN...` tag 注释。三个 workflow 固定相同的 `astral-sh/setup-uv` 提交，BMAD 检出固定到 v7.2.1 提交。
+`# vN...` tag 注释。所有使用 `astral-sh/setup-uv` 的 workflow 固定相同的 `astral-sh/setup-uv` 提交，BMAD 检出固定到 v7.2.1 提交；OpenCode v2 门禁的 `checkout`、`setup-node` 与 `upload-artifact` 同样固定完整 SHA。
 
 Autopilot workflow 中的 npm 包也固定版本：Codex CLI 为 `@openai/codex@0.180.0`，BMAD 为 `bmad-method@7.2.1`，
 `bmad-gh` 插件通过完整提交 `a0e9579778a1f5f4a7d0abe9f07f6e523ec0e91b # v0.1.0` 安装。tag 可能移动，提交不会。
@@ -91,7 +97,7 @@ gh api repos/<owner>/<repo>/commits/<tag> --jq .sha
 
 ## 代码检查与格式化
 
-本仓库使用 [Biome](https://biomejs.dev/) 检查 `.opencode/**/*.js`、`skills/**/*.mjs` 与 `tests/**/*.mjs`，
+本仓库使用 [Biome](https://biomejs.dev/) 检查 `.opencode/**/*.js`、`scripts/**/*.mjs`、`skills/**/*.mjs` 与 `tests/**/*.mjs`，
 格式为 2 空格缩进、100 列、单引号、尾随逗号与分号。
 
 ```bash
@@ -121,6 +127,7 @@ bmad-gh/
 ├── .agents/plugins/marketplace.json             # Codex 本地 marketplace
 ├── .codex-plugin/plugin.json                    # Codex 插件清单
 ├── .github/workflows/ci.yml                     # npm 检查/测试 + BMAD v7 validators
+├── .github/workflows/opencode-v2-regression.yml  # 真实 OpenCode v2 隔离宿主门禁
 ├── .github/workflows/bmad-story-sync.yml        # 仓库 dogfood 的 Story Sync workflow 副本
 ├── .github/workflows/bmad-gh-autopilot.yml       # 仓库 dogfood 的 Autopilot workflow 副本
 ├── .github/scripts/bmad-story-sync.mjs          # 自包含 Story Sync 同步脚本副本
@@ -146,6 +153,8 @@ bmad-gh/
 ├── index.js                                     # OpenCode 2 插件目录入口
 ├── package.json                                 # npm 元数据与测试脚本
 ├── package-lock.json                            # 锁定的开发依赖与包元数据
+├── scripts/
+│   └── opencode-v2-regression.mjs               # 隔离 npm pack 与真实 OpenCode v2 宿主回归门禁
 ├── skills/                                      # 所有宿主共用的唯一事实源
 │   ├── bmod-bmad-gh/                            # 模块记录：bmod.toml、SKILL.md、help/routing.toml
 │   ├── bmad-gh-autopilot/
@@ -166,6 +175,11 @@ bmad-gh/
 │       ├── assets/bmad-story-sync.yml            # Story Sync Actions 模板
 │       └── scripts/sync-github-status.mjs        # GitHub → BMAD 工单树同步
 ├── tests/
+│   ├── bmad-gh/
+│   │   └── opencode-v2-host.test.mjs            # 门禁契约、失败隔离与 workflow 静态断言
+│   ├── fixtures/
+│   │   └── fake-opencode.mjs                    # 仅用于门禁分支测试的 OpenCode CLI/HTTP 替身
+│   └── packaging.test.mjs
 ├── README.md                                    # 安装、调用、流程与文档入口
 ├── AGENTS.md                                    # 仓库代理指南
 ├── CONTRIBUTING.md                              # 贡献与发布指南
@@ -206,7 +220,8 @@ opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"
 ```
 
 随后让 `bmad` agent 执行 `bmad setup bmad-gh`。Story Init 需要带 GitHub 仓库的 Sofia store；没有 GitHub 仓库时，仍可确认
-`bmad` 能列出模块并把请求路由到对应 skill。通过 Codex 或 OpenCode loader 运行插件也能验证 skill 发现而不触碰 GitHub。
+`bmad` 能列出模块并把请求路由到对应 skill。OpenCode v2 打包产物的真实加载与失败隔离可通过 `npm run test:opencode-v2` 在隔离
+`HOME`/XDG/npm 缓存中验证，或由 `.github/workflows/opencode-v2-regression.yml` 在 CI 执行；门禁报告与退出码语义见[测试与验证指南](testing.md)。
 
 ## Autopilot 本地验证
 
