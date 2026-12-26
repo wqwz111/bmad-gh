@@ -21,7 +21,7 @@ npm test
 | `tests/packaging.test.mjs` | Codex 清单与 marketplace、OpenCode v2 插件与包入口、YAML frontmatter 解析、npm 打包文件集合、共享场景与 Autopilot 自主执行参考分发、场景规则模板 TOML 解析、版本一致性、宿主边界、禁用标记、上游引用隔离与中文文档约束。 |
 | `tests/bmad-gh/skills.test.mjs` | skill 目录与 `bmod.toml`、自包含与去重、共享 reference 与 SKILL 指针、自主执行/人工闸门语义、模块记录和路由、workflow action 固定 SHA、Story Sync 已安装文件字节一致、权限与 completed 守卫、setup-uv pin 一致、版本一致性。 |
 | `tests/bmad-gh/sync-github-status.test.mjs` | `sync-github-status.mjs` 的 store 配置解析、状态映射、标签清理、分支匹配、同步计划、旧 issue map 接管与 CLI 模式；CLI 测试用临时假 `uv`/`gh` 可执行文件驱动真实入口，不访问网络。 |
-| `tests/bmad-gh/autopilot-policy.test.mjs` | Autopilot TOML 解析、完整 schema 校验、缺失/非法字段、`story` intake/空 scope 策略、`execution_timeout_minutes` 默认值/正整数/严格小于租约 TTL 校验、`24:00` 全天窗口、`dates` 日期窗口、跨年、跨午夜、DST、多时区、窗口外 `pause|fallback|run`、DeepSeek 峰谷/节假日规则、本仓 `auto`/`auto_merge = true` 与模板 `observe`/`auto_merge = false` 和 Codex CLI/profile 构造。 |
+| `tests/bmad-gh/autopilot-policy.test.mjs` | Autopilot TOML 解析、完整 schema 校验、缺失/非法字段、`story` intake/空 scope 策略、`execution_timeout_minutes` 默认值/正整数/严格小于租约 TTL 校验、本仓与模板 180/120 超时与代码默认 60/45、`24:00` 全天窗口、`dates` 日期窗口、跨年、跨午夜、DST、多时区、窗口外 `pause|fallback|run`、DeepSeek 峰谷/节假日规则、本仓 `auto`/`auto_merge = true` 与模板 `observe`/`auto_merge = false` 和 Codex CLI/profile 构造。 |
 | `tests/bmad-gh/autopilot-engine.test.mjs` | 队列优先级、blocked/after、hitl、assignee、无 scope 标签消费、并发/每日上限、租约 TTL、重试退避、`max_attempts`、自然中文评论与 marker 解析、meta 静默去重、marker 防伪/字符串 comment ID、命令授权、全部 issue/PR 生命周期、auto_merge ownership/head pin、路径重命名 guardrails、workspace/schedule tick、fake Codex 超时进程组终止与 fake `gh`/`uv`/`codex` 端到端。 |
 
 运行单个文件：

@@ -36,7 +36,7 @@
 | 一仓一策 | 每个仓库固定在 `_bmad/custom/gh-autopilot.toml` 维护一份团队共享策略，并在计划中输出其 `policy_hash`。 |
 | `observe` / `assist` / `auto` | Autopilot 三种模式：`observe` 不自动改 issue/不消费；`assist` 仅在授权 `/bmad run` 后消费；`auto` 在时间窗、并发与 guardrails 内自动消费。 |
 | lease（租约） | 领取 issue 时写入的审计评论；可见正文以自然中文说明尝试次数、预计完成时间与模型，顶部 HTML marker 保存 `run_id`、时间戳、TTL、策略 hash 与模型 profile。活跃租约防止重复消费，consume 失败或超时会写入终态 marker 释放当前租约，过期租约自动回收。 |
-| `execution_timeout_minutes` | `[consume]` 中 implement 与 review 两个 Codex 阶段共享的绝对执行预算，默认 `45`；必须为正整数且严格小于 `lease_ttl_minutes`，实际截止时间还受租约剩余时间约束。超时、崩溃或父进程收到停止信号时终止整个 Codex 进程组并按失败恢复路径释放租约。 |
+| `execution_timeout_minutes` | `[consume]` 中 implement 与 review 两个 Codex 阶段共享的绝对执行预算，代码默认 `45`；本仓与安装模板使用 `lease_ttl_minutes = 180`、`execution_timeout_minutes = 120` 以容纳独立多代理评审。它必须为正整数且严格小于 `lease_ttl_minutes`，实际截止时间还受租约剩余时间约束。超时、崩溃或父进程收到停止信号时终止整个 Codex 进程组、清理临时 `CODEX_HOME` 并按失败恢复路径释放租约。 |
 | model profile | `models.profiles` 中的模型配置（provider、model、review_model、base_url、api_key_env、reasoning_effort、wire_api 等），由 `models.roles` 映射到 triage/plan/implement/review。 |
 | schedule window | `[[schedule.windows]]` 定义的带 IANA 时区、`days` 或 `dates` 选择器、起止时间与 model profile 的时间窗；`end = "24:00"` 可表达半开全天窗口，`dates` 按 window 的本地日历日期生效并在重叠时优先于周期窗口，支持跨年、跨午夜、多窗口与 DST。 |
 | DeepSeek 峰谷时段 | DeepSeek 官方按北京时间计价的时段：周一至周五（不含中国法定节假日）`09:00–12:00`、`14:00–18:00` 为高峰，其余时段、周末全天与中国法定节假日全天为空闲，空闲价格为高峰的一半。 |

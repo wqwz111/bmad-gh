@@ -189,7 +189,9 @@ describe('autopilot policy schema', () => {
     expect(loaded.policy.consume.auto_merge).toBe(false);
     expect(loaded.policy.intake.require_labels).toEqual(['story']);
     expect(loaded.policy.consume.scope_labels).toEqual([]);
-    expect(loaded.policy.consume.execution_timeout_minutes).toBe(45);
+    expect(loaded.policy.consume.lease_ttl_minutes).toBe(180);
+    expect(loaded.policy.consume.execution_timeout_minutes).toBe(120);
+    expect(loaded.policy.consume.ci_timeout_minutes).toBe(60);
     expect(loaded.policy.models.profiles.deepseek).toMatchObject({
       provider: 'deepseek',
       model: 'deepseek-flash',
@@ -346,7 +348,9 @@ describe('autopilot policy schema', () => {
     expect(repository.policy.consume.auto_merge).toBe(true);
     expect(repository.policy.intake.require_labels).toEqual(['story']);
     expect(repository.policy.consume.scope_labels).toEqual([]);
-    expect(repository.policy.consume.execution_timeout_minutes).toBe(45);
+    expect(repository.policy.consume.lease_ttl_minutes).toBe(180);
+    expect(repository.policy.consume.execution_timeout_minutes).toBe(120);
+    expect(repository.policy.consume.ci_timeout_minutes).toBe(60);
     expect({
       ...repository.policy,
       mode: 'observe',
@@ -372,13 +376,14 @@ describe('autopilot policy schema', () => {
       ...basePolicy(),
       consume: {
         ...basePolicy().consume,
-        lease_ttl_minutes: 90,
-        execution_timeout_minutes: 60,
+        lease_ttl_minutes: 180,
+        execution_timeout_minutes: 120,
       },
     });
-    expect(custom.consume.execution_timeout_minutes).toBe(60);
+    expect(custom.consume.lease_ttl_minutes).toBe(180);
+    expect(custom.consume.execution_timeout_minutes).toBe(120);
 
-    for (const invalid of [0, -5, 1.5, '45']) {
+    for (const invalid of [0, -5, 1.5, '120']) {
       expectPolicyError(
         {
           ...basePolicy(),
@@ -408,6 +413,37 @@ describe('autopilot policy schema', () => {
       },
       /execution_timeout_minutes.*lease_ttl_minutes/i,
     );
+  });
+
+  it('keeps the execution timeout strictly below the extended lease TTL', () => {
+    const boundary = validatePolicy({
+      ...basePolicy(),
+      consume: {
+        ...basePolicy().consume,
+        lease_ttl_minutes: 121,
+        execution_timeout_minutes: 120,
+      },
+    });
+    expect(boundary.consume.lease_ttl_minutes).toBe(121);
+    expect(boundary.consume.execution_timeout_minutes).toBe(120);
+
+    for (const [leaseTtlMinutes, executionTimeoutMinutes] of [
+      [120, 120],
+      [180, 180],
+      [180, 181],
+    ]) {
+      expectPolicyError(
+        {
+          ...basePolicy(),
+          consume: {
+            ...basePolicy().consume,
+            lease_ttl_minutes: leaseTtlMinutes,
+            execution_timeout_minutes: executionTimeoutMinutes,
+          },
+        },
+        /execution_timeout_minutes.*lease_ttl_minutes/i,
+      );
+    }
   });
 
   it('defaults labeled intake to the standard story label while keeping broad modes explicit', () => {
@@ -1021,9 +1057,6 @@ describe('Codex model profile rendering', () => {
       'exec',
       '--json',
       '--ephemeral',
-      '--no-subagents',
-      '--disable',
-      'multi_agent_v2',
       '--model',
       'deepseek-flash',
       '--effort',
@@ -1042,8 +1075,24 @@ describe('Codex model profile rendering', () => {
     });
     expect(override.model).toBe('gpt-fast');
     expect(override.args).toContain('gpt-fast');
-    expect(override.args).toContain('--no-subagents');
-    expect(override.args).toEqual(expect.arrayContaining(['--disable', 'multi_agent_v2']));
+    expect(override.args).not.toContain('--no-subagents');
+    expect(override.args).not.toContain('multi_agent_v2');
+    expect(override.args).not.toContain('--disable');
+  });
+
+  it('keeps default Codex subagent capability enabled for implement and review', () => {
+    const policy = validatePolicy(basePolicy());
+    for (const role of ['implement', 'review']) {
+      const invocation = buildCodexInvocation({
+        policy,
+        role,
+        workdir: '/tmp/story-worktree',
+        prompt: `Run ${role}`,
+      });
+      expect(invocation.args, role).not.toContain('--no-subagents');
+      expect(invocation.args, role).not.toContain('multi_agent_v2');
+      expect(invocation.args, role).not.toContain('--disable');
+    }
   });
 
   it('prefers a non-/tmp RUNNER_TEMP over TMPDIR and creates a private cleaned CODEX_HOME', () => {

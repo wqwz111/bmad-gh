@@ -68,6 +68,12 @@ DeepSeek 官方价格与峰谷时段可能调整，修改窗口前请核对官�
 
 本仓库当前 `_bmad/custom/gh-autopilot.toml` 使用 `mode = "auto"` 且 `auto_merge = true`，而安装到新仓库时的默认模板仍为 `mode = "observe"` 且 `auto_merge = false`；两者除 `mode`、`consume.auto_merge` 与说明注释外保持同一策略结构。
 
+## PR 正文
+
+新 PR 的正文由确定性中文模板生成：顶部写入带正确仓库前缀的 `Closes #N`，随后包含 `## 概要` 与按改动文件或目录聚合、超长自动截断的 `## 主要改动`；仅当改动包含测试或检查文件时补充保守的 `## 验证` 说明，不记录未确认的通过结果。正文不写入 `Run ID`、`policy_hash`、模型 profile、旧版 `## Autopilot` 元数据或内部 marker/JSON。
+
+复用已有 PR 时，检测到旧模板标志（`## Autopilot`、`Policy hash:`、`Run ID:`、`Model profile:` 或 `Automated BMAD implementation`）会自动替换为新版中文正文；不含这些标志的人工正文保持不变，只在缺少关闭引用时补充 `Closes #N`，避免重复追加。
+
 ## 自主执行与人工闸门
 
 完整的自主执行前提、人工闸门、HITL 语义与策略字段对应见 `skills/bmad-gh-autopilot/references/autonomy-model.md`。该参考只说明现有行为，不改变引擎、workflow 或模板默认值。
@@ -104,7 +110,7 @@ review 与人工参与解耦。BMAD v7.3+ 的 `bmad-agent-dev`/`bmad-code-review
 | 选择可消费工单 | 遵守 `tickets.py next --synced`、`after`/blocked-by、`hitl`、assignee、状态、标签、活跃租约、并发上限、每日上限和时间窗；按 `tickets.py next` 顺序、FIFO 创建时间与 issue 编号确定性排序。 |
 | 领取与租约 | 添加 `in-progress`、assignee 与自然中文领取评论，说明第几次尝试、预计完成时间与模型；`run_id`、时间戳、TTL、策略 hash 与模型 profile 保留在评论顶部 HTML marker 中供审计与解析。plan/consume 识别 GitHub Actions 的 `github-actions` 与 `github-actions[bot]` 评论作者，重复触发不会重复领取。 |
 | 租约超时/重试 | 过期租约自动回收；consume 校验、Codex 超时、子进程崩溃或执行失败会先终止遗留进程组、刷新确认当前租约是唯一活跃租约，再释放租约、移除 `in-progress`/`review` 且保留人工 assignee；未达上限时从失败完成时刻起退避回到 `backlog`，达到 `max_attempts` 后添加 `autopilot:failed` 并暂停。失败评论用自然中文说明原因、是否重试、下次时间与人工下一步，技术摘要放入折叠详情。refresh 失败、存在其他活跃租约或所有权不匹配时记录 `recovery_skipped`；终态 `run_id` 不会被 Actions 重跑复用。 |
-| 消费执行 | 在独立 worktree/分支中调用真实 Codex CLI 非交互模式：implement 阶段结合 BMAD skills 完成计划、实现与本地提交，review 阶段调用 `bmad-code-review` 并使用 `review_model`。两个阶段共享 `execution_timeout_minutes` 执行预算且受租约剩余时间约束；超时、崩溃或父进程收到停止信号时终止整个子进程组，不在后台继续持有工作树或写入文件。guardrails 通过后由 Autopilot 推送、创建带 `Closes #N` 的 PR、标签与 `review` 状态，并在 report/artifact 中保留脱敏后的阶段与输出摘要。 |
+| 消费执行 | 在独立 worktree/分支中调用真实 Codex CLI 非交互模式：implement 阶段结合 BMAD skills 完成计划、实现与本地提交，review 阶段调用 `bmad-code-review` 并使用 `review_model`。两个阶段共享 `execution_timeout_minutes` 执行预算且受租约剩余时间约束；超时、崩溃或父进程收到停止信号时终止整个子进程组，不在后台继续持有工作树或写入文件。guardrails 通过后由 Autopilot 推送、创建带 `Closes #N` 与新版中文介绍正文的 PR、标签与 `review` 状态，并在 report/artifact 中保留脱敏后的阶段与输出摘要。 |
 | PR 合并 | 对应 issue 以 completed 关闭后按 Story Sync 相同字段回写 `done`，生成 epic 完成报告与清理建议。 |
 | PR 关闭未合并 | 工单退回 `backlog`、移除 `review`/`in-progress`、记录失败与退避，并输出 worktree/分支清理建议。 |
 | CI 失败/超时 | 记录失败并按剩余尝试次数重试或暂停/标记失败。 |

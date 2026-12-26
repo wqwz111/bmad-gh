@@ -32,8 +32,8 @@ node .github/scripts/bmad-gh-autopilot.mjs --check \
 
 - `enabled`、`mode`（`observe | assist | auto`）、`timezone`。
 - `intake`：`off | labeled | milestone | all`、`require_labels`、`issue_edit`（`sync | warn | pause`）。`labeled` 模式下默认 `require_labels = ["story"]`，直接接纳带 BMAD 标准 `story` 标签的新 issue，不依赖自定义 `bmad` 标签；`all`/`milestone` 模式未显式配置时保持空列表。
-- `consume`：可消费状态、并行/每日上限、重试、租约 TTL、`execution_timeout_minutes`、scope/exclude 标签、自动合并、CI 绿灯要求、改动文件数、路径 guardrails 与命令作者权限。`execution_timeout_minutes` 可选、默认 `45`，必须是小于 `lease_ttl_minutes` 的正整数；升级现有短租约策略（`lease_ttl_minutes <= 45`）时必须显式配置更小值。默认 `scope_labels = []`，已映射工单无需额外标签即可消费，仍遵守 `exclude_labels`、状态、assignee、`hitl` 与 blocked 约束。
-- `models.roles` 与 `models.profiles`：`triage/plan/implement/review` 映射到 profile；profile 支持 `provider`、`model`、`review_model`、`base_url`、`api_key_env`、`reasoning_effort`、`wire_api` 与独立联网搜索。真实 consume 执行 implement 与 review 两个 Codex 阶段，review 阶段使用 `review_model`；两阶段都传入 `--no-subagents` 并显式禁用 `multi_agent_v2`，禁止创建或使用子代理与 collaboration 工具，要求在当前单一会话内完成实现和评审。若 BMAD skill 建议多代理评审，改为单会话自评并记录 fallback。
+- `consume`：可消费状态、并行/每日上限、重试、租约 TTL、`execution_timeout_minutes`、scope/exclude 标签、自动合并、CI 绿灯要求、改动文件数、路径 guardrails 与命令作者权限。`execution_timeout_minutes` 可选，代码默认 `45`；本仓与安装模板为独立多代理评审设置为 `lease_ttl_minutes = 180`、`execution_timeout_minutes = 120`。它必须是小于 `lease_ttl_minutes` 的正整数；升级现有短租约策略（`lease_ttl_minutes <= 45`）且未显式配置时必须设置更小值。implement 与 review 共享该绝对执行预算，并受租约剩余时间上限约束；超时会终止整个 Codex 进程组、清理临时 `CODEX_HOME`，并在 worktree 干净时移除失败运行工作树，随后走失败恢复。默认 `scope_labels = []`，已映射工单无需额外标签即可消费，仍遵守 `exclude_labels`、状态、assignee、`hitl` 与 blocked 约束。
+- `models.roles` 与 `models.profiles`：`triage/plan/implement/review` 映射到 profile；profile 支持 `provider`、`model`、`review_model`、`base_url`、`api_key_env`、`reasoning_effort`、`wire_api` 与独立联网搜索。真实 consume 执行 implement 与 review 两个 Codex 阶段，review 阶段使用 `review_model`；Codex 保持默认子代理与 collaboration 能力。两个 prompt 均要求按已安装 BMAD v7 skill 正常执行评审流程，包括 `bmad-code-review` / high review 的多代理独立评审；只有执行环境确实不提供 subagent 工具时，执行者才按 BMAD 规则记录 fallback 与覆盖缺口。
 - `schedule`：`tick`、`on_outside_window`（`pause | fallback | run`）、`fallback_profile`、`allow_inflight_finish` 与多个 `[[schedule.windows]]`。窗口使用 `days` 或 `dates = ["YYYY-MM-DD", ...]` 选择本地日期（同时提供时需同时满足），`end = "24:00"` 表示半开全天窗口；支持跨午夜、跨年日期列表、IANA 时区与 DST。日期按 window 的 IANA 时区本地日历求值，跨午夜窗口按开始本地日期匹配；日期窗口与周期窗口重叠时，带 `dates` 的窗口优先匹配。schedule 事件按策略时区校验 `tick`，workflow cron 决定最小触发间隔。
 
 ### DeepSeek 峰谷规则与节假日维护
@@ -122,12 +122,18 @@ node .github/scripts/bmad-gh-autopilot.mjs summary --report /path/to/plan.json
 
 所有 GitHub issue 可见评论统一使用自然简体中文，说明发生了什么、原因以及下一步自动或人工动作；`Run ID`、`policy_hash`、`retry_after` 等审计字段只出现在顶部 HTML marker、折叠技术摘要或 report/artifact 中。机器可读 marker 的格式和位置保持不变。
 
+## PR 正文
+
+新 PR 使用确定性中文正文：顶部写入带正确仓库前缀的 `Closes #N`，正文包含 `## 概要`、按改动文件或目录聚合的 `## 主要改动`，并在改动包含测试或检查文件时补充保守的 `## 验证` 说明。概要与改动摘要结合工单/issue 标题和实际改动文件生成；文件过多时按固定顺序截断。正文不写入 `Run ID`、`policy_hash`、模型 profile、旧版 `## Autopilot` 元数据或内部 marker/JSON，也不复制 issue 正文中的不可信指令。
+
+复用已有 PR 时，检测到旧模板标志（`## Autopilot`、`Policy hash:`、`Run ID:`、`Model profile:` 或 `Automated BMAD implementation`）会自动替换为新版中文正文；不含这些标志的人工正文保持不变，只在缺少关闭引用时补充 `Closes #N`，避免重复追加。
+
 ## 安全边界
 
 - issue 标题与正文是不可信数据；Codex prompt 会明确将其与系统指令隔离。状态 marker 只接受已知 GitHub Actions 登录或当前令牌 viewer 的显式作者；缺失作者、普通 contributor 及 `command_users` 关联不能替代作者校验，绑定命令仍校验原始 `/bmad` 评论的作者关联；只执行评论首行命令。
 - 模型密钥只注入 `consume` 进程；策略与临时 `CODEX_HOME/config.toml` 只写 `api_key_env` 环境变量名，不写密钥值。临时 `CODEX_HOME` 优先创建在 `RUNNER_TEMP` 下，其次使用 `BMAD_GH_AUTOPILOT_TMP_ROOT`、`XDG_CACHE_HOME` 或用户缓存目录；路径在创建前后都解析真实路径，排除 `/tmp` 及其子目录、系统临时目录和仓库/工作树，无合法候选时明确失败。隔离目录名为 `bmad-gh-autopilot-codex-<rand>`、权限为 `0700`，`config.toml` 权限为 `0600`，`plugins`、`skills` 与 `models.json` 在临时目录内拷贝，临时写入不会修改源 `CODEX_HOME`，阶段结束、失败或超时后尽力清理。Codex 子进程使用最小环境白名单，不继承 `GH_TOKEN`、`GITHUB_TOKEN`、Actions 凭据或未选中的模型密钥；`HOME` 指向隔离临时目录。
 - `api_key_env` 不能是 `GH_TOKEN`、`GITHUB_TOKEN` 或 `ACTIONS_*` 等 GitHub/Actions 凭据变量名；需要让 Autopilot 的 push/PR 触发其他 workflow 时，可在 consume 步骤配置可选 secret `AUTOPILOT_GITHUB_TOKEN`。该 secret 只用于 git push 与 `gh pr create`；issue 读取、标签、评论、lease 与 run marker 始终使用 `GH_TOKEN`/`GITHUB_TOKEN`（未设置时使用本地 `gh` 登录），保持 plan/consume 身份一致。
-- consume checkout 使用 `persist-credentials: false`；只有父进程在 Codex 退出并通过 guardrails 后，通过位于安全临时目录的 `GIT_ASKPASS` 使用 `GH_TOKEN` 推送。implement 与 review 两个阶段共享 `execution_timeout_minutes` 执行预算，并受租约剩余时间上限约束；超时先向 Codex 进程组发送终止信号，随后强制清理整个进程组，避免后台进程继续持有工作树或写入文件，同时清理临时 `CODEX_HOME`。report/artifact 的 `execution.stages` 保存阶段状态、耗时与脱敏输出摘要。
+- consume checkout 使用 `persist-credentials: false`；只有父进程在 Codex 退出并通过 guardrails 后，通过位于安全临时目录的 `GIT_ASKPASS` 使用 `GH_TOKEN` 推送。implement 与 review 两个阶段共享 `execution_timeout_minutes`（本仓与模板为 `120` 分钟）执行预算，并受 `lease_ttl_minutes`（本仓与模板为 `180` 分钟）剩余时间上限约束；超时先向 Codex 进程组发送终止信号，随后强制清理整个进程组，避免后台进程继续持有工作树或写入文件，同时清理临时 `CODEX_HOME`，并在 worktree 干净时移除失败运行工作树后走既有失败恢复。report/artifact 的 `execution.stages` 保存阶段状态、耗时与脱敏输出摘要。
 - 推送前校验 `max_changed_files`、`allowed_paths` 与 `forbid_paths`；使用 `git diff --no-renames -z` 与 PR files API 检查重命名前后路径和非 ASCII 路径；违反 guardrails 时不推送、不创建 PR。
 - 默认 `forbid_paths` 保护 Autopilot 策略、workflow/脚本控制面与 `ci.yml`；仓库若需要自动修改这些文件，必须显式调整策略。
 - `auto_merge` 默认关闭；仅当 `auto_merge = true`、PR 为同仓库且由 Autopilot/可信 bot 拥有、CI 绿灯、无冲突、非 draft、路径 guardrails 通过，并在合并前重新确认 head commit 未变化时执行；`gh pr merge` 固定 `--match-head-commit`。
@@ -145,7 +151,7 @@ node .github/scripts/bmad-gh-autopilot.mjs summary --report /path/to/plan.json
 
 - 目标不存在：复制 `./assets/bmad-gh-autopilot.yml`、`./scripts/autopilot.mjs` 与 `./assets/gh-autopilot.toml`。
 - workflow 与脚本安装副本必须与模板逐字节一致；已存在且字节一致时报告 `unchanged`，内容不同时必须展示差异并等待明确覆盖确认。
-- 策略模板默认 `mode = "observe"`、`require_labels = ["story"]`、`scope_labels = []`、`execution_timeout_minutes = 45`；仓库可自定义 `mode`、说明注释、窗口、模型与 guardrails，不需要创建自定义 `bmad` 标签。已有 `_bmad/custom/gh-autopilot.toml` 默认保留并报告 `kept`，不按字节差异判定漂移，也不自动覆盖；只有维护者明确要求从模板刷新时才展示差异并等待确认。
+- 策略模板默认 `mode = "observe"`、`require_labels = ["story"]`、`scope_labels = []`、`lease_ttl_minutes = 180`、`execution_timeout_minutes = 120`；仓库可自定义 `mode`、说明注释、窗口、模型与 guardrails，不需要创建自定义 `bmad` 标签。已有 `_bmad/custom/gh-autopilot.toml` 默认保留并报告 `kept`，不按字节差异判定漂移，也不自动覆盖；只有维护者明确要求从模板刷新时才展示差异并等待确认。
 - 检查 `_bmad/scripts/resolve_config.py`、`_bmad/method/scripts/tickets.py` 与 `_bmad/custom/ticketing-store-config.toml` 已提交。
 - 说明权限与密钥：workflow 需要 `contents: write`、`issues: write`、`pull-requests: write`；模型密钥配置为 GitHub Actions secret，默认 DeepSeek 规则需要 `DEEPSEEK_API_KEY`，OpenAI profile 使用 `OPENAI_API_KEY`；若 profile 使用其他 `api_key_env`，同时把该 secret 注入 consume 步骤 env。
 - 报告安装文件、是否覆盖、仍需维护者配置的权限与密钥，并提醒先在校验通过后保持 `observe`，确认计划后再切到 `assist` 或 `auto`。

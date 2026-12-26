@@ -21,9 +21,11 @@ issue_edit = "warn"
 statuses = ["backlog", "ready"]
 max_parallel = 1
 max_attempts = 3
-lease_ttl_minutes = 60
-# Codex implement + review 共享的执行预算，必须小于 lease_ttl_minutes。
-execution_timeout_minutes = 45
+# 独立多代理评审需要更长的共享预算；租约 TTL 留出恢复余量。
+lease_ttl_minutes = 180
+# Codex implement + review 共享的执行预算，必须为小于 lease_ttl_minutes 的正整数；
+# 实际截止时间还受租约剩余时间约束，超时会终止进程组、清理临时 CODEX_HOME，并在工作树干净时移除 worktree。
+execution_timeout_minutes = 120
 retry_backoff_minutes = 30
 # 已映射工单无需额外范围标签；exclude_labels、状态、assignee 与 hitl 仍生效。
 scope_labels = []
