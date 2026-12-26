@@ -1,7 +1,19 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -23,7 +35,7 @@ import {
 
 const SCRIPT = join(
   dirname(fileURLToPath(import.meta.url)),
-  '../../skills/bmad-gh-story-sync/scripts/sync-github-status.mjs',
+  '../../.github/scripts/bmad-story-sync.mjs',
 );
 
 const labels = (...names) => names.map((name) => ({ name }));
@@ -661,150 +673,386 @@ describe('withLabelEdit', () => {
 // CLI modes (fake uv and gh executables)
 // ---------------------------------------------------------------------------
 
-const FAKE_UV = [
-  '#!/usr/bin/env node',
-  "import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';",
-  'const configPath = process.env.FAKE_SYNC_CONFIG;',
-  "const config = JSON.parse(readFileSync(configPath, 'utf8'));",
-  'const args = process.argv.slice(2);',
-  "const log = (entry) => appendFileSync(config.logPath, JSON.stringify(entry) + '\\n');",
-  "if (args.includes('--no-project')) {",
-  '  process.stdout.write(JSON.stringify({ tickets: config.store }));',
-  '  process.exit(0);',
-  '}',
-  "if (args.some((arg) => arg.endsWith('resolve_config.py'))) {",
-  "  process.stdout.write(JSON.stringify({ 'core.output_folder': config.outputFolder }));",
-  '  process.exit(0);',
-  '}',
-  "const ticketsAt = args.findIndex((arg) => arg.endsWith('tickets.py'));",
-  'if (ticketsAt >= 0) {',
-  '  const rest = args.slice(ticketsAt + 1);',
-  "  const statusAt = rest.indexOf('status');",
-  "  const mirrorAt = rest.indexOf('mirror');",
-  '  if (statusAt >= 0) {',
-  '    const container = rest[statusAt + 1];',
-  "    log({ cmd: 'tickets.py', args: rest.slice(statusAt) });",
-  '    process.stdout.write(JSON.stringify(container ? { tickets: config.tickets[container] ?? [] } : config.active));',
-  '    process.exit(0);',
-  '  }',
-  '  if (mirrorAt >= 0) {',
-  '    const container = rest[mirrorAt + 1];',
-  "    const items = JSON.parse(readFileSync(0, 'utf8'));",
-  "    log({ cmd: 'tickets.py', args: rest.slice(mirrorAt), items });",
-  '    const rows = config.tickets[container] ?? config.active.tickets ?? [];',
-  '    const mirrored = [];',
-  '    for (const item of items) {',
-  '      const row = rows.find((candidate) => candidate.ref === item.ref) ??',
-  "        rows.find((candidate) => String(candidate.tracker_id ?? '') === String(item.tracker_id ?? ''));",
-  '      if (!row) continue;',
-  '      if (item.tracker_id !== undefined) row.tracker_id = item.tracker_id;',
-  '      if (item.remote !== undefined) row.remote = item.remote;',
-  '      if (item.tracker_status !== undefined) {',
-  '        row.tracker_status = item.tracker_status;',
-  '        row.state = item.tracker_status;',
-  '      }',
-  '      if (item.assignee !== undefined) row.assignee = item.assignee;',
-  '      mirrored.push({ ref: row.ref, file: row.file });',
-  '    }',
-  '    writeFileSync(configPath, JSON.stringify(config, null, 2));',
-  '    process.stdout.write(JSON.stringify({ mirrored }));',
-  '    process.exit(0);',
-  '  }',
-  '}',
-  "process.stderr.write('unexpected fake uv invocation: ' + JSON.stringify(args) + '\\n');",
-  'process.exit(1);',
-].join('\n');
+const FAKE_UV = String.raw`#!/usr/bin/env node
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs';
+import { basename } from 'node:path';
 
-const FAKE_GH = [
-  '#!/usr/bin/env node',
-  "import { appendFileSync, readFileSync } from 'node:fs';",
-  "const config = JSON.parse(readFileSync(process.env.FAKE_SYNC_CONFIG, 'utf8'));",
-  'const args = process.argv.slice(2);',
-  "const log = (entry) => appendFileSync(config.logPath, JSON.stringify(entry) + '\\n');",
-  "if (args[0] === 'issue' && args[1] === 'list') {",
-  "  log({ cmd: 'gh', args });",
-  '  process.stdout.write(JSON.stringify(config.issues));',
-  '  process.exit(0);',
-  '}',
-  "if (args[0] === 'issue' && args[1] === 'view') {",
-  '  const number = Number(args[2]);',
-  "  log({ cmd: 'gh', args });",
-  '  const issue = config.issues.find((entry) => entry.number === number);',
-  '  if (!issue) {',
-  "    const failure = config.issueViewError ?? 'GraphQL: Could not resolve to an Issue with the number of ' + number + '. (repository.issue)';",
-  '    process.stderr.write(failure + String.fromCharCode(10));',
-  '    process.exit(1);',
-  '  }',
-  '  process.stdout.write(JSON.stringify(issue));',
-  '  process.exit(0);',
-  '}',
-  "if (args[0] === 'issue' && args[1] === 'edit') {",
-  "  log({ cmd: 'gh', args });",
-  '  process.exit(0);',
-  '}',
-  "if (args[0] === 'repo' && args[1] === 'view') {",
-  "  log({ cmd: 'gh', args });",
-  '  process.stdout.write(JSON.stringify(config.repo));',
-  '  process.exit(0);',
-  '}',
-  "if (args[0] === 'api' && args[1] === 'graphql') {",
-  "  log({ cmd: 'gh', args });",
-  "  const at = args.indexOf('-F');",
-  "  const number = at >= 0 ? args[at + 1].replace(/^num=/, '') : '';",
-  '  const pr = config.mergedPrs?.[number];',
-  "  process.stdout.write(pr ? String(pr) + '\\n' : '');",
-  '  process.exit(0);',
-  '}',
-  "if (args[0] === 'label' && args[1] === 'list') {",
-  "  log({ cmd: 'gh', args });",
-  '  process.stdout.write(JSON.stringify((config.labels ?? []).map((name) => ({ name }))));',
-  '  process.exit(0);',
-  '}',
-  "if (args[0] === 'label' && args[1] === 'create') {",
-  "  log({ cmd: 'gh', args });",
-  '  process.exit(0);',
-  '}',
-  "process.stderr.write('unexpected fake gh invocation: ' + JSON.stringify(args) + '\\n');",
-  'process.exit(1);',
-].join('\n');
+const configPath = process.env.FAKE_SYNC_CONFIG;
+const config = JSON.parse(readFileSync(configPath, 'utf8'));
+const args = process.argv.slice(2);
+const log = (entry) => appendFileSync(config.logPath, JSON.stringify(entry) + '\n');
+const FRONTMATTER_FIELDS = ['tracker_id', 'remote', 'tracker_status', 'assignee'];
+const out = (text) => writeSync(1, text);
+const fail = (text) => writeSync(2, text);
+
+function renderValue(key, value) {
+  if (value === '' || value === undefined || value === null) return null;
+  if (key === 'tracker_status') return key + ': ' + String(value);
+  return key + ': ' + JSON.stringify(String(value));
+}
+
+function ticketText(row) {
+  const lines = ['---'];
+  if (row.id !== undefined) lines.push('id: ' + row.id);
+  lines.push('type: ' + (row.type ?? 'story'));
+  lines.push('title: ' + JSON.stringify(String(row.title ?? row.file ?? row.ref)));
+  for (const key of FRONTMATTER_FIELDS) {
+    const rendered = renderValue(key, key === 'tracker_status' ? row[key] || '' : row[key]);
+    if (rendered) lines.push(rendered);
+  }
+  lines.push('---', '# ' + String(row.title ?? row.file ?? row.ref), '');
+  return lines.join('\n');
+}
+
+function editFrontmatter(path, values) {
+  const raw = readFileSync(path, 'utf8');
+  const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!match) throw new Error('ticket has no frontmatter: ' + path);
+  const newline = raw.includes('\r\n') ? '\r\n' : '\n';
+  const lines = match[1].split(/\r?\n/);
+  for (const key of FRONTMATTER_FIELDS) {
+    if (!(key in values)) continue;
+    const rendered = renderValue(key, values[key]);
+    const at = lines.findIndex((line) => line.startsWith(key + ':'));
+    if (rendered === null) {
+      if (at >= 0) lines.splice(at, 1);
+    } else if (at >= 0) {
+      lines[at] = rendered;
+    } else {
+      lines.push(rendered);
+    }
+  }
+  const next =
+    raw.slice(0, match.index) +
+    '---' +
+    newline +
+    lines.join(newline) +
+    newline +
+    '---' +
+    raw.slice(match.index + match[0].length);
+  writeFileSync(path, next);
+}
+
+if (args.includes('--no-project')) {
+  out(JSON.stringify({ tickets: config.store }));
+  process.exit(0);
+}
+if (args.some((arg) => arg.endsWith('resolve_config.py'))) {
+  out(JSON.stringify({ 'core.output_folder': config.outputFolder }));
+  process.exit(0);
+}
+const ticketsAt = args.findIndex((arg) => arg.endsWith('tickets.py'));
+if (ticketsAt >= 0) {
+  const rest = args.slice(ticketsAt + 1);
+  const statusAt = rest.indexOf('status');
+  const mirrorAt = rest.indexOf('mirror');
+  if (statusAt >= 0) {
+    const container = rest[statusAt + 1];
+    log({ cmd: 'tickets.py', args: rest.slice(statusAt) });
+    if (config.failStatus) {
+      fail('simulated tickets.py status failure\n');
+      process.exit(1);
+    }
+    out(JSON.stringify(container ? { tickets: config.tickets[container] ?? [] } : config.active));
+    process.exit(0);
+  }
+  if (mirrorAt >= 0) {
+    const container = rest[mirrorAt + 1];
+    const items = JSON.parse(readFileSync(0, 'utf8'));
+    log({ cmd: 'tickets.py', args: rest.slice(mirrorAt), items });
+    const containerName = basename(container);
+    if (
+      (config.failMirrorContainers ?? []).some(
+        (name) => name === containerName || name === container,
+      )
+    ) {
+      fail('simulated tickets.py mirror failure for ' + containerName + '\n');
+      process.exit(1);
+    }
+    const rows = config.tickets[container] ?? config.active.tickets ?? [];
+    const mirrored = [];
+    for (const item of items) {
+      const row =
+        rows.find((candidate) => candidate.ref === item.ref) ??
+        rows.find((candidate) => String(candidate.tracker_id ?? '') === String(item.tracker_id ?? ''));
+      if (!row) continue;
+      const path = config.filePaths?.[container + '\u0000' + row.ref];
+      if (!path) {
+        fail('missing fixture path for ' + containerName + '/' + row.ref + '\n');
+        process.exit(1);
+      }
+      const pulled = !row.file;
+      const values = {};
+      for (const key of FRONTMATTER_FIELDS) {
+        if (item[key] !== undefined) {
+          values[key] = item[key];
+          row[key] = item[key];
+        }
+      }
+      if (item.tracker_status !== undefined) row.state = item.tracker_status;
+      if (pulled) {
+        writeFileSync(path, ticketText(row));
+        row.file = basename(path);
+      } else {
+        editFrontmatter(path, values);
+      }
+      if (config.mirrorChmod !== null && config.mirrorChmod !== undefined) {
+        chmodSync(path, config.mirrorChmod);
+      }
+      mirrored.push({ ref: row.ref, file: row.file, pulled });
+    }
+    if (config.failMirrorAfterWrite) {
+      fail('simulated partial tickets.py mirror failure for ' + containerName + '\n');
+      process.exit(1);
+    }
+    for (const [file, text] of Object.entries(config.mirrorExtraWrites ?? {})) {
+      writeFileSync(file, text);
+    }
+    for (const file of config.replaceWithDirectory ?? []) {
+      unlinkSync(file);
+      mkdirSync(file, { recursive: true });
+    }
+    for (const [file, target] of Object.entries(config.replaceWithSymlink ?? {})) {
+      unlinkSync(file);
+      symlinkSync(target, file);
+    }
+    if (config.active && basename(container) === config.active.folder) {
+      config.active.tickets = rows;
+    }
+    writeFileSync(configPath, JSON.stringify(config, null, 2));
+    out(JSON.stringify({ mirrored }));
+    process.exit(0);
+  }
+}
+fail('unexpected fake uv invocation: ' + JSON.stringify(args) + '\n');
+process.exit(1);
+`;
+
+const FAKE_GH = String.raw`#!/usr/bin/env node
+import { appendFileSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
+
+const configPath = process.env.FAKE_SYNC_CONFIG;
+const config = JSON.parse(readFileSync(configPath, 'utf8'));
+const args = process.argv.slice(2);
+const log = (entry) => appendFileSync(config.logPath, JSON.stringify(entry) + '\n');
+const persist = () => writeFileSync(configPath, JSON.stringify(config, null, 2));
+const out = (text) => writeSync(1, text);
+const fail = (text) => writeSync(2, text);
+
+function flagValues(flag) {
+  const values = [];
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === flag && args[index + 1] !== undefined) values.push(args[index + 1]);
+  }
+  return values;
+}
+
+if (args[0] === 'issue' && args[1] === 'list') {
+  log({ cmd: 'gh', args });
+  out(JSON.stringify(config.issues));
+  process.exit(0);
+}
+if (args[0] === 'issue' && args[1] === 'view') {
+  const number = Number(args[2]);
+  log({ cmd: 'gh', args });
+  const issue = config.issues.find((entry) => entry.number === number);
+  if (!issue) {
+    const failure = config.issueViewError ?? 'GraphQL: Could not resolve to an Issue with the number of ' + number + '. (repository.issue)';
+    fail(failure + String.fromCharCode(10));
+    process.exit(1);
+  }
+  out(JSON.stringify(issue));
+  process.exit(0);
+}
+if (args[0] === 'issue' && args[1] === 'edit') {
+  const number = Number(args[2]);
+  const shouldFail =
+    config.failLabelEdit === true ||
+    (config.failLabelEdits ?? []).some((entry) => Number(entry) === number);
+  log({ cmd: 'gh', args });
+  if (shouldFail) {
+    const failure =
+      config.labelEditError ?? 'HTTP 500: simulated label edit failure for #' + number;
+    fail(failure + String.fromCharCode(10));
+    process.exit(1);
+  }
+  const issue = config.issues.find((entry) => entry.number === number);
+  if (issue) {
+    const removed = new Set(flagValues('--remove-label').map((name) => name.toLowerCase()));
+    const kept = (issue.labels ?? []).filter((label) => !removed.has(label.name.toLowerCase()));
+    for (const name of flagValues('--add-label')) {
+      if (!kept.some((label) => label.name.toLowerCase() === name.toLowerCase())) {
+        kept.push({ name });
+      }
+    }
+    issue.labels = kept;
+    persist();
+  }
+  process.exit(0);
+}
+if (args[0] === 'repo' && args[1] === 'view') {
+  log({ cmd: 'gh', args });
+  out(JSON.stringify(config.repo));
+  process.exit(0);
+}
+if (args[0] === 'api' && args[1] === 'graphql') {
+  log({ cmd: 'gh', args });
+  const at = args.indexOf('-F');
+  const number = at >= 0 ? args[at + 1].replace(/^num=/, '') : '';
+  const pr = config.mergedPrs?.[number];
+  out(pr ? String(pr) + String.fromCharCode(10) : '');
+  process.exit(0);
+}
+if (args[0] === 'label' && args[1] === 'list') {
+  log({ cmd: 'gh', args });
+  out(JSON.stringify((config.labels ?? []).map((name) => ({ name }))));
+  process.exit(0);
+}
+if (args[0] === 'label' && args[1] === 'create') {
+  const name = args[2];
+  log({ cmd: 'gh', args });
+  if (name && !(config.labels ?? []).some((label) => label.toLowerCase() === name.toLowerCase())) {
+    config.labels = [...(config.labels ?? []), name];
+    persist();
+  }
+  process.exit(0);
+}
+fail('unexpected fake gh invocation: ' + JSON.stringify(args) + '\n');
+process.exit(1);
+`;
+
+function spawnCaptured(command, args, { cwd, env = process.env, captureDir = cwd }) {
+  const tag = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const outPath = join(captureDir, `.capture-${tag}.out`);
+  const errPath = join(captureDir, `.capture-${tag}.err`);
+  const outFd = openSync(outPath, 'w');
+  const errFd = openSync(errPath, 'w');
+  try {
+    const result = spawnSync(command, args, {
+      cwd,
+      env,
+      stdio: ['ignore', outFd, errFd],
+    });
+    return {
+      status: result.status,
+      signal: result.signal,
+      stdout: readFileSync(outPath, 'utf-8'),
+      stderr: readFileSync(errPath, 'utf-8'),
+    };
+  } finally {
+    closeSync(outFd);
+    closeSync(errFd);
+  }
+}
+
+function fixtureTicketText(row) {
+  const lines = ['---'];
+  if (row.id !== undefined) lines.push(`id: ${row.id}`);
+  lines.push(`type: ${row.type ?? 'story'}`);
+  lines.push(`title: ${JSON.stringify(String(row.title ?? row.file ?? row.ref))}`);
+  lines.push(`tracker_id: ${JSON.stringify(String(row.tracker_id ?? ''))}`);
+  lines.push(`tracker_status: ${row.tracker_status || '""'}`);
+  lines.push(`assignee: ${JSON.stringify(String(row.assignee ?? ''))}`);
+  if (row.remote) lines.push(`remote: ${JSON.stringify(String(row.remote))}`);
+  lines.push('---', `# ${row.title ?? row.file ?? row.ref}`, '');
+  return lines.join('\n');
+}
 
 function cliFixture({
   tickets,
+  containers,
   issues = [],
   mergedPrs = {},
   store = { store: 'github' },
   labels = [],
+  failMirrorContainers = [],
+  failLabelEdit = false,
+  failLabelEdits = [],
+  mirrorChmod = null,
+  failStatus = false,
 }) {
   const root = mkdtempSync(join(tmpdir(), 'bmad-gh-cli-'));
   const project = join(root, 'project');
   const bin = join(root, 'bin');
   const output = join(project, '_bmad-output');
-  const container = join(output, 'initiative-shop');
-  const ticketDir = join(container, 'tickets', 'epic-cart', 'tickets');
 
   mkdirSync(join(project, '_bmad/scripts'), { recursive: true });
   mkdirSync(join(project, '_bmad/method/scripts'), { recursive: true });
-  mkdirSync(ticketDir, { recursive: true });
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(project, '_bmad/scripts/resolve_config.py'), '');
   writeFileSync(join(project, '_bmad/method/scripts/tickets.py'), '');
-  writeFileSync(join(container, 'initiative-shop.md'), '---\ntype: initiative\n---\n');
 
-  const rows = tickets.map((ticket) => {
-    writeFileSync(join(ticketDir, ticket.file), '---\ntype: story\n---\n');
-    return { container, epic: 'epic-cart', assignee: '', ...ticket };
-  });
+  const specs = containers ?? [{ name: 'initiative-shop', epic: 'epic-cart', tickets }];
+  const ticketPaths = {};
+  const containerDirs = {};
+  const rowsByContainer = {};
+  const filePaths = {};
+  let active = null;
+  let defaultContainer = null;
+
+  for (const spec of specs) {
+    const name = spec.name;
+    const isBacklog = name === 'backlog';
+    const containerDir = join(output, name);
+    const epic = isBacklog ? 'backlog' : (spec.epic ?? name);
+    const ticketDir = isBacklog
+      ? containerDir
+      : spec.epic
+        ? join(containerDir, 'tickets', spec.epic, 'tickets')
+        : join(containerDir, 'tickets');
+    mkdirSync(containerDir, { recursive: true });
+    if (!isBacklog) {
+      writeFileSync(
+        join(containerDir, `${name}.md`),
+        `---\ntype: ${name.startsWith('epic-') ? 'epic' : 'initiative'}\n---\n`,
+      );
+    }
+    mkdirSync(ticketDir, { recursive: true });
+    containerDirs[name] = containerDir;
+    defaultContainer ??= containerDir;
+    const rows = (spec.tickets ?? []).map((ticket) => {
+      const { pullFile, ...rest } = ticket;
+      const row = { container: containerDir, epic, assignee: '', ...rest };
+      const pulled = ticket.file === null && pullFile;
+      const fileName = pulled ? pullFile : (ticket.file ?? `story-${ticket.ref}.md`);
+      const path = join(ticketDir, fileName);
+      row.file = pulled ? null : fileName;
+      filePaths[`${containerDir}\u0000${ticket.ref}`] = path;
+      ticketPaths[name] ??= {};
+      ticketPaths[name][ticket.ref] = path;
+      ticketPaths[name][fileName] = path;
+      if (!pulled) writeFileSync(path, fixtureTicketText(row));
+      return row;
+    });
+    rowsByContainer[containerDir] = rows;
+    if (!active && !isBacklog) active = { folder: name, tickets: rows };
+  }
 
   const configPath = join(root, 'fixture.json');
   const logPath = join(root, 'calls.jsonl');
   const config = {
     outputFolder: output,
     store,
-    active: { folder: 'initiative-shop', tickets: rows },
-    tickets: { [container]: rows },
+    active: active ?? { folder: specs[0]?.name ?? 'initiative-shop', tickets: [] },
+    tickets: rowsByContainer,
+    filePaths,
     issues,
     mergedPrs,
     labels,
+    failMirrorContainers,
+    failLabelEdit,
+    failLabelEdits,
+    mirrorChmod,
+    failStatus,
     repo: { owner: { login: 'acme' }, name: 'shop' },
     logPath,
   };
@@ -827,25 +1075,54 @@ function cliFixture({
     }
   };
   const run = (args) =>
-    spawnSync(process.execPath, [SCRIPT, ...args], {
+    spawnCaptured(process.execPath, [SCRIPT, ...args], {
       cwd: project,
       env: {
         ...process.env,
         PATH: [bin, process.env.PATH].join(delimiter),
         FAKE_SYNC_CONFIG: configPath,
       },
-      encoding: 'utf-8',
+      captureDir: root,
     });
+  const ticketPath = (containerName, key) => ticketPaths[containerName]?.[key];
 
-  return { root, project, output, container, configPath, readConfig, calls, run };
+  return {
+    root,
+    project,
+    output,
+    container: defaultContainer,
+    containers: containerDirs,
+    configPath,
+    readConfig,
+    calls,
+    run,
+    ticketPath,
+  };
 }
 
 describe('sync CLI', () => {
   const cleanup = [];
+  const PLAN_FIELDS = ['synced', 'needs_decision', 'missing_issues', 'changed_files'];
   const make = (options) => {
     const fixture = cliFixture(options);
     cleanup.push(fixture.root);
     return fixture;
+  };
+  const git = (fixture, args) =>
+    spawnCaptured('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], {
+      cwd: fixture.project,
+      captureDir: fixture.root,
+    });
+  const initGit = (fixture) => {
+    expect(git(fixture, ['init', '-q']).status, fixture.root).toBe(0);
+    expect(git(fixture, ['add', '-A']).status, fixture.root).toBe(0);
+    expect(git(fixture, ['commit', '-qm', 'baseline']).status, fixture.root).toBe(0);
+  };
+  const expectPlanContract = (report) => {
+    for (const key of PLAN_FIELDS) {
+      expect(report, key).toHaveProperty(key);
+      expect(Array.isArray(report[key]), key).toBe(true);
+    }
   };
 
   afterEach(() => {
@@ -989,6 +1266,7 @@ describe('sync CLI', () => {
     const report = JSON.parse(result.stdout);
     expect(report.issue).toBe(11);
     expect(report.skipped).toContain('acme/planning');
+    expectPlanContract(report);
     expect(fixture.calls()).toEqual([]);
   });
 
@@ -1174,13 +1452,57 @@ describe('sync CLI', () => {
     ).toBe(true);
   });
 
+  it('--adopt-v2 rolls back adopted ticket bytes when the label edit fails', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '',
+          tracker_status: 'backlog',
+          state: 'backlog',
+        },
+      ],
+      issues: [openIssue(11, 'enhancement', 'status:in-progress')],
+      labels: ['story'],
+      failLabelEdits: [11],
+    });
+    const mapPath = join(fixture.root, 'github-issue-map.json');
+    writeFileSync(
+      mapPath,
+      JSON.stringify({
+        '1-1': { number: 11, url: 'https://github.com/acme/shop/issues/11' },
+      }),
+    );
+    const file = fixture.ticketPath('initiative-shop', '1.1');
+    const before = readFileSync(file);
+
+    const result = fixture.run(['--adopt-v2', mapPath]);
+    expect(result.status, result.stderr).toBe(1);
+    const report = JSON.parse(result.stdout);
+    const relativeFile = relative(fixture.project, file);
+    expect(report.status).toBe('failed');
+    expect(report.retryable).toBe(true);
+    expect(report.error.phase).toBe('labels');
+    expect(report.error.message).toContain('simulated label edit failure for #11');
+    expect(report.error.rollback).toEqual({
+      restored_files: [relativeFile],
+      removed_files: [],
+      unrestored_files: [],
+      errors: [],
+    });
+    expect(report.changed_files).toEqual([]);
+    expect(readFileSync(file).equals(before)).toBe(true);
+  });
+
   it('fails clearly when BMad v7 is not installed', () => {
     const root = mkdtempSync(join(tmpdir(), 'bmad-gh-no-v7-'));
     cleanup.push(root);
 
-    const result = spawnSync(process.execPath, [SCRIPT], {
+    const result = spawnCaptured(process.execPath, [SCRIPT], {
       cwd: root,
-      encoding: 'utf-8',
+      captureDir: root,
     });
     expect(result.status).toBe(1);
     expect(result.stdout).toBe('');
@@ -1209,6 +1531,7 @@ describe('sync CLI', () => {
     const report = JSON.parse(single.stdout);
     expect(report.store).toBe('repo');
     expect(report.skipped).toContain('not "github"');
+    expectPlanContract(report);
     expect(fixture.calls()).toEqual([]);
 
     const full = fixture.run([]);
@@ -1274,8 +1597,583 @@ describe('sync CLI', () => {
     writeFileSync(failingFixture.configPath, JSON.stringify(config, null, 2));
     const failed = failingFixture.run(['--issue', '11']);
     expect(failed.status).toBe(1);
-    expect(failed.stdout).toBe('');
     expect(failed.stderr).toContain('HTTP 401: Bad credentials');
+    const failedReport = JSON.parse(failed.stdout);
+    expect(failedReport.status).toBe('failed');
+    expect(failedReport.retryable).toBe(true);
+    expect(failedReport.error.phase).toBe('github');
+    expect(failedReport.error.message).toContain('HTTP 401: Bad credentials');
+    expect(failedReport.error.rollback).toEqual({
+      restored_files: [],
+      removed_files: [],
+      unrestored_files: [],
+      errors: [],
+    });
+    expectPlanContract(failedReport);
+    expect(failedReport).toMatchObject({
+      synced: [],
+      needs_decision: [],
+      missing_issues: [],
+      changed_files: [],
+    });
+  });
+
+  it('restores earlier container writes and removes pulled files when a later mirror fails', () => {
+    const fixture = make({
+      containers: [
+        {
+          name: 'initiative-alpha',
+          epic: 'epic-alpha',
+          tickets: [
+            {
+              ref: '1.1',
+              file: 'story-1-1.md',
+              title: 'Alpha one',
+              tracker_id: '11',
+              tracker_status: 'backlog',
+              state: 'backlog',
+            },
+            {
+              ref: '1.2',
+              file: null,
+              pullFile: 'story-1-2.md',
+              title: 'Alpha two',
+              tracker_id: '12',
+              tracker_status: 'backlog',
+              state: 'backlog',
+            },
+            {
+              ref: '1.3',
+              file: 'story-1-3.md',
+              title: 'Alpha three',
+              tracker_id: '13',
+              tracker_status: 'backlog',
+              state: 'backlog',
+            },
+          ],
+        },
+        {
+          name: 'initiative-beta',
+          epic: 'epic-beta',
+          tickets: [
+            {
+              ref: '2.1',
+              file: 'story-2-1.md',
+              title: 'Beta one',
+              tracker_id: '21',
+              tracker_status: 'backlog',
+              state: 'backlog',
+            },
+          ],
+        },
+      ],
+      issues: [
+        openIssue(11, 'in-progress'),
+        openIssue(12, 'review'),
+        openIssue(13, 'backlog'),
+        openIssue(21, 'in-progress'),
+      ],
+      failMirrorContainers: ['initiative-beta'],
+      mirrorChmod: 0o600,
+    });
+    const alphaFile = fixture.ticketPath('initiative-alpha', '1.1');
+    const alphaPulled = fixture.ticketPath('initiative-alpha', '1.2');
+    const alphaUnrelated = fixture.ticketPath('initiative-alpha', '1.3');
+    const betaFile = fixture.ticketPath('initiative-beta', '2.1');
+    const concurrent = '---\nconcurrent: edit\n---\n';
+    const config = fixture.readConfig();
+    config.mirrorExtraWrites = { [alphaUnrelated]: concurrent };
+    writeFileSync(fixture.configPath, JSON.stringify(config, null, 2));
+    chmodSync(alphaFile, 0o640);
+    const alphaMode = statSync(alphaFile).mode & 0o777;
+    const alphaBefore = readFileSync(alphaFile);
+    const betaBefore = readFileSync(betaFile);
+    expect(existsSync(alphaPulled)).toBe(false);
+
+    const result = fixture.run([]);
+    expect(result.status, result.stderr).toBe(1);
+    const report = JSON.parse(result.stdout);
+    expect(report.status).toBe('failed');
+    expect(report.retryable).toBe(true);
+    expect(report.error.phase).toBe('write_files');
+    expect(report.error.message).toContain('initiative-beta');
+    expect(report.error.rollback).toEqual({
+      restored_files: [relative(fixture.project, alphaFile)],
+      removed_files: [relative(fixture.project, alphaPulled)],
+      unrestored_files: [],
+      errors: [],
+    });
+    expectPlanContract(report);
+    expect(report.changed_files).toEqual([]);
+    expect(readFileSync(alphaFile).equals(alphaBefore)).toBe(true);
+    expect(statSync(alphaFile).mode & 0o777).toBe(alphaMode);
+    expect(readFileSync(betaFile).equals(betaBefore)).toBe(true);
+    expect(readFileSync(alphaUnrelated, 'utf8')).toBe(concurrent);
+    expect(existsSync(alphaPulled)).toBe(false);
+    expect(result.stderr).toContain('simulated tickets.py mirror failure for initiative-beta');
+
+    const mirrorCalls = fixture
+      .calls()
+      .filter((call) => call.cmd === 'tickets.py' && call.args[0] === 'mirror')
+      .map((call) => call.args[1].split('/').pop());
+    expect(mirrorCalls).toEqual(['initiative-alpha', 'initiative-beta']);
+    expect(
+      fixture
+        .calls()
+        .some((call) => call.cmd === 'gh' && call.args[0] === 'issue' && call.args[1] === 'edit'),
+    ).toBe(false);
+  });
+
+  it('restores a targeted ticket when mirror fails after writing it', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'backlog',
+          state: 'backlog',
+        },
+      ],
+      issues: [openIssue(11, 'in-progress')],
+      mirrorChmod: 0o600,
+    });
+    const file = fixture.ticketPath('initiative-shop', '1.1');
+    chmodSync(file, 0o640);
+    const before = readFileSync(file);
+    const config = fixture.readConfig();
+    config.failMirrorAfterWrite = true;
+    writeFileSync(fixture.configPath, JSON.stringify(config, null, 2));
+
+    const result = fixture.run([]);
+    expect(result.status, result.stderr).toBe(1);
+    const report = JSON.parse(result.stdout);
+    expect(report.status).toBe('failed');
+    expect(report.error.phase).toBe('write_files');
+    expect(report.error.rollback).toEqual({
+      restored_files: [relative(fixture.project, file)],
+      removed_files: [],
+      unrestored_files: [],
+      errors: [],
+    });
+    expect(report.changed_files).toEqual([]);
+    expect(readFileSync(file).equals(before)).toBe(true);
+    expect(statSync(file).mode & 0o777).toBe(0o640);
+  });
+
+  it('removes a pulled file when mirror fails after writing it', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'backlog',
+          state: 'backlog',
+        },
+        {
+          ref: '1.2',
+          file: null,
+          pullFile: 'story-1-2.md',
+          title: 'Checkout',
+          tracker_id: '12',
+          tracker_status: 'backlog',
+          state: 'backlog',
+        },
+      ],
+      issues: [openIssue(11, 'in-progress'), openIssue(12, 'review')],
+      mirrorChmod: 0o600,
+    });
+    const file = fixture.ticketPath('initiative-shop', '1.1');
+    const pulled = fixture.ticketPath('initiative-shop', '1.2');
+    const before = readFileSync(file);
+    const config = fixture.readConfig();
+    config.failMirrorAfterWrite = true;
+    writeFileSync(fixture.configPath, JSON.stringify(config, null, 2));
+    expect(existsSync(pulled)).toBe(false);
+
+    const result = fixture.run([]);
+    expect(result.status, result.stderr).toBe(1);
+    const report = JSON.parse(result.stdout);
+    expect(report.status).toBe('failed');
+    expect(report.retryable).toBe(true);
+    expect(report.error.phase).toBe('write_files');
+    expect(report.error.rollback).toEqual({
+      restored_files: [relative(fixture.project, file)],
+      removed_files: [relative(fixture.project, pulled)],
+      unrestored_files: [],
+      errors: [],
+    });
+    expectPlanContract(report);
+    expect(report.changed_files).toEqual([]);
+    expect(readFileSync(file).equals(before)).toBe(true);
+    expect(existsSync(pulled)).toBe(false);
+  });
+
+  it('reports a retryable read_tickets failure when status cannot be read', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'backlog',
+          state: 'backlog',
+        },
+      ],
+      issues: [openIssue(11, 'in-progress')],
+    });
+    const file = fixture.ticketPath('initiative-shop', '1.1');
+    const before = readFileSync(file);
+    const config = fixture.readConfig();
+    config.failStatus = true;
+    writeFileSync(fixture.configPath, JSON.stringify(config, null, 2));
+
+    const result = fixture.run([]);
+    expect(result.status, result.stderr).toBe(1);
+    const report = JSON.parse(result.stdout);
+    expect(report.status).toBe('failed');
+    expect(report.retryable).toBe(true);
+    expect(report.error.phase).toBe('read_tickets');
+    expect(report.error.message).toContain('simulated tickets.py status failure');
+    expect(report.error.rollback).toEqual({
+      restored_files: [],
+      removed_files: [],
+      unrestored_files: [],
+      errors: [],
+    });
+    expectPlanContract(report);
+    expect(report.changed_files).toEqual([]);
+    expect(readFileSync(file).equals(before)).toBe(true);
+  });
+
+  it('refuses to roll back a ticket path replaced by a symlink', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+        },
+      ],
+      issues: [closedIssue(11, 'COMPLETED', 'review')],
+      mergedPrs: { 11: 42 },
+      failLabelEdits: [11],
+    });
+    const file = fixture.ticketPath('initiative-shop', '1.1');
+    const target = join(fixture.root, 'outside-target.txt');
+    writeFileSync(target, 'outside target\n');
+    chmodSync(target, 0o640);
+    const targetBytes = readFileSync(target);
+    const config = fixture.readConfig();
+    config.replaceWithSymlink = { [file]: target };
+    writeFileSync(fixture.configPath, JSON.stringify(config, null, 2));
+
+    const result = fixture.run([]);
+    expect(result.status, result.stderr).toBe(1);
+    const report = JSON.parse(result.stdout);
+    const relativeFile = relative(fixture.project, file);
+    expect(report.status).toBe('failed');
+    expect(report.error.phase).toBe('labels');
+    expect(lstatSync(file).isSymbolicLink()).toBe(true);
+    expect(report.error.rollback.restored_files).toEqual([]);
+    expect(report.error.rollback.removed_files).toEqual([]);
+    expect(report.error.rollback.unrestored_files).toEqual([relativeFile]);
+    expect(report.error.rollback.errors).toHaveLength(1);
+    expect(report.error.rollback.errors[0]).toContain(relativeFile);
+    expect(report.error.rollback.errors[0]).toMatch(/symlink/i);
+    expect(report.retryable).toBe(false);
+    expect(report.changed_files).toEqual([relativeFile]);
+    expect(readFileSync(target).equals(targetBytes)).toBe(true);
+    expect(statSync(target).mode & 0o777).toBe(0o640);
+  });
+
+  it('restores written ticket files when GitHub label cleanup fails', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+        },
+      ],
+      issues: [closedIssue(11, 'COMPLETED', 'review')],
+      mergedPrs: { 11: 42 },
+      failLabelEdits: [11],
+    });
+    const file = fixture.ticketPath('initiative-shop', '1.1');
+    const before = readFileSync(file);
+
+    const result = fixture.run([]);
+    expect(result.status, result.stderr).toBe(1);
+    const report = JSON.parse(result.stdout);
+    expect(report.status).toBe('failed');
+    expect(report.retryable).toBe(true);
+    expect(report.error.phase).toBe('labels');
+    expect(report.error.message).toContain('simulated label edit failure for #11');
+    expect(report.error.rollback).toEqual({
+      restored_files: [relative(fixture.project, file)],
+      removed_files: [],
+      unrestored_files: [],
+      errors: [],
+    });
+    expectPlanContract(report);
+    expect(report.changed_files).toEqual([]);
+    expect(readFileSync(file).equals(before)).toBe(true);
+    expect(
+      fixture
+        .readConfig()
+        .issues.find((issue) => issue.number === 11)
+        .labels.map((label) => label.name),
+    ).toContain('review');
+    expect(result.stderr).toContain('simulated label edit failure for #11');
+    const calls = fixture.calls();
+    expect(calls.some((call) => call.cmd === 'tickets.py' && call.args[0] === 'mirror')).toBe(true);
+    expect(
+      calls.some(
+        (call) => call.cmd === 'gh' && call.args[0] === 'issue' && call.args[1] === 'edit',
+      ),
+    ).toBe(true);
+  });
+
+  it('reports ticket files that rollback could not restore in changed_files', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+        },
+      ],
+      issues: [closedIssue(11, 'COMPLETED', 'review')],
+      mergedPrs: { 11: 42 },
+      failLabelEdits: [11],
+    });
+    const file = fixture.ticketPath('initiative-shop', '1.1');
+    const config = fixture.readConfig();
+    config.replaceWithDirectory = [file];
+    writeFileSync(fixture.configPath, JSON.stringify(config, null, 2));
+
+    const result = fixture.run([]);
+    expect(result.status, result.stderr).toBe(1);
+    const report = JSON.parse(result.stdout);
+    const relativeFile = relative(fixture.project, file);
+    expect(report.status).toBe('failed');
+    expect(report.error.phase).toBe('labels');
+    expect(report.retryable).toBe(false);
+    expect(report.error.rollback.unrestored_files).toEqual([relativeFile]);
+    expect(report.error.rollback.errors).toHaveLength(1);
+    expect(report.error.rollback.errors[0]).toContain(relativeFile);
+    expect(report.changed_files).toEqual([relativeFile]);
+  });
+
+  it('is idempotent on a second run with the same remote state', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'backlog',
+          state: 'backlog',
+        },
+        {
+          ref: '1.2',
+          file: 'story-1-2.md',
+          title: 'Checkout',
+          tracker_id: '12',
+          tracker_status: 'review',
+          state: 'review',
+        },
+      ],
+      issues: [openIssue(11, 'in-progress'), closedIssue(12, 'COMPLETED', 'review')],
+      mergedPrs: { 12: 77 },
+    });
+    const file11 = fixture.ticketPath('initiative-shop', '1.1');
+    const file12 = fixture.ticketPath('initiative-shop', '1.2');
+
+    const first = fixture.run([]);
+    expect(first.status, first.stderr).toBe(0);
+    const firstReport = JSON.parse(first.stdout);
+    expect(firstReport.synced.map((entry) => entry.ref)).toEqual(['1.1', '1.2']);
+    expect(firstReport.changed_files).toHaveLength(2);
+    const bytes11 = readFileSync(file11);
+    const bytes12 = readFileSync(file12);
+    const callsAfterFirst = fixture.calls().length;
+
+    const second = fixture.run([]);
+    expect(second.status, second.stderr).toBe(0);
+    const secondReport = JSON.parse(second.stdout);
+    expect(secondReport.synced).toEqual([]);
+    expect(secondReport.changed_files).toEqual([]);
+    expect(secondReport.needs_decision).toEqual([]);
+    expect(secondReport.missing_issues).toEqual([]);
+    expect(secondReport.labels_cleaned).toEqual([]);
+    expect(readFileSync(file11).equals(bytes11)).toBe(true);
+    expect(readFileSync(file12).equals(bytes12)).toBe(true);
+
+    const secondCalls = fixture.calls().slice(callsAfterFirst);
+    expect(secondCalls.some((call) => call.cmd === 'tickets.py' && call.args[0] === 'mirror')).toBe(
+      false,
+    );
+    expect(
+      secondCalls.some(
+        (call) => call.cmd === 'gh' && call.args[0] === 'issue' && call.args[1] === 'edit',
+      ),
+    ).toBe(false);
+  });
+
+  it('plans the same sync on dry-run and write-back without dry-run side effects', () => {
+    const scenario = () => ({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'backlog',
+          state: 'backlog',
+        },
+        {
+          ref: '1.2',
+          file: 'story-1-2.md',
+          title: 'Checkout',
+          tracker_id: '12',
+          tracker_status: 'review',
+          state: 'review',
+        },
+        {
+          ref: '1.3',
+          file: 'story-1-3.md',
+          title: 'Manual close',
+          tracker_id: '13',
+          tracker_status: 'review',
+          state: 'review',
+        },
+        {
+          ref: '1.4',
+          file: 'story-1-4.md',
+          title: 'Missing issue',
+          tracker_id: '99',
+          tracker_status: 'backlog',
+          state: 'backlog',
+        },
+      ],
+      issues: [
+        openIssue(11, 'in-progress'),
+        closedIssue(12, 'COMPLETED', 'review'),
+        closedIssue(13, 'COMPLETED', 'review'),
+      ],
+      mergedPrs: { 12: 55 },
+    });
+    const dryFixture = make(scenario());
+    initGit(dryFixture);
+    const refs = ['1.1', '1.2', '1.3', '1.4'];
+    const beforeBytes = Object.fromEntries(
+      refs.map((ref) => [ref, readFileSync(dryFixture.ticketPath('initiative-shop', ref))]),
+    );
+    const beforeHead = git(dryFixture, ['rev-parse', 'HEAD']).stdout.trim();
+    const beforeIssues = dryFixture.readConfig().issues;
+
+    const dry = dryFixture.run(['--dry-run']);
+    expect(dry.status, dry.stderr).toBe(0);
+    const dryReport = JSON.parse(dry.stdout);
+    expect(git(dryFixture, ['status', '--porcelain']).stdout).toBe('');
+    expect(git(dryFixture, ['rev-parse', 'HEAD']).stdout.trim()).toBe(beforeHead);
+    for (const ref of refs) {
+      expect(
+        readFileSync(dryFixture.ticketPath('initiative-shop', ref)).equals(beforeBytes[ref]),
+      ).toBe(true);
+    }
+    expect(dryFixture.readConfig().issues).toEqual(beforeIssues);
+    const dryCalls = dryFixture.calls();
+    expect(dryCalls.some((call) => call.cmd === 'tickets.py' && call.args[0] === 'mirror')).toBe(
+      false,
+    );
+    expect(
+      dryCalls.some(
+        (call) => call.cmd === 'gh' && call.args[0] === 'issue' && call.args[1] === 'edit',
+      ),
+    ).toBe(false);
+
+    const writeFixture = make(scenario());
+    const write = writeFixture.run([]);
+    expect(write.status, write.stderr).toBe(0);
+    const writeReport = JSON.parse(write.stdout);
+    for (const key of ['synced', 'needs_decision', 'missing_issues', 'labels_cleaned']) {
+      expect(writeReport[key], key).toEqual(dryReport[key]);
+    }
+    expect(dryReport.synced.map((entry) => entry.ref)).toEqual(['1.1', '1.2']);
+    expect(dryReport.needs_decision).toEqual([
+      { ref: '1.3', title: 'Manual close', tracker_id: '13' },
+    ]);
+    expect(dryReport.missing_issues).toEqual([
+      { ref: '1.4', title: 'Missing issue', tracker_id: '99' },
+    ]);
+    expect(dryReport.labels_cleaned).toEqual([12]);
+    expect(dryReport.changed_files).toEqual([]);
+    expect(writeReport.changed_files).toHaveLength(2);
+  });
+
+  it('keeps the four plan fields at the top level of dry-run and write-back reports', () => {
+    const scenario = {
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'backlog',
+          state: 'backlog',
+        },
+        {
+          ref: '1.2',
+          file: 'story-1-2.md',
+          title: 'Manual close',
+          tracker_id: '12',
+          tracker_status: 'review',
+          state: 'review',
+        },
+        {
+          ref: '1.3',
+          file: 'story-1-3.md',
+          title: 'Missing issue',
+          tracker_id: '99',
+          tracker_status: 'backlog',
+          state: 'backlog',
+        },
+      ],
+      issues: [openIssue(11, 'in-progress'), closedIssue(12, 'COMPLETED', 'review')],
+    };
+    const dryFixture = make(scenario);
+    const writeFixture = make(scenario);
+
+    const dry = dryFixture.run(['--dry-run']);
+    expect(dry.status, dry.stderr).toBe(0);
+    const dryReport = JSON.parse(dry.stdout);
+    const write = writeFixture.run([]);
+    expect(write.status, write.stderr).toBe(0);
+    const writeReport = JSON.parse(write.stdout);
+
+    expectPlanContract(dryReport);
+    expectPlanContract(writeReport);
+    expect(dryReport.needs_decision).toHaveLength(1);
+    expect(dryReport.missing_issues).toHaveLength(1);
+    expect(dryReport.changed_files).toEqual([]);
+    expect(writeReport.changed_files).toHaveLength(1);
   });
 
   it('passes the configured issues repository to gh and the GraphQL timeline lookup', () => {

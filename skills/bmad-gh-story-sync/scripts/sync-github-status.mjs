@@ -32,7 +32,16 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -136,9 +145,18 @@ function ticketsDir(dir) {
  * A ticket's leaf file. `epic` is the folder name `tickets.py status` reports for the ticket: an epic
  * of `container`, or `container` itself.
  */
-function ticketFilePath(container, epic, file) {
+function ticketFileDir(container, epic) {
   const home = epic && epic !== basename(container) ? join(ticketsDir(container), epic) : container;
-  return join(ticketsDir(home), file);
+  return ticketsDir(home);
+}
+
+function ticketFilePath(container, epic, file) {
+  return join(ticketFileDir(container, epic), file);
+}
+
+function displayPath(root, file) {
+  const rel = relative(root, file);
+  return rel.startsWith('..') ? file : rel;
 }
 
 /**
@@ -415,6 +433,153 @@ function run(cmd, args, { input, ignoreError = false, notFound = null } = {}) {
   }
 }
 
+function createFileTransaction(root) {
+  const snapshots = new Map();
+  const dirSnapshots = new Map();
+  const written = new Set();
+  const snapshot = (path) => {
+    if (snapshots.has(path)) return;
+    snapshots.set(
+      path,
+      existsSync(path) ? { bytes: readFileSync(path), mode: statSync(path).mode & 0o777 } : null,
+    );
+  };
+  const snapshotDir = (dir) => {
+    if (dirSnapshots.has(dir)) return;
+    try {
+      dirSnapshots.set(dir, new Set(readdirSync(dir)));
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+      dirSnapshots.set(dir, new Set());
+    }
+  };
+  return {
+    snapshotContainer(container, rows, items) {
+      const targets = rows ?? [];
+      const byRef = new Map(targets.filter((r) => r.file).map((r) => [String(r.ref), r]));
+      const byTracker = new Map(
+        targets.filter((r) => r.file).map((r) => [String(r.tracker_id ?? '').trim(), r]),
+      );
+      const paths = new Set();
+      for (const item of items ?? []) {
+        const row =
+          item.ref !== undefined
+            ? byRef.get(String(item.ref))
+            : byTracker.get(String(item.tracker_id ?? '').trim());
+        if (!row) continue;
+        const path = ticketFilePath(container, row.epic, row.file);
+        snapshot(path);
+        paths.add(path);
+      }
+      const dirs = new Set();
+      for (const row of targets) {
+        if (!row.file) {
+          const dir = ticketFileDir(container, row.epic);
+          snapshotDir(dir);
+          dirs.add(dir);
+        }
+      }
+      return { paths: [...paths], dirs: [...dirs] };
+    },
+    markChanged(paths, dirs) {
+      for (const path of paths ?? []) {
+        const before = snapshots.get(path);
+        let now;
+        try {
+          const stat = lstatSync(path);
+          if (stat.isSymbolicLink() || !stat.isFile()) {
+            written.add(path);
+            continue;
+          }
+          now = { bytes: readFileSync(path), mode: stat.mode & 0o777 };
+        } catch (err) {
+          if (err.code !== 'ENOENT' || before !== null) written.add(path);
+          continue;
+        }
+        if (before == null || !now.bytes.equals(before.bytes) || now.mode !== before.mode) {
+          written.add(path);
+        }
+      }
+      for (const dir of dirs ?? []) {
+        const before = dirSnapshots.get(dir);
+        if (!before) continue;
+        let now;
+        try {
+          now = new Set(readdirSync(dir));
+        } catch (err) {
+          if (err.code !== 'ENOENT') throw err;
+          now = new Set();
+        }
+        for (const name of now) {
+          if (!before.has(name) && name.endsWith('.md')) {
+            const path = join(dir, name);
+            if (!snapshots.has(path)) snapshots.set(path, null);
+            written.add(path);
+          }
+        }
+      }
+    },
+    markWritten(files) {
+      for (const file of files) {
+        if (!snapshots.has(file)) snapshots.set(file, null);
+        written.add(file);
+      }
+    },
+    rollback() {
+      const restored_files = [];
+      const removed_files = [];
+      const unrestored_files = [];
+      const errors = [];
+      for (const path of written) {
+        const before = snapshots.get(path);
+        try {
+          let stat = null;
+          try {
+            stat = lstatSync(path);
+          } catch (err) {
+            if (err.code !== 'ENOENT') throw err;
+          }
+          if (stat?.isSymbolicLink()) {
+            throw new Error('refusing to restore symlinked ticket path');
+          }
+          if (before === null) {
+            if (!stat) continue;
+            unlinkSync(path);
+            removed_files.push(displayPath(root, path));
+            continue;
+          }
+          writeFileSync(path, before.bytes);
+          chmodSync(path, before.mode);
+          restored_files.push(displayPath(root, path));
+        } catch (err) {
+          const file = displayPath(root, path);
+          errors.push(`${file}: ${err.message}`);
+          unrestored_files.push(file);
+        }
+      }
+      return {
+        restored_files: restored_files.sort(),
+        removed_files: removed_files.sort(),
+        unrestored_files: unrestored_files.sort(),
+        errors,
+      };
+    },
+  };
+}
+
+function mirrorWithTransaction(bmad, tx, container, rows, items) {
+  const { paths, dirs } = tx.snapshotContainer(container, rows, items);
+  let files;
+  try {
+    files = bmad.mirror(container, rows, items);
+  } catch (err) {
+    tx.markChanged(paths, dirs);
+    throw err;
+  }
+  tx.markWritten(files);
+  return files;
+}
+
 function parseJson(text, what) {
   try {
     return JSON.parse(text);
@@ -600,7 +765,8 @@ function createGitHub(repo) {
  *
  * @returns the active initiative's folder, the mirror items, the label edits, and the files written
  */
-function adopt(bmad, github, config, mapPath, containers, report) {
+function adopt(bmad, github, config, mapPath, containers, report, tx, setPhase) {
+  setPhase('read_tickets');
   const issueMap = parseJson(readFileSync(mapPath, 'utf-8'), mapPath);
   const active = bmad.status();
   if (!Array.isArray(active.tickets)) {
@@ -632,8 +798,12 @@ function adopt(bmad, github, config, mapPath, containers, report) {
   if (items.length === 0) return adoption;
 
   if (DRY_RUN) log(`[dry-run] tickets.py mirror (${items.length} legacy v2 issues by ref)`);
-  else adoption.files = bmad.mirror(folder, active.tickets, items);
+  else {
+    setPhase('write_files');
+    adoption.files = mirrorWithTransaction(bmad, tx, folder, active.tickets, items);
+  }
 
+  setPhase('github');
   github.issues();
   for (const item of items) {
     const issue = github.issue(Number(item.tracker_id));
@@ -646,6 +816,7 @@ function adopt(bmad, github, config, mapPath, containers, report) {
     for (const e of edits)
       log(`[dry-run] #${e.number}: +${e.add.join(',')} -${e.remove.join(',')}`);
   } else if (edits.length > 0) {
+    setPhase('labels');
     github.ensureLabels([...new Set(edits.flatMap((e) => e.add))]);
     for (const e of edits) github.editLabels(e.number, e);
   }
@@ -670,9 +841,10 @@ function main() {
   const bmad = createBmad(root);
   const config = bmad.storeConfig();
   const report = { dry_run: DRY_RUN, store: config.store };
+  const emptyPlan = { synced: [], needs_decision: [], missing_issues: [], changed_files: [] };
   const skip = (reason) => {
     process.stdout.write(
-      `${JSON.stringify({ ...report, issue: single, skipped: reason }, null, 2)}\n`,
+      `${JSON.stringify({ ...report, ...emptyPlan, issue: single, skipped: reason }, null, 2)}\n`,
     );
   };
   if (config.store !== 'github') {
@@ -691,70 +863,125 @@ function main() {
 
   const github = createGitHub(config.repo);
   const accepted = new Set(options.acceptClosed);
+  const tx = createFileTransaction(root);
+  let phase = 'read_tickets';
+  let plan = null;
+  let adoption = null;
+  const setPhase = (next) => {
+    phase = next;
+  };
 
-  const outputFolder = bmad.outputFolder();
-  const containers = listContainers(outputFolder);
-  const adoption = mapPath
-    ? adopt(bmad, github, config, resolve(mapPath), containers, report)
-    : null;
-  const files = new Set(adoption?.files);
-
-  const rows = new Map(containers.map((c) => [c, bmad.status(c).tickets ?? []]));
-  const tickets = [...rows].flatMap(([container, list]) => list.map((t) => ({ ...t, container })));
-  // In a dry-run adoption the tree has no tracker_id yet: show what the real run would read.
-  if (DRY_RUN && adoption) {
-    const byRef = new Map(adoption.items.map((i) => [i.ref, i.tracker_id]));
-    for (const t of tickets) {
-      if (t.container === adoption.folder && byRef.has(t.ref)) t.tracker_id = byRef.get(t.ref);
+  try {
+    setPhase('read_tickets');
+    const outputFolder = bmad.outputFolder();
+    const containers = listContainers(outputFolder);
+    if (mapPath) {
+      adoption = adopt(bmad, github, config, resolve(mapPath), containers, report, tx, setPhase);
     }
-  }
+    const files = new Set(adoption?.files);
 
-  // A full sync lists every issue: that also shows the closed ones that are not tickets.
-  const issues = single ? new Map() : github.issues();
-  const wanted = single ? [single] : tickets.map((t) => Number(t.tracker_id)).filter((n) => n > 0);
-  for (const n of wanted) {
-    const issue = issues.get(n) ?? github.issue(n);
-    if (issue) issues.set(n, issue);
-  }
-  // The issues were read before the adoption's label moves: read them as they are (or would be) now.
-  for (const edit of adoption?.edits ?? []) {
-    if (issues.has(edit.number))
-      issues.set(edit.number, withLabelEdit(issues.get(edit.number), edit));
-  }
+    setPhase('read_tickets');
+    const rows = new Map(containers.map((c) => [c, bmad.status(c).tickets ?? []]));
+    const tickets = [...rows].flatMap(([container, list]) =>
+      list.map((t) => ({ ...t, container })),
+    );
+    // In a dry-run adoption the tree has no tracker_id yet: show what the real run would read.
+    if (DRY_RUN && adoption) {
+      const byRef = new Map(adoption.items.map((i) => [i.ref, i.tracker_id]));
+      for (const t of tickets) {
+        if (t.container === adoption.folder && byRef.has(t.ref)) t.tracker_id = byRef.get(t.ref);
+      }
+    }
 
-  const plan = planSync(tickets, issues, {
-    statusLabels: config.statusLabels,
-    mergedPrFor: (n) => github.mergedPrFor(n),
-    accepted,
-    only: single ? new Set([single]) : undefined,
-  });
+    // A full sync lists every issue: that also shows the closed ones that are not tickets.
+    setPhase('github');
+    const issues = single ? new Map() : github.issues();
+    const wanted = single
+      ? [single]
+      : tickets.map((t) => Number(t.tracker_id)).filter((n) => n > 0);
+    for (const n of wanted) {
+      const issue = issues.get(n) ?? github.issue(n);
+      if (issue) issues.set(n, issue);
+    }
+    // The issues were read before the adoption's label moves: read them as they are (or would be) now.
+    for (const edit of adoption?.edits ?? []) {
+      if (issues.has(edit.number))
+        issues.set(edit.number, withLabelEdit(issues.get(edit.number), edit));
+    }
 
-  for (const [container, items] of plan.mirror) {
-    if (DRY_RUN)
-      log(`[dry-run] tickets.py mirror ${basename(container)}: ${JSON.stringify(items)}`);
-    else for (const file of bmad.mirror(container, rows.get(container), items)) files.add(file);
-  }
-  for (const { number, labels } of plan.labelRemovals) {
-    if (DRY_RUN) log(`[dry-run] #${number}: -${labels.join(',')}`);
-    else github.editLabels(number, { remove: labels });
-  }
+    setPhase('github');
+    plan = planSync(tickets, issues, {
+      statusLabels: config.statusLabels,
+      mergedPrFor: (n) => {
+        setPhase('github');
+        return github.mergedPrFor(n);
+      },
+      accepted,
+      only: single ? new Set([single]) : undefined,
+    });
 
-  Object.assign(report, {
-    ...(single ? { issue: single } : {}),
-    output_folder: outputFolder,
-    containers: containers.map((c) => basename(c)),
-    synced: plan.synced,
-    needs_decision: plan.needsDecision,
-    missing_issues: plan.missing,
-    labels_cleaned: plan.labelRemovals.map((r) => r.number),
-    epics_complete: plan.epicsComplete,
-    done_tickets: plan.doneTickets,
-    // Relative to the project root, so `git add` takes them as they are.
-    changed_files: [...files].map((f) =>
-      relative(root, f).startsWith('..') ? f : relative(root, f),
-    ),
-  });
-  process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    for (const [container, items] of plan.mirror) {
+      if (DRY_RUN) {
+        log(`[dry-run] tickets.py mirror ${basename(container)}: ${JSON.stringify(items)}`);
+      } else {
+        setPhase('write_files');
+        const written = mirrorWithTransaction(bmad, tx, container, rows.get(container), items);
+        for (const file of written) files.add(file);
+      }
+    }
+    for (const { number, labels } of plan.labelRemovals) {
+      if (DRY_RUN) log(`[dry-run] #${number}: -${labels.join(',')}`);
+      else {
+        setPhase('labels');
+        github.editLabels(number, { remove: labels });
+      }
+    }
+
+    Object.assign(report, {
+      ...(single ? { issue: single } : {}),
+      output_folder: outputFolder,
+      containers: containers.map((c) => basename(c)),
+      synced: plan.synced,
+      needs_decision: plan.needsDecision,
+      missing_issues: plan.missing,
+      labels_cleaned: plan.labelRemovals.map((r) => r.number),
+      epics_complete: plan.epicsComplete,
+      done_tickets: plan.doneTickets,
+      // Relative to the project root, so `git add` takes them as they are.
+      changed_files: [...files].map((f) => displayPath(root, f)),
+    });
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    let rollback;
+    try {
+      rollback = tx.rollback();
+    } catch (rollbackErr) {
+      rollback = {
+        restored_files: [],
+        removed_files: [],
+        unrestored_files: [],
+        errors: [rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)],
+      };
+    }
+    const retryable =
+      (rollback.unrestored_files ?? []).length === 0 && (rollback.errors ?? []).length === 0;
+    const failure = {
+      ...report,
+      ...(single ? { issue: single } : {}),
+      status: 'failed',
+      retryable,
+      error: { phase, message, rollback },
+      synced: plan?.synced ?? [],
+      needs_decision: plan?.needsDecision ?? [],
+      missing_issues: plan?.missing ?? [],
+      changed_files: rollback.unrestored_files ?? [],
+    };
+    log(`Error (${phase}): ${message}`);
+    if (rollback.errors.length > 0) log(`Rollback errors: ${rollback.errors.join('; ')}`);
+    process.stdout.write(`${JSON.stringify(failure, null, 2)}\n`);
+    process.exitCode = 1;
+  }
 }
 
 // Only run when executed directly (not when imported by tests)
