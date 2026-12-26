@@ -31,6 +31,9 @@ surface = "workflow"
 persistent_facts = [
   "所有 BMAD 产物（tickets/GitHub issues、spec、plan、review 记录、result 文档、repo-native docs、README/docs 更新）默认使用简体中文；仓库级规则可覆盖。",
   "简体中文 BMAD 产物中的代码、命令、标识符、路径、分支名、标签名与提交类型前缀保持英文或仓库原有写法。",
+  "配置与文档小改不走 BMAD；直接修改并运行相关检查，不创建 ticket/issue。",
+  "L1 默认 review=medium（BMAD v7.3+ `bmad-agent-dev`/`bmad-code-review`）；BMAD v7.2.1 与当前 Story Build/Autopilot 的 `bmad-build` 路径使用 `quick`/`thorough`/`auto`，不要直接传 `medium`/`high`。高风险、共享契约或仓库治理要求可提高到 review=high。",
+  "场景分级遵循 docs/guides/bmad-scenarios.md 的 L0-L4 判定与最小够用路径。",
 ]
 
 [[rules]]
@@ -53,4 +56,7 @@ surface = "agent"
 persistent_facts = [
   "所有 BMAD 产物（tickets/GitHub issues、spec、plan、review 记录、result 文档、repo-native docs、README/docs 更新）默认使用简体中文；仓库级规则可覆盖。",
   "简体中文 BMAD 产物中的代码、命令、标识符、路径、分支名、标签名与提交类型前缀保持英文或仓库原有写法。",
+  "配置与文档小改不走 BMAD；直接修改并运行相关检查，不创建 ticket/issue。",
+  "L1 默认 review=medium（BMAD v7.3+ `bmad-agent-dev`/`bmad-code-review`）；BMAD v7.2.1 与当前 Story Build/Autopilot 的 `bmad-build` 路径使用 `quick`/`thorough`/`auto`，不要直接传 `medium`/`high`。高风险、共享契约或仓库治理要求可提高到 review=high。",
+  "场景分级遵循 docs/guides/bmad-scenarios.md 的 L0-L4 判定与最小够用路径。",
 ]

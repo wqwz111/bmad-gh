@@ -12,6 +12,7 @@
 
 - [仓库架构](architecture.md)：单一事实源 `skills/`、宿主适配层、BMAD 配置、测试架构与 GitHub Actions 分工。
 - [术语表](glossary.md)：BMAD v7 工单、GitHub Issues store、worktree、Story 系列 skill 与 Autopilot 术语。
+- [BMAD 场景使用指南](guides/bmad-scenarios.md)：L0–L4 任务分级、官方场景与最小够用路径、review 默认、工单/Issue/PR 跟踪、配置分层与来源链接。
 - [本地工单树与 GitHub Issues](guides/ticket-tree.md)：说明 `_bmad-output/initiative-*` 作为本地工作副本与事实源、GitHub Issues 作为镜像的关系，以及完成后归档到 `_bmad-output/.archive/` 的最佳实践。
 
 ## 参考

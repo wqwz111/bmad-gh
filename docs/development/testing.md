@@ -61,7 +61,7 @@ for skill in "$HOME"/.codex/plugins/cache/bmad/*/*/skills/*; do
 done
 ```
 
-`resolve_customization.py --check` 需对所有已安装且带 `customize.toml` 的 BMAD skill 分别运行；本仓库的 `_bmad/custom/rules.toml` 只匹配实际暴露 `persistent_facts` 的 10 个 agent 与 22 个 workflow surface，因此全部检查应得到零 error、零 warning。如需确认规则实际生效，可对支持该键的 skill 追加 `--key agent.persistent_facts` 或 `--key workflow.persistent_facts`，应得到两条中文规则。
+`resolve_customization.py --check` 需对所有已安装且带 `customize.toml` 的 BMAD skill 分别运行；本仓库的 `_bmad/custom/rules.toml` 只匹配实际暴露 `persistent_facts` 的 10 个 agent 与 22 个 workflow surface，因此全部检查应得到零 error、零 warning。如需确认规则实际生效，可对支持该键的 skill 追加 `--key agent.persistent_facts` 或 `--key workflow.persistent_facts`，应得到五条团队持久事实（简体中文规则、L0 配置/文档小改、L1 默认 `review=medium` 与 `docs/guides/bmad-scenarios.md` 场景分级）。
 
 ## 隔离 `CODEX_HOME` 的 Codex 插件 smoke
 

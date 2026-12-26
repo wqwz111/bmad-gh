@@ -138,6 +138,7 @@ bmad-gh/
 │   │   ├── testing.md                           # 测试与验证指南
 │   │   └── review.md                            # 评审指南
 │   ├── guides/
+│   │   ├── bmad-scenarios.md                    # BMAD 场景分级、最小路径、评审与配置分层
 │   │   └── ticket-tree.md                       # 本地工单树与 GitHub Issues 关系及归档
 │   └── reference/
 │       ├── autopilot.md                         # BMAD Autopilot 参考

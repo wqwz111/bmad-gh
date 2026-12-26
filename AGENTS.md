@@ -13,13 +13,19 @@
 - 所有 BMAD 产物以及新增或修改的仓库文档、`README.md` 和 `docs/` 更新使用简体中文。
 - 代码、命令、标识符、文件路径、分支名、标签名和提交类型前缀保持英文或仓库原有写法。
 
-## BMAD v7 默认工作流
+## BMAD 任务分级与工作流
 
-1. 非平凡改动先写 `_bmad-output/spec-<slug>.md`，再建立失败测试并确认 RED。
-2. 使用 `bmad-agent-dev` 的 `BUILD` 流程实现；默认 `interactive=false`、`orchestrator=false`、`review=high`。
-3. 完成后运行全量检查、独立评审和一次 fresh gap sweep，并写 `_bmad-output/<slug>-result.md`。
-4. 只提交本任务文件；默认在本地提交，不擅自推送、创建 tag/release 或 GitHub Issue。
-5. 工单交付时由 Sofia（`bmad-agent-po`）维护工单树，再由 `bmad-gh-story-build`、`bmad-gh-story-open-pr`、`bmad-gh-story-review` 与 `bmad-gh-story-sync` 完成 GitHub 闭环。
+- L0 配置与文档小改不走 BMAD：不运行 BMAD spec/build/review，直接修改并运行相关检查，不建 ticket/issue。
+- L1 单次小改：直接使用 `bmad-agent-dev`，默认 `review=medium`；不建 ticket/issue。
+- L2 独立 ticket：Sofia 创建 standalone backlog ticket 并发布 GitHub Issue，随后使用 `bmad-gh-story-build`、按需 `bmad-gh-story-review` 与 `bmad-gh-story-sync` 完成 Issue/PR 闭环；默认 `review=medium`。
+- L3 Epic/Initiative：Sofia 规划与拆分，逐 story 构建，完成后运行 `bmad-retrospective`；`review=medium` 或 `high` 按风险决定。
+- L4 无人值守/Autopilot：在 L2/L3 已就绪前提下使用 `bmad-agent-dev` auto、`ORCHESTRATE`、`bmad-loop` 或 `bmad-gh-autopilot`；先审阅 policy/guardrails，默认要求 `refined=true`、`hitl=false`，仅 Autopilot 获授权 `/bmad run` 时可处理 `hitl` issue。
+- `bmad-agent-dev` 的 `BUILD`/auto/`ORCHESTRATE` 与 `review=medium|high` 对应 BMAD v7.3+；本仓最低支持 v7.2.1，`bmad-gh-story-build`/`bmad-gh-autopilot` 当前经 `bmad-build` 使用 `quick`/`thorough`/`auto`，不要向 `bmad-build` 传 `medium`/`high`（见场景指南）。
+- 仅在权限、自动化策略、共享契约、迁移、安全或其他高风险领域将 `review` 提高至 `high`；L1/L2 普通改动保持 `review=medium`。
+- 非平凡改动先写 `_bmad-output/spec-<slug>.md`，再建立失败测试并确认 RED。
+- 使用 `bmad-agent-dev` 的 `BUILD` 流程实现；默认 `interactive=false`、`orchestrator=false`。完成后运行全量检查、独立评审和一次 fresh gap sweep，并写 `_bmad-output/<slug>-result.md`。
+- 只提交本任务文件；默认在本地提交，不擅自推送、创建 tag/release 或 GitHub Issue。
+- 工单交付时由 Sofia（`bmad-agent-po`）维护工单树，再由 `bmad-gh-story-build`、`bmad-gh-story-open-pr`、`bmad-gh-story-review` 与 `bmad-gh-story-sync` 完成 GitHub 闭环。
 
 ## 按需阅读
 
@@ -30,6 +36,7 @@
 - 提交评审或处理 review 发现前：读 [评审指南](docs/development/review.md)。
 - 遇到领域名词或状态标签时：读 [术语表](docs/glossary.md)。
 - 改动宿主适配器、workflow、配置或目录边界前：读 [仓库架构](docs/architecture.md)。
+- 需要选择 BMAD 路径时：读 [BMAD 场景使用指南](docs/guides/bmad-scenarios.md)。
 - 维护或归档本地工单树前：读 [本地工单树与 GitHub Issues](docs/guides/ticket-tree.md)。
 - 改动 Autopilot 策略、时间窗、模型 profile、`/bmad` 命令、PR 生命周期或安全边界前：读 [BMAD Autopilot 参考](docs/reference/autopilot.md)。
 - 改动 worktree、Sofia GitHub Issues store、旧 issue map 接管或 Story Sync 参数前：读 [配置参考](docs/reference/configuration.md)。
