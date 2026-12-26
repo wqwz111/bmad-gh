@@ -97,4 +97,4 @@
 2. 适配器必须发现所有包含 `SKILL.md` 的 skill 目录，并复用一致的 frontmatter 解析规则。
 3. 新宿主 manifest 的名称与版本必须和 `package.json`、`.codex-plugin/plugin.json`、`.agents/plugins/marketplace.json`、`skills/bmod-bmad-gh/bmod.toml` 保持一致。
 4. 更新 `package.json` 的 `files`、入口导出和打包测试，确保新宿主所需文件随包发布，同时继续排除 `tests/`、`_bmad/`、`_bmad-output/` 与 `.github/` 中的开发文件。
-5. 增加真实宿主加载 smoke 与静态契约测试，验证真实安装与注册 API，不把 fake-host 输出当作宿主证据；在 `docs/architecture.md`、`README.md` 和 `CONTRIBUTING.md` 记录安装与验证方式。
+5. 增加真实宿主加载 smoke 与静态契约测试，验证真实安装与注册 API，不把 fake-host 输出当作宿主证据；在 `docs/guides/getting-started.md`、`docs/architecture.md`、`README.md` 和 `CONTRIBUTING.md` 记录安装与验证方式。

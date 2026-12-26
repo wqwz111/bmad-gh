@@ -4,6 +4,39 @@ bmad-gh 把 BMAD v7 的工单规划、GitHub Issues、独立 worktree、Pull Req
 
 > **支持边界：仅支持 BMAD v7。** 需要 BMAD v7.2.1+、Method 模块和 v7 工单树；不支持 BMAD v6。
 
+## 快速开始
+
+前置条件：一个带 `origin` 远程的 Git 项目、[`gh` CLI](https://cli.github.com/) **2.94+**（已执行 `gh auth login`）、[Node.js](https://nodejs.org/) v22+、[`uv`](https://docs.astral.sh/uv/)、**BMAD v7.2.1+**（含 Method 模块与 v7 工单树），以及 Codex CLI 或 OpenCode v2。使用可选 BMAD Autopilot 时还需要 Codex CLI 与对应模型 profile 的 API 密钥。
+
+### 安装
+
+同一宿主只需选择一种安装方式：
+
+Codex CLI：
+
+```bash
+codex plugin marketplace add wqwz111/bmad-gh
+codex plugin add bmad-gh@bmad-gh
+```
+
+OpenCode v2：
+
+```bash
+opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"
+```
+
+BMAD v7 模块：
+
+```bash
+npx skills add wqwz111/bmad-gh/skills --skill '*'
+```
+
+BMAD 模块安装后让 `bmad` agent 执行 `bmad setup bmad-gh`。安装 Codex 插件后运行 `codex plugin list` 应能看到 `bmad-gh@bmad-gh`。完整安装参数、可选 Autopilot 安装与排障见 [快速开始与安装](docs/guides/getting-started.md)。
+
+### 首个验证命令
+
+在本仓库完成 `npm ci` 后，首个验证命令为 `npm test`。更多检查与隔离宿主门禁见 [测试与验证指南](docs/development/testing.md)。
+
 ## 项目定位
 
 BMAD v7 的 Sofia（`bmad-agent-po`）负责拆分和发布工单，`bmad-build` 负责制定计划、实现、评审和本地提交。GitHub 侧的工单领取、标签维护、分支与 worktree 生命周期、PR 创建以及合并后的状态回写由 bmad-gh 补齐。
@@ -15,67 +48,6 @@ BMAD v7 的 Sofia（`bmad-agent-po`）负责拆分和发布工单，`bmad-build`
 - 可安装到 BMAD v7 项目中的模块记录（`bmod-bmad-gh`）和 9 个成员 skill，其中 Autopilot 是可选扩展。
 
 每个 skill 目录都自带 `SKILL.md` 与 `bmod.toml`，不依赖跨 skill 的文件引用。
-
-## 前置条件
-
-- 一个带有 `origin` 远程仓库的 Git 项目；也可以把 Issues 放在单独仓库中并在 Sofia 的 store 配置里指定。
-- [`gh` CLI](https://cli.github.com/) **2.94+**，并已运行 `gh auth login`。发布子 issue、设置 blocked-by 关系和查询 PR 依赖这个版本提供的 GitHub CLI 能力。
-- [Node.js](https://nodejs.org/) v22+，用于运行 OpenCode v2 插件和状态同步脚本。
-- [`uv`](https://docs.astral.sh/uv/)：BMAD 通过 `uv run` 调用 `resolve_config.py` 和 `tickets.py`。
-- **BMAD v7.2.1+**，包含 Method 模块与 v7 工单树。bmad-gh **仅支持 BMAD v7，不支持 BMAD v6**。
-- Codex CLI 或 OpenCode v2，按实际使用的宿主二选一。
-- 使用可选 BMAD Autopilot 时，还需要 Codex CLI 与对应模型 profile 的 API 密钥（例如 `DEEPSEEK_API_KEY` 或 `OPENAI_API_KEY`）；未执行 consume 时不注入密钥。
-
-## 安装方式
-
-同一宿主只需要选择一种安装方式。Codex/OpenCode 插件和 BMAD 模块都会注册相同的 skill，同时安装会得到重复条目。
-
-### Codex CLI
-
-先添加仓库 marketplace，再安装根插件：
-
-```bash
-codex plugin marketplace add wqwz111/bmad-gh
-codex plugin add bmad-gh@bmad-gh
-```
-
-运行 `codex plugin list` 应能看到已启用的 `bmad-gh@bmad-gh`。Codex 从 `.codex-plugin/plugin.json` 读取清单，并发现 `skills/` 下的 skill。
-
-### OpenCode v2
-
-使用 npm/git 包安装：
-
-```bash
-opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"
-```
-
-安装后重启 OpenCode。按目录配置插件时使用根目录的 `index.js`，通过 npm/git 包安装时使用 `package.json` 的 `main`/`exports`；两个入口都导出 `.opencode/plugins/bmad-gh.js` 中同一个 OpenCode v2 插件对象。插件在 `setup(ctx)` 中遍历 `skills/`，解析每个 `SKILL.md` 的 frontmatter，并通过 `ctx.skill.transform` 一次注册全部 skill。包的 `engines.opencode` 要求 `>=2.0.0`。
-
-### 作为 BMAD v7 模块安装
-
-在已经具备 BMAD v7 的项目根目录执行：
-
-```bash
-npx skills add wqwz111/bmad-gh/skills --skill '*'
-```
-
-随后让 `bmad` agent 执行 `bmad setup bmad-gh`。设置过程会检查 Method 模块并询问 Story Build 使用的工作树根目录。`--skill '*'` 不能省略，因为模块记录 `bmod-bmad-gh` 必须与 9 个成员 skill 一起安装，BMAD 才能识别模块、帮助路由和配置项。
-
-### 可选：安装 BMAD Autopilot
-
-确认当前仓库已提交 `_bmad/`、`_bmad/scripts/resolve_config.py`、`_bmad/method/scripts/tickets.py` 与 `_bmad/custom/ticketing-store-config.toml`，再通过 `bmad-gh-story-setup-autopilot` 安装。安装 skill 会检查目标文件、比较内容、在覆盖已有文件前请求确认，并说明 workflow 权限和密钥配置：
-
-```text
-请用 bmad-gh-story-setup-autopilot 安装 BMAD Autopilot。
-```
-
-安装结果包括：
-
-- `.github/workflows/bmad-gh-autopilot.yml`
-- `.github/scripts/bmad-gh-autopilot.mjs`
-- `_bmad/custom/gh-autopilot.toml`
-
-安装模板默认策略为 `enabled = true`、`mode = "observe"`、`auto_merge = false`，不会自动修改 GitHub issue，也不会执行 consume；本仓库自己的 `_bmad/custom/gh-autopilot.toml` 当前使用 `mode = "auto"` 且 `auto_merge = true`。自动合并只在 CI 绿灯、同仓库/分支匹配/可信所有权（已知 Autopilot 登录/可信 bot，或关联该 issue 的可信 succeeded run marker；策略 hash 变化不否定历史 PR）、非 draft、无冲突、路径 guardrails 均通过，且合并前重新确认 head commit 未变化时执行；`gh pr merge` 使用 `--match-head-commit`。维护者在仓库 Actions secrets 中配置 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`、策略 `api_key_env` 指定的其他密钥，以及可选的 `AUTOPILOT_GITHUB_TOKEN`（用于让 Autopilot 的 push/PR 能触发其他 workflow 并避免 `GITHUB_TOKEN` 触发的审批限制），并确认 workflow 具备 `contents: write`、`issues: write`、`pull-requests: write` 权限后，再按需切换为 `assist` 或 `auto`。
 
 ## 调用方式
 
@@ -124,101 +96,17 @@ Sofia 规划、拆分并发布工单
                            回写 done、清理 worktree、报告完成的 epic
 ```
 
-| 阶段 | Sofia（`bmad-agent-po`） | `bmad-build` | bmad-gh |
-|---|---|---|---|
-| 规划、拆分工单 | 负责 |  |  |
-| 发布 milestone、epic issue、子 issue 和依赖关系 | 负责 |  | Story Init 发起并等待 Sofia 完成 |
-| 同步并选择下一个工单 |  | 提供 `tickets.py next` | Story Build 先同步再选择 |
-| 领取 issue |  |  | 加入 `in-progress` 标签和 assignee |
-| 创建或复用 worktree 与分支 |  |  | 负责 |
-| 制定计划、实现、评审、提交 |  | 负责 |  |
-| 推送、创建 PR、写入 `Closes #N` 和标签 |  |  | 负责 |
-| PR 合并后标记 `done` |  |  | 由 Story Sync 或 CI 镜像 |
-| epic 完成后的回顾和关闭 | 负责回顾与关闭 |  | Story Sync 报告完成状态 |
-
-Story Build 会先调用 `bmad-build`，而 `bmad-build` 已包含独立评审和缺陷修复，因此 Story Review 是按需追加的第二轮评审。若 `bmad-build` 在计划确认或需要人工决策时停止，可在该工单的 worktree 中重新运行 Story Build 继续。
-
-合并 PR 是自动完成工单的前提。若 issue 没有对应已合并 PR 却被关闭，Story Sync 会停下来询问；只有得到明确人工批准后，`--accept-closed` 才能把它记为 `done`。
+各阶段职责、GitHub 布局、标签、状态生命周期、并行 worktree 与归档流程见 [本地工单树与 GitHub Issues](docs/guides/ticket-tree.md)。
 
 ## 文档导航
 
 - [完整文档索引](docs/README.md)
+- [快速开始与安装](docs/guides/getting-started.md)
 - [仓库架构](docs/architecture.md) · [术语表](docs/glossary.md)
-- [本地工单树与 GitHub Issues](docs/guides/ticket-tree.md)
+- [本地工单树与 GitHub Issues](docs/guides/ticket-tree.md) · [BMAD 场景使用指南](docs/guides/bmad-scenarios.md)
 - [BMAD Autopilot 参考](docs/reference/autopilot.md) · [配置参考](docs/reference/configuration.md)
 - [开发指南](docs/development/development.md) · [测试与验证指南](docs/development/testing.md) · [评审指南](docs/development/review.md)
 - [贡献指南](CONTRIBUTING.md)
-
-## GitHub 布局
-
-布局由 Sofia 的 GitHub Issues store 决定，bmad-gh 按同一结构读取和更新：
-
-| BMAD v7 概念 | GitHub 表示 |
-|---|---|
-| Initiative | Milestone |
-| Epic | 带 `epic` 标签的父 issue |
-| Story、Spike、Bug | 带 `story`、`spike` 或 `bug` 标签的子 issue |
-| `after` 前置依赖 | Blocked-by 关系 |
-| 工单状态 | 打开时使用状态标签；完成后以 completed 关闭；放弃时以 not planned 关闭 |
-
-### 标签
-
-状态标签与类型标签沿用 Sofia 的 GitHub Issues store：
-
-| 标签 | 类别 | 含义 |
-|---|---|---|
-| `backlog` | 状态 | 已发布，等待开始 |
-| `in-progress` | 状态 | 已被某个 agent 领取；issue 标签同时作为跨 agent 的占用信号 |
-| `review` | 状态 | PR 已打开，等待评审或合并 |
-| `epic`、`story`、`spike`、`bug` | 类型 | BMAD 工单类型 |
-
-打开的 issue 始终只保留一个状态标签。`done` 对应 completed 关闭，`dropped` 对应 not planned 关闭，二者都不再保留状态标签。
-
-创建或更新 PR 时，Story Build/Open PR 会按分支 diff 生成文件类型标签，并在仓库缺失时自动创建；同一组非状态标签会同时应用到 PR 和 issue：
-
-| 文件模式 | 标签 |
-|---|---|
-| `*.ts`、`*.tsx` | `typescript` |
-| `*.js`、`*.mjs`、`*.cjs` | `javascript` |
-| `*.css`、`*.scss` | `css` |
-| `*.html` | `html` |
-| `.github/**` | `github_actions` |
-| BMAD 输出目录之外的 `*.md` | `documentation` |
-| `package.json`、`pnpm-lock.yaml` | `dependencies` |
-| `*.test.ts`、`*.test.js`、`__tests__/**` | `qa` |
-
-## 状态生命周期
-
-| 工单状态 | GitHub 表示 | 触发者 | 说明 |
-|---|---|---|---|
-| backlog | 打开，`backlog` 标签 | Sofia 发布工单时 | 可以继续细化或开始开发。 |
-| in-progress | 打开，`in-progress` 标签和 assignee | `bmad-gh-story-build` | 已领取 issue，并创建或复用对应 worktree。 |
-| review | 打开，`review` 标签 | Story Build 调用 Story Open PR 后 | PR 处于打开状态；Story Review 完成后仍保持 `review`。 |
-| done | 以 completed 关闭，无状态标签 | PR 合并后由 Story Sync 或 CI 回写 | 只有已合并 PR 关闭 issue 才自动完成；人工关闭需明确使用 `--accept-closed`。 |
-| dropped | 以 not planned 关闭，无状态标签 | Sofia | 记录放弃原因。 |
-
-同步过程和 CI 还会清理已关闭非工单 issue 上遗留的状态标签。工单树状态通过 Story Sync、CI 或 Sofia 自身的看板同步更新；计划文件的 `status` 仍由 `bmad-build` 独立维护。
-
-## 并行 worktree 开发
-
-每个工单在独立的 `story/<ticket_key>` 分支和 git worktree 中开发，多个 agent 可以同时推进不同工单。Story Build 在主检出中会创建或复用 worktree；如果已经在目标 worktree 内运行，则直接复用当前目录。
-
-- 用 `modules.bmad-gh.worktree_root` 把 worktree 集中到仓库外部的统一目录，便于编排器和清理逻辑发现。
-- worktree 中没有自己的 `_bmad/` 时，BMAD v7 会从主检出读取配置和脚本。
-- `in-progress` 标签与 assignee 用来协调领取，但它们不是严格的分布式原子锁；多个 agent 同时观察同一工单时仍可能发生瞬时竞争，建议由编排器预先分配工单。
-- Story Sync 只删除已合并 PR 对应的工作树和分支；发现未提交改动时会跳过并报告，不会强制删除。
-
-## 故障排查与边界
-
-- **OpenCode 仅支持 v2。** `package.json` 和 `package-lock.json` 都要求 `engines.opencode >=2.0.0`。请使用 `opencode plugin add` 安装并重启；低于 v2 的 OpenCode 不在支持范围内。
-- **BMAD 仅支持 v7。** 需要 BMAD v7.2.1+、Method 模块和 v7 工单树；不支持 BMAD v6。缺少 `_bmad/method/scripts/tickets.py` 或 `resolve_config.py` 失败时，skill 会直接停止并提示升级。
-- **`gh` 版本或登录异常。** 确认 `gh --version` 不低于 2.94，并执行 `gh auth login`。Story Sync CI 需要 `contents: write`、`issues: write` 与 `pull-requests: read`；Autopilot workflow 需要 `contents: write`、`issues: write` 与 `pull-requests: write`。
-- **缺少 `uv` 或配置无法解析。** 安装 `uv` 后重试；自定义 `worktree_root` 应写入 `_bmad/custom/` 配置层，不要直接编辑 setup 管理的 `_bmad/config.toml`。
-- **store 不是 `github`。** 先运行 `bmad-gh-story-init`，让 Sofia 配置 GitHub Issues store；同步脚本遇到其他 store 会停止。
-- **Issues 位于其他仓库。** 合并 PR 后手工运行 `bmad-gh-story-sync`；当前仓库的 GitHub Actions 无法接收另一个仓库的 issue 关闭事件。
-- **CI 没有回写工单。** 确认 `_bmad/`、`_bmad/custom/ticketing-store-config.toml` 和 workflow 已提交，且状态标签名称与配置一致。
-- **worktree 没有自动清理。** 只有 PR 状态为 `MERGED` 且工作区干净时才会删除；对未合并、已关闭、缺失 PR 或含未提交改动的目录都会保留并报告。
-- **重复出现 skill。** 同一宿主只保留 Codex/OpenCode 插件或 BMAD 模块中的一种安装方式。
 
 ## 许可证
 

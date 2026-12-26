@@ -18,16 +18,59 @@ GitHub Issues（协作镜像）
 bmad-gh-story-sync（手工或 CI）：把远端状态镜像回本地工单树
 ```
 
-| 本地工单树概念 | GitHub Issues 镜像 |
+从本地工单树到 GitHub Issues 的映射由 Sofia 的 GitHub Issues store 决定。完整结构见 [GitHub 布局](#github-布局)，标签与状态映射分别见 [标签](#标签) 与 [状态生命周期](#状态生命周期)，术语见 [术语表](../glossary.md)。
+
+## GitHub 布局
+
+布局由 Sofia 的 GitHub Issues store 决定，bmad-gh 按同一结构读取和更新：
+
+| BMAD v7 概念 | GitHub 表示 |
 |---|---|
-| Initiative 目录与文档 | Milestone |
-| Epic 容器 | 带 `epic` 标签的父 issue |
-| Story、Spike、Bug 叶子工单 | 带对应类型标签的子 issue |
+| Initiative | Milestone |
+| Epic | 带 `epic` 标签的父 issue |
+| Story、Spike、Bug | 带 `story`、`spike` 或 `bug` 标签的子 issue |
 | `after` 前置依赖 | Blocked-by 关系 |
+| 工单状态 | 打开时使用状态标签；完成后以 completed 关闭；放弃时以 not planned 关闭 |
 | `tracker_id`、`remote` | issue 编号与网页地址 |
 | `tracker_status`、`assignee` | issue 状态标签、打开/关闭状态与 assignee |
 
-详细标签与状态映射见 [README 的 GitHub 布局](../../README.md#github-布局)，术语见 [术语表](../glossary.md)。
+### 标签
+
+状态标签与类型标签沿用 Sofia 的 GitHub Issues store：
+
+| 标签 | 类别 | 含义 |
+|---|---|---|
+| `backlog` | 状态 | 已发布，等待开始 |
+| `in-progress` | 状态 | 已被某个 agent 领取；issue 标签同时作为跨 agent 的占用信号 |
+| `review` | 状态 | PR 已打开，等待评审或合并 |
+| `epic`、`story`、`spike`、`bug` | 类型 | BMAD 工单类型 |
+
+打开的 issue 始终只保留一个状态标签。`done` 对应 completed 关闭，`dropped` 对应 not planned 关闭，二者都不再保留状态标签。
+
+创建或更新 PR 时，Story Build/Open PR 会按分支 diff 生成文件类型标签，并在仓库缺失时自动创建；同一组非状态标签会同时应用到 PR 和 issue：
+
+| 文件模式 | 标签 |
+|---|---|
+| `*.ts`、`*.tsx` | `typescript` |
+| `*.js`、`*.mjs`、`*.cjs` | `javascript` |
+| `*.css`、`*.scss` | `css` |
+| `*.html` | `html` |
+| `.github/**` | `github_actions` |
+| BMAD 输出目录之外的 `*.md` | `documentation` |
+| `package.json`、`pnpm-lock.yaml` | `dependencies` |
+| `*.test.ts`、`*.test.js`、`__tests__/**` | `qa` |
+
+## 状态生命周期
+
+| 工单状态 | GitHub 表示 | 触发者 | 说明 |
+|---|---|---|---|
+| backlog | 打开，`backlog` 标签 | Sofia 发布工单时 | 可以继续细化或开始开发。 |
+| in-progress | 打开，`in-progress` 标签和 assignee | `bmad-gh-story-build` | 已领取 issue，并创建或复用对应 worktree。 |
+| review | 打开，`review` 标签 | Story Build 调用 Story Open PR 后 | PR 处于打开状态；Story Review 完成后仍保持 `review`。 |
+| done | 以 completed 关闭，无状态标签 | PR 合并后由 Story Sync 或 CI 回写 | 只有已合并 PR 关闭 issue 才自动完成；人工关闭需明确使用 `--accept-closed`。 |
+| dropped | 以 not planned 关闭，无状态标签 | Sofia | 记录放弃原因。 |
+
+同步过程和 CI 还会清理已关闭非工单 issue 上遗留的状态标签。工单树状态通过 Story Sync、CI 或 Sofia 自身的看板同步更新；计划文件的 `status` 仍由 `bmad-build` 独立维护。
 
 ## 事实源与镜像的职责
 
@@ -47,6 +90,24 @@ GitHub Issues 是镜像，因为它服务于协作和自动化：
 
 修改规划内容时应先更新本地工单树，再通过 Sofia 与 `bmad-gh-story-*` 流程让 GitHub 镜像保持一致。不要只修改 GitHub issue 正文而让本地树继续漂移。`tracker_id`、`remote`、`tracker_status` 与 `assignee` 属于镜像元数据，由 Story Init、Story Sync 或 Autopilot 写回；手写工单时应避免覆盖这些字段。
 
+## 阶段职责
+
+| 阶段 | Sofia（`bmad-agent-po`） | `bmad-build` | bmad-gh |
+|---|---|---|---|
+| 规划、拆分工单 | 负责 |  |  |
+| 发布 milestone、epic issue、子 issue 和依赖关系 | 负责 |  | Story Init 发起并等待 Sofia 完成 |
+| 同步并选择下一个工单 |  | 提供 `tickets.py next` | Story Build 先同步再选择 |
+| 领取 issue |  |  | 加入 `in-progress` 标签和 assignee |
+| 创建或复用 worktree 与分支 |  |  | 负责 |
+| 制定计划、实现、评审、提交 |  | 负责 |  |
+| 推送、创建 PR、写入 `Closes #N` 和标签 |  |  | 负责 |
+| PR 合并后标记 `done` |  |  | 由 Story Sync 或 CI 镜像 |
+| epic 完成后的回顾和关闭 | 负责回顾与关闭 |  | Story Sync 报告完成状态 |
+
+Story Build 会先调用 `bmad-build`，而 `bmad-build` 已包含独立评审和缺陷修复，因此 Story Review 是按需追加的第二轮评审。若 `bmad-build` 在计划确认或需要人工决策时停止，可在该工单的 worktree 中重新运行 Story Build 继续。
+
+合并 PR 是自动完成工单的前提。若 issue 没有对应已合并 PR 却被关闭，Story Sync 会停下来询问；只有得到明确人工批准后，`--accept-closed` 才能把它记为 `done`。
+
 ## 日常流程
 
 1. **在本地规划**：Sofia 在 `_bmad-output/initiative-<slug>/` 创建或更新 initiative、epic、story 与 `tickets.toml`，并把文件纳入 Git 评审。
@@ -56,6 +117,15 @@ GitHub Issues 是镜像，因为它服务于协作和自动化：
 5. **镜像回本地**：PR 合并后由 `bmad-gh-story-sync` 或 Story Sync CI 把 `done` 状态与 assignee 写回本地树，并在 GitHub 侧同步/清理状态标签。没有已合并 PR 的人工完成关闭会停下等待明确批准，不自动记为完成。
 
 Story Sync 只会写回 `tracker_status` 与 `assignee` 等镜像字段，不会替换本地规划正文；标签同步/清理发生在 GitHub 侧。遇到 issue 被编辑时，本地工单树仍是事实源；启用 Autopilot 时按其 `intake.issue_edit` 策略处理冲突，未启用时人工核对并更新镜像，不能让一次远端编辑静默覆盖本地事实源。
+
+## 并行 worktree 开发
+
+每个工单在独立的 `story/<ticket_key>` 分支和 git worktree 中开发，多个 agent 可以同时推进不同工单。Story Build 在主检出中会创建或复用 worktree；如果已经在目标 worktree 内运行，则直接复用当前目录。
+
+- 用 `modules.bmad-gh.worktree_root` 把 worktree 集中到仓库外部的统一目录，便于编排器和清理逻辑发现。
+- worktree 中没有自己的 `_bmad/` 时，BMAD v7 会从主检出读取配置和脚本。
+- `in-progress` 标签与 assignee 用来协调领取，但它们不是严格的分布式原子锁；多个 agent 同时观察同一工单时仍可能发生瞬时竞争，建议由编排器预先分配工单。
+- Story Sync 只删除已合并 PR 对应的工作树和分支；发现未提交改动时会跳过并报告，不会强制删除。
 
 ## 完成后归档
 
