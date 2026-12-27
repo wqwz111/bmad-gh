@@ -102,11 +102,18 @@ export class ReleaseCheckArgumentError extends Error {
 function writeText(fd, text) {
   const buffer = Buffer.from(String(text), 'utf8');
   let offset = 0;
+  let eagainRetries = 0;
   while (offset < buffer.length) {
     try {
       offset += writeSync(fd, buffer, offset, buffer.length - offset);
+      eagainRetries = 0;
     } catch (error) {
-      if (error.code === 'EAGAIN') continue;
+      if (error.code === 'EPIPE') return;
+      if (error.code === 'EAGAIN') {
+        eagainRetries += 1;
+        if (eagainRetries > 10) throw error;
+        continue;
+      }
       throw error;
     }
   }
@@ -117,8 +124,8 @@ function redactSensitive(text, env) {
   for (const [key, value] of Object.entries(env ?? {})) {
     if (
       typeof value !== 'string' ||
-      value.length < 8 ||
-      !/(?:TOKEN|SECRET|PASSWORD|CREDENTIAL|_KEY$|^KEY$)/i.test(key)
+      value.length === 0 ||
+      !/(?:TOKEN|SECRET|PASSWORD|PASSPHRASE|CREDENTIAL|PAT|_KEY$|^KEY$|_ID$)/i.test(key)
     ) {
       continue;
     }
@@ -128,6 +135,8 @@ function redactSensitive(text, env) {
     .replace(/server password \S+/g, 'server password [redacted]')
     .replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, '[redacted-token]')
     .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '[redacted-token]')
+    .replace(/\bsk-[A-Za-z0-9]{20,}\b/g, '[redacted-token]')
+    .replace(/\bAKIA[A-Z0-9]{16,}\b/g, '[redacted-token]')
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [redacted]');
 }
 
@@ -295,7 +304,9 @@ export function parseCliArgs(argv = []) {
       options.help = true;
     } else if (arg === '--version') {
       const value = argv[++index];
-      if (!value) throw new ReleaseCheckArgumentError('--version requires a value');
+      if (!value || value.startsWith('-')) {
+        throw new ReleaseCheckArgumentError('--version requires a value');
+      }
       validateRequestedVersion(value);
       options.version = value;
     } else if (arg.startsWith('--version=')) {
@@ -349,7 +360,7 @@ export function evaluateVersionDeclarations(declarations, targetVersion) {
   };
 }
 
-export function readVersionDeclarations(repoRoot) {
+export function readVersionDeclarations(repoRoot, env = {}) {
   const jsonCache = new Map();
   const textCache = new Map();
   const readJson = (file) => {
@@ -359,7 +370,7 @@ export function readVersionDeclarations(repoRoot) {
       const source = readFileSync(join(repoRoot, file), 'utf8');
       entry = { ok: true, value: JSON.parse(source) };
     } catch (error) {
-      entry = { ok: false, error: `failed to read ${file}: ${errorMessage(error)}` };
+      entry = { ok: false, error: `failed to read ${file}: ${errorMessage(error, env)}` };
     }
     jsonCache.set(file, entry);
     return entry;
@@ -370,7 +381,7 @@ export function readVersionDeclarations(repoRoot) {
     try {
       entry = { ok: true, value: readFileSync(join(repoRoot, file), 'utf8') };
     } catch (error) {
-      entry = { ok: false, error: `failed to read ${file}: ${errorMessage(error)}` };
+      entry = { ok: false, error: `failed to read ${file}: ${errorMessage(error, env)}` };
     }
     textCache.set(file, entry);
     return entry;
@@ -397,7 +408,7 @@ export function readVersionDeclarations(repoRoot) {
         file: spec.file,
         field: spec.field,
         actual: null,
-        error: errorMessage(error),
+        error: errorMessage(error, env),
       };
     }
   });
@@ -453,7 +464,7 @@ async function checkWorktree({ repoRoot, env, timeoutMs, runCommand }) {
   }
   const changes = result.stdout
     .split(/\r?\n/)
-    .map((line) => line.trimEnd())
+    .map((line) => sanitizeSingleLine(line, env))
     .filter(Boolean);
   const clean = changes.length === 0;
   return {
@@ -529,6 +540,7 @@ async function runRequiredChecks({ repoRoot, env, timeoutMs, runCommand }) {
         command: run.command,
         exit_code: run.exit_code,
         ...(run.signal ? { signal: run.signal } : {}),
+        ...(run.timed_out ? { timed_out: run.timed_out } : {}),
         error: run.error,
         message: `required check failed: ${run.command}${exit}: ${run.error}`,
       };
@@ -622,7 +634,7 @@ export async function runReleaseCheck({
     resolvedRepoRoot = resolve(rootPath);
   }
 
-  const declarations = readVersionDeclarations(resolvedRepoRoot);
+  const declarations = readVersionDeclarations(resolvedRepoRoot, env);
   let effectiveVersion = requestedVersion;
   if (!effectiveVersion) {
     const packageDeclaration = declarations.find(
@@ -648,23 +660,8 @@ export async function runReleaseCheck({
 
   const versionCheck = evaluateVersionDeclarations(declarations, effectiveVersion);
   const blockers = versionBlockers(versionCheck);
-  const worktree = await checkWorktree({
-    repoRoot: resolvedRepoRoot,
-    env,
-    timeoutMs: gitTimeoutMs,
-    runCommand,
-  });
-  if (worktree.blocker) blockers.push(worktree.blocker);
 
   const tagName = `v${effectiveVersion}`;
-  const tagCheck = await checkTag({
-    repoRoot: resolvedRepoRoot,
-    tag: tagName,
-    env,
-    timeoutMs: gitTimeoutMs,
-    runCommand,
-  });
-  if (tagCheck.blocker) blockers.push(tagCheck.blocker);
 
   const required = await runRequiredChecks({
     repoRoot: resolvedRepoRoot,
@@ -673,6 +670,23 @@ export async function runReleaseCheck({
     runCommand,
   });
   blockers.push(...required.blockers);
+
+  const worktree = await checkWorktree({
+    repoRoot: resolvedRepoRoot,
+    env,
+    timeoutMs: gitTimeoutMs,
+    runCommand,
+  });
+  if (worktree.blocker) blockers.push(worktree.blocker);
+
+  const tagCheck = await checkTag({
+    repoRoot: resolvedRepoRoot,
+    tag: tagName,
+    env,
+    timeoutMs: gitTimeoutMs,
+    runCommand,
+  });
+  if (tagCheck.blocker) blockers.push(tagCheck.blocker);
 
   const ok = blockers.length === 0;
   return {
@@ -731,6 +745,7 @@ export async function runCli(argv = process.argv.slice(2), env = process.env, de
       targetVersion: options.version,
       env,
       timeoutMs: dependencies.timeoutMs,
+      gitTimeoutMs: dependencies.gitTimeoutMs,
       runCommand: dependencies.runCommand,
     });
   } catch (error) {

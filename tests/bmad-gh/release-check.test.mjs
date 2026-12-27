@@ -13,7 +13,11 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { evaluateVersionDeclarations, parseCliArgs } from '../../scripts/release-check.mjs';
+import {
+  evaluateVersionDeclarations,
+  parseCliArgs,
+  runReleaseCheck,
+} from '../../scripts/release-check.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const SCRIPT = join(REPO_ROOT, 'scripts/release-check.mjs');
@@ -256,6 +260,11 @@ afterEach(() => {
 });
 
 describe('release check CLI', () => {
+  it('wires the release:check npm script to scripts/release-check.mjs', () => {
+    const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
+    expect(pkg.scripts['release:check']).toBe('node scripts/release-check.mjs');
+  });
+
   it('prints usage and exit codes for --help without running checks', () => {
     const result = spawnSync(process.execPath, [SCRIPT, '--help'], {
       cwd: REPO_ROOT,
@@ -350,6 +359,24 @@ describe('release check CLI', () => {
     expect(snapshotRepo(fixture.repo)).toEqual(before);
   });
 
+  it('derives the default target version from package.json instead of a hard-coded value', () => {
+    const fixture = createFixture({
+      pluginVersion: '0.3.0',
+      marketplaceVersion: '0.3.0',
+      packageVersion: '0.3.0',
+      lockVersion: '0.3.0',
+      lockPackageVersion: '0.3.0',
+      bmodVersion: '0.3.0',
+    });
+
+    const result = runReleaseCli(fixture);
+    expect(result.status, result.stderr).toBe(0);
+    expect(parseReport(result)).toMatchObject({
+      ok: true,
+      target: { version: '0.3.0', tag: 'v0.3.0' },
+    });
+  });
+
   it('blocks and lists the single file whose version declaration differs from the target', () => {
     const fixture = createFixture({ bmodVersion: '0.2.1' });
 
@@ -432,6 +459,55 @@ describe('release check CLI', () => {
     ).toBe(true);
     expect(result.stdout).not.toContain(SECRET_SENTINEL);
     expect(readCommandLog(fixture)).toEqual(REQUIRED_COMMAND_LINES);
+  });
+
+  it('reports a required check that never exits as a timed-out blocker', async () => {
+    const fixture = createFixture();
+    writeFile(fixture.bin, 'npm', '#!/bin/sh\nsleep 60\n', 0o755);
+
+    const report = await runReleaseCheck({
+      repoRoot: fixture.repo,
+      targetVersion: '0.2.0',
+      env: fixture.env,
+      timeoutMs: 200,
+    });
+
+    expect(report.ok).toBe(false);
+    const blocker = report.blockers.find(
+      (candidate) => candidate.code === 'required_check_failed' && candidate.timed_out,
+    );
+    expect(blocker).toBeTruthy();
+  });
+
+  it('redacts GitHub PAT and bearer tokens from failing required command output', () => {
+    const fixture = createFixture();
+    const githubPat = 'ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ12345678901234';
+    const bearer = 'Bearer abcdefghijklmnopqrstuvwxyz012345';
+    const script = `#!/bin/sh
+printf 'failed with ${githubPat} and ${bearer}\\n' >&2
+exit 1
+`;
+    writeFile(fixture.bin, 'npm', script, 0o755);
+
+    const result = runReleaseCli(fixture, ['--version', '0.2.0']);
+    expect(result.status).toBe(1);
+    expect(result.stdout).not.toContain('ghp_');
+    expect(result.stdout).not.toContain('abcdefghijklmnopqrstuvwxyz012345');
+  });
+
+  it('emits git_repository_unavailable when run outside a Git repository', () => {
+    const fixture = createFixture();
+    const outside = tempDir();
+
+    const result = spawnSync(process.execPath, [SCRIPT], {
+      cwd: outside,
+      env: fixture.env,
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+
+    expect(result.status).toBe(1);
+    expect(parseReport(result).blockers[0]).toMatchObject({ code: 'git_repository_unavailable' });
   });
 
   it.each([

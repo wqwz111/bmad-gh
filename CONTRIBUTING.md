@@ -87,7 +87,7 @@ npx vitest run tests/bmad-gh/autopilot-policy.test.mjs tests/bmad-gh/autopilot-e
 只有维护者在明确安排发布时执行以下流程：
 
 1. 同步更新五处版本声明文件（`package-lock.json` 含两处值），并同步 `skills/bmod-bmad-gh/bmod.toml` 中所需 BMAD skill 版本与文档记录的当前版本。
-2. 在本地提交版本变更，例如 `chore(release): 0.2.0`，确认目标分支工作树干净；然后在发布提交上运行 `npm run release:check -- --version 0.2.0`（或 `node scripts/release-check.mjs --version 0.2.0`）并运行 BMAD validators。检查器只读汇总五处版本声明、工作树、`v0.2.0` tag 与四项必跑命令，向 stdout 输出单个 JSON；只有 `ok: true` 且 `blockers: []` 才可继续，任一阻断都会非零退出并一次列出全部 `blockers`（`version_mismatch`、`dirty_worktree`、`tag_exists`、`required_check_failed`）。
+2. 在本地提交版本变更，例如 `chore(release): 0.2.0`，确认目标分支工作树干净；先运行 `npm ci` 验证干净安装，再在发布提交上运行 `npm run release:check -- --version 0.2.0`（或 `node scripts/release-check.mjs --version 0.2.0`）并运行 BMAD validators。检查器只读汇总五处版本声明、工作树、`v0.2.0` tag 与四项必跑命令，向 stdout 输出单个 JSON；只有 `ok: true` 且 `blockers: []` 才可继续，任一阻断都会非零退出并一次列出全部 `blockers`（`version_mismatch`、`dirty_worktree`、`tag_exists`、`required_check_failed`）。
 3. 由维护者显式推送发布提交并创建、推送带 `v` 前缀的 SemVer tag，例如 `v0.2.0`。`release:check` 不会执行 `git push`、创建 tag 或修改版本，也不会把 `ok: true` 当作发布授权。
 4. 由维护者显式创建 GitHub Release：
 
