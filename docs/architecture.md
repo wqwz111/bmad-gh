@@ -20,10 +20,17 @@
 
 ### OpenCode v2
 
-- `.opencode/plugins/bmad-gh.js` 导出 `{ id, setup(ctx) }`；`setup` 动态枚举 `skills/*/SKILL.md`，逐条解析 YAML frontmatter 并通过 `ctx.skill.transform` 注册 `{ id, name, description, path, content }`（`path` 为绝对路径）。单个 skill 解析或宿主 `editor.add` 失败时，插件输出 `[bmad-gh] skipped skill <id>: <reason>` 并继续注册其余条目。
+- `.opencode/plugins/bmad-gh.js` 导出 `{ id, setup(ctx) }`；`setup` 通过共享的 `host-adapter-contract.mjs` 动态枚举 `skills/*/SKILL.md`、解析 YAML frontmatter，并通过 `ctx.skill.transform` 注册 `{ id, name, description, path, content }`（`path` 为绝对路径）。单个 skill 解析或宿主 `editor.add` 失败时，插件输出 `[bmad-gh] skipped skill <id>: <reason>` 并继续注册其余条目。
 - `index.js` 直接导出同一个 OpenCode 插件对象，供目录式入口使用；`package.json` 的 `main` 与 `exports` 指向 `.opencode/plugins/bmad-gh.js`，`engines.opencode` 要求 `>=2.0.0`。
 - OpenCode v2.0.32 与 v2.6.7 的 `/api/skill` 在 session 创建后才物化技能；`scripts/opencode-v2-regression.mjs` 在隔离源快照中执行 `npm pack`，通过临时 Git 仓库执行 `opencode plugin add git+file://<temp-repo>`，启动真实 `opencode serve`，调用 `POST /api/session`，先轮询 `/api/plugin` 到 `bmad-gh` 包插件 `active`，再校验 `/api/skill` 并要求注册路径位于隔离宿主根目录内。门禁动态核对全部 `skills/*/SKILL.md`，仅豁免宿主绝对 `/builtin/` 内置路径与 v2.6.7 的规范 `skill://<id>/SKILL.md` 内置 URI（URI authority 必须等于条目 id，路径必须精确为 `/SKILL.md`），并注入坏 skill 验证失败隔离；JSON 报告与退出码 `0/1/2` 供本地和 CI 使用。
 - `tests/fixtures/fake-opencode.mjs` 仅模拟门禁分支的真实安装与 HTTP 契约：拒绝 `file:`/本地路径，只接受带已提交 HEAD 的 `git+file://`，并在 `/api/session` 后物化 `/api/plugin` 与 `/api/skill`。fake 结果不作为真实宿主证据。
+
+### 宿主无关契约与参考骨架
+
+- `host-adapter-contract.mjs` 是宿主无关的公开技能适配契约：`discoverSkillIds` 统一发现含 `SKILL.md` 的 skill 目录，`parseSkill`/`loadSkills` 统一解析 frontmatter，`toSkillRegistration` 定义注册载荷转换，`registerSkills` 逐条注册并在解析或宿主注册失败时记录 skill id 后继续其余条目；适配器直接读取源 `SKILL.md`，不复制 skill 内容。
+- `tests/fixtures/reference-host-adapter.mjs` 是测试专用的参考适配器骨架，只调用 `registerSkills` 公共契约；它不在 `package.json` 的 `files` 中，也不会进入 npm 发布包。Codex 与 OpenCode v2 的生产清单、入口导出和启动契约保持不变。
+- `scripts/host-adapter-contract.mjs` 在隔离 `HOME`/缓存与临时打包快照中执行 `npm pack`，解包后注入测试专用骨架并加载打包产物的 `skills/`，校验注册 id、description、绝对路径、去 frontmatter 正文、无文件复制与坏 skill/宿主拒绝失败隔离。
+- `scripts/host-compat-gate.mjs` 在同一份可失败输出中运行参考适配器契约与现有 OpenCode v2 宿主回归：JSON 报告包含 `hosts.reference-adapter` 与 `hosts.opencode-v2`，并写入 `GITHUB_STEP_SUMMARY`；两组结果任一失败或阻断时命令以非零退出。
 
 ### BMAD v7 模块
 
@@ -78,7 +85,7 @@
 ### `.github/workflows/opencode-v2-regression.yml`
 
 - 在 push 与 pull_request 的 `branches: ['**']` 上运行，只请求 `contents: read` 权限；所有 actions 固定到完整提交 SHA 并保留 tag 注释。
-- checkout 关闭凭证持久化；安装真实 `@opencode/cli@2.0.32`（可通过仓库变量 `OPENCODE_V2_VERSION` 覆盖）后执行 `node scripts/opencode-v2-regression.mjs --report opencode-v2-report.json`，并在 `if: always()` 条件下上传报告 artifact。安装步骤 outcome 通过 `OPENCODE_INSTALL_OUTCOME` 传入，安装失败时直接输出 `blocked` 报告且不使用预装二进制。
+- checkout 关闭凭证持久化；安装真实 `@opencode/cli@2.0.32`（可通过仓库变量 `OPENCODE_V2_VERSION` 覆盖）后执行 `node scripts/host-compat-gate.mjs --report host-compat-report.json`，并在 `if: always()` 条件下上传合并后的门禁报告 artifact。门禁同时运行参考适配器契约与 OpenCode v2 宿主回归，写入同一份 JSON 与 step summary；安装步骤 outcome 通过 `OPENCODE_INSTALL_OUTCOME` 传入，安装失败时直接输出 `blocked` 结果且不使用预装二进制。
 - 门禁步骤不设置 `continue-on-error`，`failed`/`blocked` 以非零退出阻断合并；workflow 不引用 fake-host fixture 或 `FAKE_OPENCODE*` 环境变量。分支保护需将该检查设为必需项。
 
 ### `.github/workflows/bmad-gh-autopilot.yml`
@@ -94,7 +101,7 @@
 接入新宿主时遵循以下扩展点：
 
 1. 以 `skills/` 为唯一事实源，为新宿主增加清单或适配器，不复制 skill 内容。
-2. 适配器必须发现所有包含 `SKILL.md` 的 skill 目录，并复用一致的 frontmatter 解析规则。
+2. 适配器通过 `host-adapter-contract.mjs` 的 `registerSkills` 复用统一的技能发现、frontmatter 解析、注册转换与失败隔离契约；需要自定义注册载荷时只传入 `transform`，不得另写解析器或复制 `SKILL.md`。
 3. 新宿主 manifest 的名称与版本必须和 `package.json`、`.codex-plugin/plugin.json`、`.agents/plugins/marketplace.json`、`skills/bmod-bmad-gh/bmod.toml` 保持一致。
 4. 更新 `package.json` 的 `files`、入口导出和打包测试，确保新宿主所需文件随包发布，同时继续排除 `tests/`、`_bmad/`、`_bmad-output/` 与 `.github/` 中的开发文件。
 5. 增加真实宿主加载 smoke 与静态契约测试，验证真实安装与注册 API，不把 fake-host 输出当作宿主证据；在 `docs/guides/getting-started.md`、`docs/architecture.md`、`README.md` 和 `CONTRIBUTING.md` 记录安装与验证方式。

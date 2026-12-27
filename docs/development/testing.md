@@ -10,8 +10,8 @@ npm run check
 npm test
 ```
 
-- `npm run check` 运行 Biome 检查 `.opencode/**/*.js`、`scripts/**/*.mjs`、`skills/**/*.mjs` 与 `tests/**/*.mjs`。
-- `npm test` 运行 Vitest 全部 6 个测试文件；测试不访问真实 GitHub，也不写入工单树。
+- `npm run check` 运行 Biome 检查根目录 `host-adapter-contract.mjs`、`.opencode/**/*.js`、`scripts/**/*.mjs`、`skills/**/*.mjs` 与 `tests/**/*.mjs`。
+- `npm test` 运行 Vitest 全部 8 个测试文件；测试不访问真实 GitHub，也不写入工单树。
 - `npm run test:opencode-v2` 在隔离 `HOME`/XDG/npm 缓存中驱动真实 OpenCode v2 宿主门禁；缺少宿主或主版本不是 2 时以 `blocked` 非零退出。
 - `npm ci` 按 `package-lock.json` 安装锁定依赖，适用于本地干净复现和 CI。
 
@@ -25,6 +25,8 @@ npm test
 | `tests/bmad-gh/autopilot-policy.test.mjs` | Autopilot TOML 解析、完整 schema 校验、缺失/非法字段、`intake.type_labels` 与 `intake.triage` 校验、`story`/`spike`/`bug` 类型映射与 `epic` 容器策略、opt-in 分诊规则与作者关联白名单、`implement_timeout_minutes`/`review_timeout_minutes` 独立预算与旧 `execution_timeout_minutes` 回退的正整数、严格小于租约 TTL 校验、本仓与模板 180/90/60 预算与代码默认 60/45/45、`24:00` 全天窗口、`dates` 日期窗口、跨年、跨午夜、DST、多时区、窗口外 `pause|fallback|run`、DeepSeek 峰谷/节假日规则、本仓 `auto`/`auto_merge = true` 与模板 `observe`/`auto_merge = false` 和 Codex CLI/profile 构造。 |
 | `tests/bmad-gh/autopilot-engine.test.mjs` | 队列优先级、blocked/after、hitl、assignee、`story`/`spike`/`bug` 类型映射、`epic` 容器跳过、授权 opt-in 缺标签分诊与幂等、无规则/未授权/类型冲突 fail-closed、`observe`/`assist`/`auto` 差异、无 scope 标签消费、并发/真实每日尝试上限（排除 `pr-*` 合成失败 marker）、租约 TTL、重试退避、`max_attempts`、自然中文评论与 marker 解析、PR #9 形状及部分/类型推断历史 failed marker 的 `previous_failure` 恢复/转义/截断、worktree 依赖对账与 workspace 重映射、Yarn PnP fail-closed、dependency preflight lease 恢复与 `.gitignore` 边界、meta 静默去重、marker 防伪/字符串 comment ID、命令授权、全部 issue/PR 生命周期、PR opened pending、CI `workflow_run`/schedule 自动合并、合并后显式关闭 issue 与同运行 done 回写、已合并 PR 幂等恢复、重开/活动租约/非默认分支/dropped/重复 ref 边界、策略 hash 变化后的所有权/分支匹配、auto_merge ownership/head pin、路径重命名 guardrails、workspace/schedule tick、独立阶段预算与租约剩余时间上限、直接 consume 创建租约后的阶段上限、阶段超时消息/报告耗时字段、成功 marker 与 `succeeded_at` 真实完成时间、失败现场保存到独立恢复分支并由下一 attempt 继续、禁用路径/已知密钥排除、恢复改动数超限、metadata 缺字段、可信 PR 分支恢复冲突、策略收紧后恢复 guardrail 重验与恢复推送失败 fail-closed、implement 跳过重复完整评审而 review 保留独立多代理评审、fake Codex 超时进程组终止与 fake `gh`/`uv`/`codex` 端到端。 |
 | `tests/bmad-gh/opencode-v2-host.test.mjs` | OpenCode v2 隔离宿主门禁：从 npm pack 产物构造临时 Git 仓库并只接受 `git+file://` 安装、真实 `/openapi.json` 与 `/api/session`→`/api/plugin`→`/api/skill` 契约、session 后物化轮询、内置 `/builtin/` 与 v2.6.7 `skill://<id>/SKILL.md` 技能过滤、全部 `skills/*/SKILL.md` 载荷校验、负向坏 skill 隔离、宿主缺失/v1/v3/server 阻断、插件逐条解析/注册失败隔离，以及 workflow/package/Biome 静态契约。fake fixture 只验证门禁分支，不进入发布包，也不作为真实宿主证据。 |
+| `tests/bmad-gh/host-adapter.test.mjs` | `host-adapter-contract.mjs` 的统一发现、frontmatter 解析、注册转换与失败隔离，以及参考适配器在隔离 npm 包中注册全部 skill、不复制/修改文件、坏 skill 与宿主拒绝条目隔离、打包边界与生产清单不变。 |
+| `tests/bmad-gh/host-compat-gate.test.mjs` | `scripts/host-compat-gate.mjs` 的两宿主结果合并、通过/失败/阻断状态与退出码、报告 schema、错误聚合与 CLI 参数解析。 |
 
 运行单个文件：
 
@@ -35,6 +37,8 @@ npx vitest run tests/bmad-gh/sync-github-status.test.mjs
 npx vitest run tests/bmad-gh/autopilot-policy.test.mjs
 npx vitest run tests/bmad-gh/autopilot-engine.test.mjs
 npx vitest run tests/bmad-gh/opencode-v2-host.test.mjs
+npx vitest run tests/bmad-gh/host-adapter.test.mjs
+npx vitest run tests/bmad-gh/host-compat-gate.test.mjs
 ```
 
 ## BMAD v7 validators
@@ -79,6 +83,21 @@ CODEX_HOME="$SMOKE_HOME" codex plugin list --marketplace bmad-gh --json
 
 预期输出包含 `bmad-gh@bmad-gh`、与 `package.json` 一致的版本、`installed: true` 和 `enabled: true`。完成 smoke 后可删除临时目录。
 
+## 宿主适配契约与兼容门禁
+
+`host-adapter-contract.mjs` 是宿主无关的技能适配契约：`discoverSkillIds`、`parseSkill`、`loadSkills`、`toSkillRegistration` 与 `registerSkills` 统一技能发现、frontmatter 解析、注册载荷转换和单条失败隔离。OpenCode v2 插件与测试专用参考适配器 `tests/fixtures/reference-host-adapter.mjs` 都只调用该契约，不复制 `SKILL.md` 内容；参考骨架不进入 `package.json` 的 `files` 或 npm 发布包。
+
+```bash
+npm run test:host-adapter
+npm run test:host-compat
+node scripts/host-adapter-contract.mjs --report /tmp/host-adapter-report.json
+node scripts/host-compat-gate.mjs --opencode /path/to/opencode --report /tmp/host-compat-report.json
+```
+
+- `npm run test:host-adapter` 在隔离 `HOME`/缓存中执行 `npm pack` 并解包真实打包产物，注入测试专用参考骨架后加载打包 `skills/`；报告校验 `E01-REQ-04`（统一发现、解析、注册、无文件复制、坏 skill 与宿主拒绝隔离）和 `E01-REQ-05`（参考骨架未被打包，Codex/OpenCode 生产清单与入口保持不变），JSON 输出到 stdout 与 `--report`，退出码 `0`（passed）/`1`（failed）。
+- `npm run test:host-compat`（`scripts/host-compat-gate.mjs`）在同一份报告中运行参考适配器契约与现有 OpenCode v2 宿主回归，输出 `hosts.reference-adapter`、`hosts.opencode-v2` 与 `E01-REQ-04`/`E01-REQ-05`/`E01-REQ-06` 状态，并在设置 `GITHUB_STEP_SUMMARY` 时把两组结果写入同一份中文摘要；任一失败或阻断均以非零退出，退出码 `0`（passed）/`1`（failed）/`2`（blocked）。
+- `.github/workflows/opencode-v2-regression.yml` 安装真实 OpenCode v2 后执行统一 `host-compat-gate.mjs`，以 `if: always()` 上传 `host-compat-report.json`；不再分别上传只有单一宿主的结果。`scripts/host-adapter-contract.mjs` 不使用 fake-host 结果替代真实宿主证据。
+
 ## OpenCode v2 隔离宿主回归门禁
 
 `scripts/opencode-v2-regression.mjs` 在隔离的临时 `HOME`、XDG 配置/数据/缓存与 npm 缓存中驱动真实 OpenCode v2 宿主。门禁先执行 `opencode --version`，只有主版本严格为 `2` 才继续；可执行文件缺失、版本输出无法解析或主版本为 `1`/`3` 时以 `blocked` 结束（退出码 `2`）。
@@ -99,7 +118,7 @@ node scripts/opencode-v2-regression.mjs --help
 ```
 
 - JSON 报告输出到 stdout 和 `--report`，并在设置 `GITHUB_STEP_SUMMARY` 时追加中文摘要；报告记录 `E01-REQ-01`、`E01-REQ-02`、`E01-REQ-03`、`E01-REQ-06` 的 `passed`/`failed`/`blocked`，退出码固定为 `0`（passed）、`1`（failed）、`2`（blocked）。
-- `.github/workflows/opencode-v2-regression.yml` 在 push 与 pull_request 的 `**` 分支上运行，使用 `contents: read` 最小权限且 checkout 设置 `persist-credentials: false`；默认安装 `@opencode/cli@2.0.32`（可用仓库变量 `OPENCODE_V2_VERSION` 覆盖），执行门禁并以 `if: always()` 上传报告。安装步骤的 outcome 通过 `OPENCODE_INSTALL_OUTCOME` 传入，安装失败时不回落到预装二进制而直接生成 `blocked` 报告；门禁步骤不设置 `continue-on-error`，非 `passed` 结果会阻断合并，分支保护仍需把该 workflow 检查设为必需项。
+- `.github/workflows/opencode-v2-regression.yml` 在 push 与 pull_request 的 `**` 分支上运行，使用 `contents: read` 最小权限且 checkout 设置 `persist-credentials: false`；默认安装 `@opencode/cli@2.0.32`（可用仓库变量 `OPENCODE_V2_VERSION` 覆盖），执行统一 `host-compat-gate.mjs` 并以 `if: always()` 上传合并报告。安装步骤的 outcome 通过 `OPENCODE_INSTALL_OUTCOME` 传入，安装失败时不回落到预装二进制而直接生成 `blocked` 结果；门禁步骤不设置 `continue-on-error`，任一宿主非 `passed` 都会阻断合并，分支保护仍需把该 workflow 检查设为必需项。
 - `tests/fixtures/fake-opencode.mjs` 拒绝 `file:`、本地路径与 `bmad-gh@file:`，只接受带已提交 HEAD 的 `git+file://` 仓库，并模拟真实 HTTP `/api/session`、`/api/plugin`、`/api/skill` 契约。该 fixture 只验证门禁的通过/失败/阻断分支，不进入发布包，也不作为真实宿主通过证据；workflow 不得引用 fake 环境或 fixture。
 
 发布后可用远程源复核实际安装：

@@ -145,6 +145,7 @@ function copyPlugin(root) {
   const target = join(root, '.opencode', 'plugins', 'bmad-gh.js');
   mkdirSync(dirname(target), { recursive: true });
   cpSync(join(REPO_ROOT, '.opencode', 'plugins', 'bmad-gh.js'), target);
+  cpSync(join(REPO_ROOT, 'host-adapter-contract.mjs'), join(root, 'host-adapter-contract.mjs'));
   return target;
 }
 
@@ -318,7 +319,7 @@ describe('OpenCode v2 host regression gate', () => {
           version: '0.1.0',
           type: 'module',
           main: './.opencode/plugins/bmad-gh.js',
-          files: ['.opencode', 'skills'],
+          files: ['.opencode', 'host-adapter-contract.mjs', 'skills'],
         },
         null,
         2,
@@ -391,7 +392,7 @@ describe('OpenCode v2 host regression gate', () => {
         version: '0.1.0',
         type: 'module',
         main: './.opencode/plugins/bmad-gh.js',
-        files: ['.opencode', 'skills', 'drift.mjs'],
+        files: ['.opencode', 'host-adapter-contract.mjs', 'skills', 'drift.mjs'],
         scripts: {
           prepack: 'node drift.mjs prepack',
           postpack: 'node drift.mjs postpack',
@@ -443,7 +444,7 @@ describe('OpenCode v2 host regression gate', () => {
         version: '0.1.0',
         type: 'module',
         main: './.opencode/plugins/bmad-gh.js',
-        files: ['.opencode', 'skills'],
+        files: ['.opencode', 'host-adapter-contract.mjs', 'skills'],
         scripts: { prepack: 'node mutate.mjs' },
       }),
     );
@@ -475,7 +476,7 @@ describe('OpenCode v2 host regression gate', () => {
         type: 'module',
         main: './does-not-exist.js',
         exports: { '.': './.opencode/plugins/bmad-gh.js' },
-        files: ['.opencode', 'skills'],
+        files: ['.opencode', 'host-adapter-contract.mjs', 'skills'],
       }),
     );
 
@@ -1101,19 +1102,19 @@ describe('OpenCode v2 CI gate configuration', () => {
     );
     expect(workflow).toMatch(/npm install --global "@opencode\/cli@\$\{OPENCODE_V2_VERSION\}"/);
     expect(workflow).toContain(
-      'node scripts/opencode-v2-regression.mjs --report opencode-v2-report.json',
+      'node scripts/host-compat-gate.mjs --report host-compat-report.json',
     );
     expect(workflow).not.toContain('skill list --json');
     expect(workflow).not.toContain('debug skills');
     expect(workflow).not.toContain('fake-opencode');
     expect(workflow).not.toContain('FAKE_OPENCODE');
     expect(workflow).not.toContain('OPENCODE_V2_SKILLS_ARGS');
-    const uploadMarker = workflow.indexOf('name: Upload OpenCode v2 regression report');
+    const uploadMarker = workflow.indexOf('name: Upload host compatibility gate report');
     expect(uploadMarker).toBeGreaterThan(-1);
     const uploadStep = workflow.slice(uploadMarker);
     expect(uploadStep).toContain('if: always()');
     expect(uploadStep).toContain('actions/upload-artifact@');
-    expect(uploadStep).toContain('opencode-v2-report.json');
+    expect(uploadStep).toContain('host-compat-report.json');
 
     const uses = [
       ...workflow.matchAll(/^\s*-?\s*uses:\s*([^@\s]+)@(\S+)(?:\s+#\s*(\S.*))?$/gm),
@@ -1124,7 +1125,7 @@ describe('OpenCode v2 CI gate configuration', () => {
       expect(comment, action).toMatch(/^v\d/);
     }
 
-    const start = workflow.indexOf('node scripts/opencode-v2-regression.mjs');
+    const start = workflow.indexOf('node scripts/host-compat-gate.mjs');
     const stepStart = workflow.lastIndexOf('\n      - ', start);
     const nextStep = workflow.indexOf('\n      - ', start);
     const gateStep = workflow.slice(stepStart, nextStep === -1 ? undefined : nextStep);
@@ -1136,8 +1137,11 @@ describe('OpenCode v2 CI gate configuration', () => {
 
   it('wires the regression command and Biome coverage into package metadata', () => {
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
+    expect(pkg.scripts['test:host-adapter']).toBe('node scripts/host-adapter-contract.mjs');
+    expect(pkg.scripts['test:host-compat']).toBe('node scripts/host-compat-gate.mjs');
     expect(pkg.scripts['test:opencode-v2']).toBe('node scripts/opencode-v2-regression.mjs');
     const biome = JSON.parse(readFileSync(join(REPO_ROOT, 'biome.json'), 'utf8'));
+    expect(biome.files.includes).toContain('host-adapter-contract.mjs');
     expect(biome.files.includes).toContain('scripts/**/*.mjs');
   });
 });

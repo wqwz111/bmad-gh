@@ -254,7 +254,14 @@ describe('OpenCode package packaging', () => {
       expect.arrayContaining(['bmad', 'codex', 'opencode', 'github', 'worktrees']),
     );
     expect(pkg.files).toEqual(
-      expect.arrayContaining(['.agents', '.codex-plugin', '.opencode', 'skills', 'index.js']),
+      expect.arrayContaining([
+        '.agents',
+        '.codex-plugin',
+        '.opencode',
+        'host-adapter-contract.mjs',
+        'skills',
+        'index.js',
+      ]),
     );
     expect(pkg.scripts.check).toBeTruthy();
     expect(pkg.scripts.test).toBeTruthy();
@@ -562,6 +569,7 @@ describe('OpenCode package packaging', () => {
     expect(packaged.has('.codex-plugin/plugin.json')).toBe(true);
     expect(packaged.has('.agents/plugins/marketplace.json')).toBe(true);
     expect(packaged.has('.opencode/plugins/bmad-gh.js')).toBe(true);
+    expect(packaged.has('host-adapter-contract.mjs')).toBe(true);
     expect(packaged.has('index.js')).toBe(true);
     expect(packaged.has('skills/bmad-gh-story-sync/scripts/sync-github-status.mjs')).toBe(true);
     expect(packaged.has('skills/bmad-gh-story-sync/assets/bmad-story-sync.yml')).toBe(true);
@@ -575,9 +583,24 @@ describe('OpenCode package packaging', () => {
     expect(packaged.has('package.json')).toBe(true);
     expect(packaged.has('README.md')).toBe(true);
     expect(packaged.has('LICENSE')).toBe(true);
+    expect(packaged.has('tests/fixtures/reference-host-adapter.mjs')).toBe(false);
     for (const file of packaged) {
       expect(file).not.toMatch(/^(tests|_bmad|_bmad-output|\.github)\//);
+      expect(file).not.toContain('reference-host-adapter');
+      if (file.endsWith('/SKILL.md')) {
+        expect(file).toMatch(/^skills\/[^/]+\/SKILL\.md$/);
+      }
     }
+  });
+
+  it('keeps the reference host adapter test-only and driven by the public contract', () => {
+    const fixture = join(REPO_ROOT, 'tests/fixtures/reference-host-adapter.mjs');
+    expect(existsSync(fixture)).toBe(true);
+    const source = readText(fixture);
+    expect(source).toContain("from '../../host-adapter-contract.mjs'");
+    expect(source).toContain('registerSkills');
+    expect(source).not.toMatch(/SKILL\.md|readFileSync|copyFile|cpSync/);
+    expect(pkg.files).not.toContain('tests');
   });
 });
 

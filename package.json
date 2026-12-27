@@ -11,6 +11,7 @@
     ".agents",
     ".codex-plugin",
     ".opencode",
+    "host-adapter-contract.mjs",
     "skills",
     "index.js",
     "README.md",
@@ -23,6 +24,8 @@
   "scripts": {
     "check": "biome check .",
     "test": "vitest run",
+    "test:host-adapter": "node scripts/host-adapter-contract.mjs",
+    "test:host-compat": "node scripts/host-compat-gate.mjs",
     "test:opencode-v2": "node scripts/opencode-v2-regression.mjs",
     "test:watch": "vitest"
   },
