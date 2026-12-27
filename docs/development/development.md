@@ -23,7 +23,7 @@ npm ci
 | `npm run test:opencode-v2` | 在隔离环境运行真实 OpenCode v2 宿主回归门禁（0 passed / 1 failed / 2 blocked）。 |
 | `npm run test:watch` | 监听模式运行 Vitest。 |
 | `npm run check` | 运行 Biome 检查与格式校验。 |
-| `npm run release:check` | 运行只读发布前检查：版本声明、Git 工作树、目标 tag、必跑命令与 JSON 报告。 |
+| `npm run release:check` | 运行只读发布前检查：版本声明、Git 工作树、目标 tag、可配置单项超时的必跑命令与 JSON 报告。 |
 
 ## 测试
 
@@ -123,7 +123,7 @@ npm run check
 仓库名、插件名、npm 包名与 `[bmod] code` 都是 `bmad-gh`。`tests/packaging.test.mjs` 与
 `tests/bmad-gh/skills.test.mjs` 会一起校验这些值。BMAD 更新检查读取 `main` 上的 `bmod.toml`，因此合并新版本后用户即可看到更新。
 
-发布前检查使用 `npm run release:check -- --version <version>` 或 `node scripts/release-check.mjs --version <version>`（未指定 `--version` 时取 `package.json` 版本）。`scripts/release-check.mjs` 只读核对上述五处版本声明（`package-lock.json` 含两处）、Git 工作树、目标 `v<version>` tag 与四项必跑命令，并向 stdout 输出单个 JSON；顶层固定含 `ok` 与 `blockers`，版本不一致时 `checks.versions.mismatched_files` 与 `blockers` 列出全部不一致文件，工作树不干净、tag 已存在或必跑命令失败也会一次列出全部阻断项。`ok: true` 只提供人工发布清单，检查器不会修改版本、提交、push、创建 tag 或 GitHub Release，本地与 CI 可复用同一 JSON 契约。
+发布前检查使用 `npm run release:check -- --version <version>` 或 `node scripts/release-check.mjs --version <version>`（未指定 `--version` 时取 `package.json` 版本）。四项必跑命令的单项超时默认为 `300000ms`，可用 `--timeout-ms <ms>`（兼容 `--timeout-ms=<ms>`）或 `RELEASE_CHECK_TIMEOUT_MS` 覆盖；CLI 优先于环境变量，非法值会返回 `invalid_arguments` 阻断。`scripts/release-check.mjs` 只读核对上述五处版本声明（`package-lock.json` 含两处）、Git 工作树、目标 `v<version>` tag 与四项必跑命令，并向 stdout 输出单个 JSON；顶层固定含 `ok` 与 `blockers`，版本不一致时 `checks.versions.mismatched_files` 与 `blockers` 列出全部不一致文件，工作树不干净、tag 已存在或必跑命令失败也会一次列出全部阻断项。`ok: true` 只提供人工发布清单，检查器不会修改版本、提交、push、创建 tag 或 GitHub Release，本地与 CI 可复用同一 JSON 契约。
 
 ## 项目结构
 

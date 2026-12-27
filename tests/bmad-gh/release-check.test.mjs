@@ -274,6 +274,9 @@ describe('release check CLI', () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('Usage: node scripts/release-check.mjs');
     expect(result.stdout).toContain('--version <version>');
+    expect(result.stdout).toContain('--timeout-ms <ms>');
+    expect(result.stdout).toContain('RELEASE_CHECK_TIMEOUT_MS');
+    expect(result.stdout).toContain('default: 300000');
     expect(result.stdout).toContain('Exit codes: 0 passed, 1 blocked');
   });
 
@@ -479,6 +482,69 @@ describe('release check CLI', () => {
     expect(blocker).toBeTruthy();
   });
 
+  it('keeps the default per-command timeout at 300000ms and Git checks at 30000ms', async () => {
+    const fixture = createFixture();
+    const calls = [];
+
+    const report = await runReleaseCheck({
+      repoRoot: fixture.repo,
+      env: fixture.env,
+      runCommand: async (command, args, options = {}) => {
+        calls.push({ command, args, timeoutMs: options.timeoutMs });
+        if (command === 'git' && args[0] === 'rev-parse') {
+          return { status: 1, signal: null, stdout: '', stderr: '', error: null };
+        }
+        return { status: 0, signal: null, stdout: '', stderr: '', error: null };
+      },
+    });
+
+    expect(report.ok).toBe(true);
+    expect(calls.slice(0, 4).map(({ timeoutMs }) => timeoutMs)).toEqual([
+      300000, 300000, 300000, 300000,
+    ]);
+    expect(calls.slice(4).map(({ timeoutMs }) => timeoutMs)).toEqual([30000, 30000]);
+  });
+
+  it('honors --timeout-ms', () => {
+    const fixture = createFixture();
+    writeFile(fixture.bin, 'npm', '#!/bin/sh\nsleep 1\n', 0o755);
+
+    const result = runReleaseCli(fixture, ['--version', '0.2.0', '--timeout-ms', '200']);
+    expect(result.status, result.stderr).toBe(1);
+    const report = parseReport(result);
+    const timedOut = report.blockers.filter(
+      (blocker) => blocker.code === 'required_check_failed' && blocker.timed_out,
+    );
+    expect(timedOut.map((blocker) => blocker.command)).toEqual(['npm run check', 'npm test']);
+  });
+
+  it('prefers --timeout-ms over RELEASE_CHECK_TIMEOUT_MS', () => {
+    const fixture = createFixture();
+    writeFile(fixture.bin, 'npm', '#!/bin/sh\nsleep 0.2\nexit 0\n', 0o755);
+
+    const result = runReleaseCli(fixture, ['--version', '0.2.0', '--timeout-ms', '2000'], {
+      RELEASE_CHECK_TIMEOUT_MS: '20',
+    });
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(parseReport(result)).toMatchObject({ ok: true, blockers: [] });
+  });
+
+  it('honors RELEASE_CHECK_TIMEOUT_MS when no CLI timeout is provided', () => {
+    const fixture = createFixture();
+    writeFile(fixture.bin, 'npm', '#!/bin/sh\nsleep 1\n', 0o755);
+
+    const result = runReleaseCli(fixture, ['--version', '0.2.0'], {
+      RELEASE_CHECK_TIMEOUT_MS: '200',
+    });
+    expect(result.status, result.stderr).toBe(1);
+    const report = parseReport(result);
+    const timedOut = report.blockers.filter(
+      (blocker) => blocker.code === 'required_check_failed' && blocker.timed_out,
+    );
+    expect(timedOut.map((blocker) => blocker.command)).toEqual(['npm run check', 'npm test']);
+  });
+
   it('redacts GitHub PAT and bearer tokens from failing required command output', () => {
     const fixture = createFixture();
     const githubPat = 'ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ12345678901234';
@@ -514,6 +580,13 @@ exit 1
     [['--unknown'], 'unknown arguments'],
     [['--version'], '--version requires a value'],
     [['--version', 'not-a-version'], 'invalid --version value'],
+    [['--timeout-ms'], '--timeout-ms requires a value'],
+    [['--timeout-ms='], '--timeout-ms requires a value'],
+    [['--timeout-ms', '0'], '--timeout-ms must be a positive integer'],
+    [['--timeout-ms', '-1'], '--timeout-ms must be a positive integer'],
+    [['--timeout-ms', '1.5'], '--timeout-ms must be a positive integer'],
+    [['--timeout-ms=abc'], '--timeout-ms must be a positive integer'],
+    [['--timeout-ms', '2147483648'], 'supported timer range'],
   ])('emits a JSON error report for invalid arguments %j', (args, messagePart) => {
     const fixture = createFixture();
     const result = runReleaseCli(fixture, args);
@@ -525,6 +598,22 @@ exit 1
     expect(report.blockers[0]).toMatchObject({ code: 'invalid_arguments' });
     expect(report.blockers[0].message).toContain(messagePart);
   });
+
+  it.each(['', 'abc', '0', '-1', '1.5', '2147483648'])(
+    'rejects invalid RELEASE_CHECK_TIMEOUT_MS value %j',
+    (value) => {
+      const fixture = createFixture();
+      const result = runReleaseCli(fixture, ['--version', '0.2.0'], {
+        RELEASE_CHECK_TIMEOUT_MS: value,
+      });
+      expect(result.status, result.stderr).toBe(1);
+      const report = parseReport(result);
+      expect(report.ok).toBe(false);
+      expect(report.blockers[0]).toMatchObject({ code: 'invalid_arguments' });
+      expect(report.blockers[0].message).toContain('RELEASE_CHECK_TIMEOUT_MS');
+      expect(report.blockers[0].message).toContain('positive integer');
+    },
+  );
 });
 
 describe('release check pure helpers', () => {
@@ -546,11 +635,25 @@ describe('release check pure helpers', () => {
   });
 
   it('parses help, version, and invalid CLI arguments', () => {
+    expect(parseCliArgs([])).toEqual({});
     expect(parseCliArgs(['--help'])).toEqual({ help: true });
     expect(parseCliArgs(['--version', '0.2.0'])).toEqual({ version: '0.2.0' });
     expect(parseCliArgs(['--version=0.2.0'])).toEqual({ version: '0.2.0' });
+    expect(parseCliArgs(['--timeout-ms', '900000'])).toEqual({ timeoutMs: 900000 });
+    expect(parseCliArgs(['--timeout-ms=900000'])).toEqual({ timeoutMs: 900000 });
+    expect(parseCliArgs(['--version=0.2.0', '--timeout-ms', '900000'])).toEqual({
+      version: '0.2.0',
+      timeoutMs: 900000,
+    });
     expect(() => parseCliArgs(['--version'])).toThrow('--version requires a value');
     expect(() => parseCliArgs(['--version', 'v0.2.0'])).toThrow('invalid --version value');
+    expect(() => parseCliArgs(['--timeout-ms'])).toThrow('--timeout-ms requires a value');
+    expect(() => parseCliArgs(['--timeout-ms', '0'])).toThrow(
+      '--timeout-ms must be a positive integer',
+    );
+    expect(() => parseCliArgs(['--timeout-ms=abc'])).toThrow(
+      '--timeout-ms must be a positive integer',
+    );
     expect(() => parseCliArgs(['--bogus'])).toThrow('unknown arguments');
   });
 });
