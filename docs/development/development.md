@@ -127,12 +127,13 @@ bmad-gh/
 ├── .agents/plugins/marketplace.json             # Codex 本地 marketplace
 ├── .codex-plugin/plugin.json                    # Codex 插件清单
 ├── .github/workflows/ci.yml                     # npm 检查/测试 + BMAD v7 validators
-├── .github/workflows/opencode-v2-regression.yml  # 真实 OpenCode v2 隔离宿主门禁
+├── .github/workflows/opencode-v2-regression.yml  # 统一宿主兼容门禁（参考适配器 + OpenCode v2）
 ├── .github/workflows/bmad-story-sync.yml        # 仓库 dogfood 的 Story Sync workflow 副本
 ├── .github/workflows/bmad-gh-autopilot.yml       # 仓库 dogfood 的 Autopilot workflow 副本
 ├── .github/scripts/bmad-story-sync.mjs          # 自包含 Story Sync 同步脚本副本
 ├── .github/scripts/bmad-gh-autopilot.mjs         # 自包含 Autopilot 引擎副本
 ├── .opencode/plugins/bmad-gh.js                 # OpenCode v2 插件：id + setup(ctx) skill transform
+├── host-adapter-contract.mjs                    # 宿主无关技能发现、解析、注册转换与失败隔离契约
 ├── _bmad/                                       # 团队共享的 BMAD 配置、脚本与自定义规则
 ├── _bmad-output/
 │   └── initiative-bmad-gh/                      # 可跟踪的本地工单树（工作副本与事实源）
@@ -155,6 +156,8 @@ bmad-gh/
 ├── package.json                                 # npm 元数据与测试脚本
 ├── package-lock.json                            # 锁定的开发依赖与包元数据
 ├── scripts/
+│   ├── host-adapter-contract.mjs                # 隔离 npm pack 与测试专用参考适配器契约
+│   ├── host-compat-gate.mjs                     # 合并参考适配器与 OpenCode v2 的可失败门禁输出
 │   └── opencode-v2-regression.mjs               # 隔离 npm pack 与真实 OpenCode v2 宿主回归门禁
 ├── skills/                                      # 所有宿主共用的唯一事实源
 │   ├── bmod-bmad-gh/                            # 模块记录：bmod.toml、SKILL.md、help/routing.toml
@@ -177,9 +180,12 @@ bmad-gh/
 │       └── scripts/sync-github-status.mjs        # GitHub → BMAD 工单树同步
 ├── tests/
 │   ├── bmad-gh/
+│   │   ├── host-adapter.test.mjs                # 宿主契约、参考骨架与隔离包行为测试
+│   │   ├── host-compat-gate.test.mjs            # 统一门禁聚合、摘要与非零退出测试
 │   │   └── opencode-v2-host.test.mjs            # 门禁契约、失败隔离与 workflow 静态断言
 │   ├── fixtures/
-│   │   └── fake-opencode.mjs                    # 仅用于门禁分支测试的 OpenCode CLI/HTTP 替身
+│   │   ├── fake-opencode.mjs                    # 仅用于门禁分支测试的 OpenCode CLI/HTTP 替身
+│   │   └── reference-host-adapter.mjs           # 测试专用、不发布的参考宿主适配器骨架
 │   └── packaging.test.mjs
 ├── README.md                                    # 安装、调用、流程与文档入口
 ├── AGENTS.md                                    # 仓库代理指南
@@ -195,10 +201,9 @@ bmad-gh/
 `skills/` 树是唯一事实源。新宿主适配器应注册该目录而不复制内容：
 
 1. 在宿主专属目录增加清单或 marketplace 文件，使用相同的 `bmad-gh` 名称与同步版本。
-2. 增加发现 `skills/` 下所有包含 `SKILL.md` 目录的加载器。对提供 transform API 的宿主，注册
-   `{ id, name, description, path, content }`，并从 `content` 去除 frontmatter；其他宿主使用自身发现接口，不复制 skill 文件。
-3. 正确解析 YAML frontmatter，包括单引号 `''` 转义、双引号转义、块标量与 BOM。
-4. 增加新清单、加载器、幂等注册与 npm/包文件包含测试。
+2. 适配器通过 `host-adapter-contract.mjs` 的 `registerSkills` 接入统一发现、frontmatter 解析、注册转换与失败隔离；提供 transform API 的宿主注册 `{ id, name, description, path, content }`，自定义载荷只传 `transform`，不得复制 `SKILL.md`。
+3. 复用契约内置的 YAML frontmatter 解析（单引号 `''` 转义、双引号转义、块标量与 BOM），不要在宿主目录另写解析器。
+4. 增加新清单、加载器、幂等注册、npm/包文件包含测试与隔离宿主 smoke；测试专用骨架只能放在 `tests/` 并确认不进入发布包。
 5. 更新[本指南](development.md)、[快速开始与安装](../guides/getting-started.md)与 [README](../../README.md) 的入口命令，保持 Codex 与 OpenCode 安装行为不变。
 
 ## 在 BMAD v7 项目中试用

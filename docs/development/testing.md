@@ -79,6 +79,21 @@ CODEX_HOME="$SMOKE_HOME" codex plugin list --marketplace bmad-gh --json
 
 预期输出包含 `bmad-gh@bmad-gh`、与 `package.json` 一致的版本、`installed: true` 和 `enabled: true`。完成 smoke 后可删除临时目录。
 
+## 宿主适配契约与兼容门禁
+
+`host-adapter-contract.mjs` 是宿主无关的技能适配契约：`discoverSkillIds`、`parseSkill`、`loadSkills`、`toSkillRegistration` 与 `registerSkills` 统一技能发现、frontmatter 解析、注册载荷转换和单条失败隔离。OpenCode v2 插件与测试专用参考适配器 `tests/fixtures/reference-host-adapter.mjs` 都只调用该契约，不复制 `SKILL.md` 内容；参考骨架不进入 `package.json` 的 `files` 或 npm 发布包。
+
+```bash
+npm run test:host-adapter
+npm run test:host-compat
+node scripts/host-adapter-contract.mjs --report /tmp/host-adapter-report.json
+node scripts/host-compat-gate.mjs --opencode /path/to/opencode --report /tmp/host-compat-report.json
+```
+
+- `npm run test:host-adapter` 在隔离 `HOME`/缓存中执行 `npm pack` 并解包真实打包产物，注入测试专用参考骨架后加载打包 `skills/`；报告校验 `E01-REQ-04`（统一发现、解析、注册、无文件复制、坏 skill 与宿主拒绝隔离）和 `E01-REQ-05`（参考骨架未被打包，Codex/OpenCode 生产清单与入口保持不变），JSON 输出到 stdout 与 `--report`，退出码 `0`（passed）/`1`（failed）。
+- `npm run test:host-compat`（`scripts/host-compat-gate.mjs`）在同一份报告中运行参考适配器契约与现有 OpenCode v2 宿主回归，输出 `hosts.reference-adapter`、`hosts.opencode-v2` 与 `E01-REQ-04`/`E01-REQ-05`/`E01-REQ-06` 状态，并在设置 `GITHUB_STEP_SUMMARY` 时把两组结果写入同一份中文摘要；任一失败或阻断均以非零退出，退出码 `0`（passed）/`1`（failed）/`2`（blocked）。
+- `.github/workflows/opencode-v2-regression.yml` 安装真实 OpenCode v2 后执行统一 `host-compat-gate.mjs`，以 `if: always()` 上传 `host-compat-report.json`；不再分别上传只有单一宿主的结果。`scripts/host-adapter-contract.mjs` 不使用 fake-host 结果替代真实宿主证据。
+
 ## OpenCode v2 隔离宿主回归门禁
 
 `scripts/opencode-v2-regression.mjs` 在隔离的临时 `HOME`、XDG 配置/数据/缓存与 npm 缓存中驱动真实 OpenCode v2 宿主。门禁先执行 `opencode --version`，只有主版本严格为 `2` 才继续；可执行文件缺失、版本输出无法解析或主版本为 `1`/`3` 时以 `blocked` 结束（退出码 `2`）。
@@ -99,7 +114,7 @@ node scripts/opencode-v2-regression.mjs --help
 ```
 
 - JSON 报告输出到 stdout 和 `--report`，并在设置 `GITHUB_STEP_SUMMARY` 时追加中文摘要；报告记录 `E01-REQ-01`、`E01-REQ-02`、`E01-REQ-03`、`E01-REQ-06` 的 `passed`/`failed`/`blocked`，退出码固定为 `0`（passed）、`1`（failed）、`2`（blocked）。
-- `.github/workflows/opencode-v2-regression.yml` 在 push 与 pull_request 的 `**` 分支上运行，使用 `contents: read` 最小权限且 checkout 设置 `persist-credentials: false`；默认安装 `@opencode/cli@2.0.32`（可用仓库变量 `OPENCODE_V2_VERSION` 覆盖），执行门禁并以 `if: always()` 上传报告。安装步骤的 outcome 通过 `OPENCODE_INSTALL_OUTCOME` 传入，安装失败时不回落到预装二进制而直接生成 `blocked` 报告；门禁步骤不设置 `continue-on-error`，非 `passed` 结果会阻断合并，分支保护仍需把该 workflow 检查设为必需项。
+- `.github/workflows/opencode-v2-regression.yml` 在 push 与 pull_request 的 `**` 分支上运行，使用 `contents: read` 最小权限且 checkout 设置 `persist-credentials: false`；默认安装 `@opencode/cli@2.0.32`（可用仓库变量 `OPENCODE_V2_VERSION` 覆盖），执行统一 `host-compat-gate.mjs` 并以 `if: always()` 上传合并报告。安装步骤的 outcome 通过 `OPENCODE_INSTALL_OUTCOME` 传入，安装失败时不回落到预装二进制而直接生成 `blocked` 结果；门禁步骤不设置 `continue-on-error`，任一宿主非 `passed` 都会阻断合并，分支保护仍需把该 workflow 检查设为必需项。
 - `tests/fixtures/fake-opencode.mjs` 拒绝 `file:`、本地路径与 `bmad-gh@file:`，只接受带已提交 HEAD 的 `git+file://` 仓库，并模拟真实 HTTP `/api/session`、`/api/plugin`、`/api/skill` 契约。该 fixture 只验证门禁的通过/失败/阻断分支，不进入发布包，也不作为真实宿主通过证据；workflow 不得引用 fake 环境或 fixture。
 
 发布后可用远程源复核实际安装：
