@@ -10,8 +10,8 @@ npm run check
 npm test
 ```
 
-- `npm run check` 运行 Biome 检查 `.opencode/**/*.js`、`scripts/**/*.mjs`、`skills/**/*.mjs` 与 `tests/**/*.mjs`。
-- `npm test` 运行 Vitest 全部 6 个测试文件；测试不访问真实 GitHub，也不写入工单树。
+- `npm run check` 运行 Biome 检查根目录 `host-adapter-contract.mjs`、`.opencode/**/*.js`、`scripts/**/*.mjs`、`skills/**/*.mjs` 与 `tests/**/*.mjs`。
+- `npm test` 运行 Vitest 全部 8 个测试文件；测试不访问真实 GitHub，也不写入工单树。
 - `npm run test:opencode-v2` 在隔离 `HOME`/XDG/npm 缓存中驱动真实 OpenCode v2 宿主门禁；缺少宿主或主版本不是 2 时以 `blocked` 非零退出。
 - `npm ci` 按 `package-lock.json` 安装锁定依赖，适用于本地干净复现和 CI。
 
@@ -25,6 +25,8 @@ npm test
 | `tests/bmad-gh/autopilot-policy.test.mjs` | Autopilot TOML 解析、完整 schema 校验、缺失/非法字段、`intake.type_labels` 与 `intake.triage` 校验、`story`/`spike`/`bug` 类型映射与 `epic` 容器策略、opt-in 分诊规则与作者关联白名单、`implement_timeout_minutes`/`review_timeout_minutes` 独立预算与旧 `execution_timeout_minutes` 回退的正整数、严格小于租约 TTL 校验、本仓与模板 180/90/60 预算与代码默认 60/45/45、`24:00` 全天窗口、`dates` 日期窗口、跨年、跨午夜、DST、多时区、窗口外 `pause|fallback|run`、DeepSeek 峰谷/节假日规则、本仓 `auto`/`auto_merge = true` 与模板 `observe`/`auto_merge = false` 和 Codex CLI/profile 构造。 |
 | `tests/bmad-gh/autopilot-engine.test.mjs` | 队列优先级、blocked/after、hitl、assignee、`story`/`spike`/`bug` 类型映射、`epic` 容器跳过、授权 opt-in 缺标签分诊与幂等、无规则/未授权/类型冲突 fail-closed、`observe`/`assist`/`auto` 差异、无 scope 标签消费、并发/真实每日尝试上限（排除 `pr-*` 合成失败 marker）、租约 TTL、重试退避、`max_attempts`、自然中文评论与 marker 解析、PR #9 形状及部分/类型推断历史 failed marker 的 `previous_failure` 恢复/转义/截断、worktree 依赖对账与 workspace 重映射、Yarn PnP fail-closed、dependency preflight lease 恢复与 `.gitignore` 边界、meta 静默去重、marker 防伪/字符串 comment ID、命令授权、全部 issue/PR 生命周期、PR opened pending、CI `workflow_run`/schedule 自动合并、合并后显式关闭 issue 与同运行 done 回写、已合并 PR 幂等恢复、重开/活动租约/非默认分支/dropped/重复 ref 边界、策略 hash 变化后的所有权/分支匹配、auto_merge ownership/head pin、路径重命名 guardrails、workspace/schedule tick、独立阶段预算与租约剩余时间上限、直接 consume 创建租约后的阶段上限、阶段超时消息/报告耗时字段、成功 marker 与 `succeeded_at` 真实完成时间、失败现场保存到独立恢复分支并由下一 attempt 继续、禁用路径/已知密钥排除、恢复改动数超限、metadata 缺字段、可信 PR 分支恢复冲突、策略收紧后恢复 guardrail 重验与恢复推送失败 fail-closed、implement 跳过重复完整评审而 review 保留独立多代理评审、fake Codex 超时进程组终止与 fake `gh`/`uv`/`codex` 端到端。 |
 | `tests/bmad-gh/opencode-v2-host.test.mjs` | OpenCode v2 隔离宿主门禁：从 npm pack 产物构造临时 Git 仓库并只接受 `git+file://` 安装、真实 `/openapi.json` 与 `/api/session`→`/api/plugin`→`/api/skill` 契约、session 后物化轮询、内置 `/builtin/` 与 v2.6.7 `skill://<id>/SKILL.md` 技能过滤、全部 `skills/*/SKILL.md` 载荷校验、负向坏 skill 隔离、宿主缺失/v1/v3/server 阻断、插件逐条解析/注册失败隔离，以及 workflow/package/Biome 静态契约。fake fixture 只验证门禁分支，不进入发布包，也不作为真实宿主证据。 |
+| `tests/bmad-gh/host-adapter.test.mjs` | `host-adapter-contract.mjs` 的统一发现、frontmatter 解析、注册转换与失败隔离，以及参考适配器在隔离 npm 包中注册全部 skill、不复制/修改文件、坏 skill 与宿主拒绝条目隔离、打包边界与生产清单不变。 |
+| `tests/bmad-gh/host-compat-gate.test.mjs` | `scripts/host-compat-gate.mjs` 的两宿主结果合并、通过/失败/阻断状态与退出码、报告 schema、错误聚合与 CLI 参数解析。 |
 
 运行单个文件：
 
@@ -35,6 +37,8 @@ npx vitest run tests/bmad-gh/sync-github-status.test.mjs
 npx vitest run tests/bmad-gh/autopilot-policy.test.mjs
 npx vitest run tests/bmad-gh/autopilot-engine.test.mjs
 npx vitest run tests/bmad-gh/opencode-v2-host.test.mjs
+npx vitest run tests/bmad-gh/host-adapter.test.mjs
+npx vitest run tests/bmad-gh/host-compat-gate.test.mjs
 ```
 
 ## BMAD v7 validators

@@ -16,7 +16,11 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { discoverSkillIds, parseSkill } from '../host-adapter-contract.mjs';
+import {
+  discoverSkillIds,
+  HOST_ADAPTER_CONTRACT_VERSION,
+  parseSkill,
+} from '../host-adapter-contract.mjs';
 
 const DEFAULT_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const REFERENCE_ADAPTER_RELATIVE = 'tests/fixtures/reference-host-adapter.mjs';
@@ -36,8 +40,16 @@ function writeText(fd, text) {
   }
 }
 
+function redactSensitive(text) {
+  return String(text ?? '')
+    .replace(/server password \S+/g, 'server password [redacted]')
+    .replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, '[redacted-token]')
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '[redacted-token]')
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [redacted]');
+}
+
 function sanitizeText(text) {
-  return Array.from(String(text ?? ''), (char) => {
+  return Array.from(redactSensitive(String(text ?? '')), (char) => {
     const code = char.codePointAt(0);
     return code <= 0x1f || (code >= 0x7f && code <= 0x9f) ? '?' : char;
   }).join('');
@@ -108,6 +120,16 @@ function createIsolatedEnv(root) {
   };
 }
 
+function isProcessGroupAlive(pid) {
+  if (!pid || process.platform === 'win32') return false;
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === 'EPERM';
+  }
+}
+
 function runCommand(command, args, { cwd, env, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   return new Promise((resolveCommand) => {
     let child;
@@ -115,6 +137,7 @@ function runCommand(command, args, { cwd, env, timeoutMs = DEFAULT_TIMEOUT_MS } 
       child = spawn(command, args, {
         cwd,
         env,
+        detached: process.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (error) {
@@ -125,10 +148,15 @@ function runCommand(command, args, { cwd, env, timeoutMs = DEFAULT_TIMEOUT_MS } 
     let stderr = '';
     let settled = false;
     let timedOut = false;
+    let leaderClosed = false;
+    let closeStatus = null;
+    let closeSignal = null;
+    let hardTimer = null;
     const finish = (status, signal, error) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(hardTimer);
       let finalError = error;
       if (timedOut) {
         finalError = new Error(`command timed out after ${timeoutMs}ms`);
@@ -143,10 +171,34 @@ function runCommand(command, args, { cwd, env, timeoutMs = DEFAULT_TIMEOUT_MS } 
       stderr = `${stderr}${chunk}`.slice(-512 * 1024);
     });
     child.once('error', (error) => finish(null, null, error));
-    child.once('close', (code, signal) => finish(code, signal, null));
+    child.once('close', (code, signal) => {
+      leaderClosed = true;
+      closeStatus = code ?? null;
+      closeSignal = signal ?? null;
+      if (!timedOut) {
+        finish(code, signal, null);
+      } else if (!isProcessGroupAlive(child.pid)) {
+        finish(closeStatus, closeSignal, null);
+      }
+    });
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill('SIGKILL');
+      if (process.platform === 'win32') {
+        child.kill('SIGKILL');
+      } else {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          child.kill('SIGKILL');
+        }
+      }
+      hardTimer = setTimeout(() => {
+        if (!leaderClosed) {
+          finish(null, 'SIGKILL', null);
+        } else if (!isProcessGroupAlive(child.pid)) {
+          finish(closeStatus, closeSignal, null);
+        }
+      }, 1000);
     }, timeoutMs);
   });
 }
@@ -209,7 +261,7 @@ async function unpackTarball(tarball, destination, env, timeoutMs) {
 function failedReport(reason) {
   const detail = errorMessage(reason);
   return {
-    schemaVersion: 1,
+    schemaVersion: HOST_ADAPTER_CONTRACT_VERSION,
     host: 'reference-adapter',
     status: 'failed',
     checks: {
@@ -237,6 +289,7 @@ export async function runReferenceHostAdapterContract({
     const expectedSkillIds = discoverSkillIds(join(repoRoot, 'skills'));
     const expectedSkillFiles = expectedSkillIds.map((id) => `skills/${id}/SKILL.md`);
     const packagedFiles = listFiles(packageDir);
+    const packagedSkillIds = discoverSkillIds(join(packageDir, 'skills'));
     const errors = [];
     const packageChecks = [];
     const contractChecks = [];
@@ -352,7 +405,9 @@ export async function runReferenceHostAdapterContract({
     mkdirSync(dirname(brokenPath), { recursive: true });
     writeFileSync(brokenPath, `---\nname: ${BROKEN_SKILL_ID}\n---\n\n# Broken\n`);
     const beforeFailure = fileFingerprints(packageDir);
-    const rejectedId = 'bmod-bmad-gh';
+    const rejectedId = expectedSkillIds.includes('bmod-bmad-gh')
+      ? 'bmod-bmad-gh'
+      : expectedSkillIds[expectedSkillIds.length - 1];
     const failureRegistered = [];
     const failureSkipped = [];
     const failureAdapter = adapterModule.createReferenceHostAdapter({
@@ -414,12 +469,12 @@ export async function runReferenceHostAdapterContract({
       },
     };
     return {
-      schemaVersion: 1,
+      schemaVersion: HOST_ADAPTER_CONTRACT_VERSION,
       host: 'reference-adapter',
       status: errors.length === 0 ? 'passed' : 'failed',
       checks,
       registeredSkillIds: registeredIds,
-      packagedSkillIds: expectedSkillIds,
+      packagedSkillIds,
       referenceAdapter: {
         id: adapter.id,
         fixture: REFERENCE_ADAPTER_RELATIVE,

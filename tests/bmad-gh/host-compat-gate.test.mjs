@@ -9,6 +9,7 @@ import { runHostCompatGate } from '../../scripts/host-compat-gate.mjs';
 const SCRIPT = resolve(
   fileURLToPath(new URL('../../scripts/host-compat-gate.mjs', import.meta.url)),
 );
+const REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const tempDirs = [];
 
 function tempDir() {
@@ -96,6 +97,21 @@ describe('host compatibility gate', () => {
     });
     expect(report.errors).toEqual([]);
   });
+
+  it('runs the real reference adapter contract through the default runner', async () => {
+    const report = await runHostCompatGate({
+      repoRoot: REPO_ROOT,
+      opencodeRunner: async () => opencodeReport('passed'),
+    });
+    expect(report.hosts['reference-adapter']).toMatchObject({
+      host: 'reference-adapter',
+      status: 'passed',
+    });
+    expect(report.hosts['reference-adapter'].referenceAdapter?.id).toBe('reference-host');
+    expect(report.hosts['reference-adapter'].registeredSkillIds?.length).toBeGreaterThan(0);
+    expect(report.hostStatuses['reference-adapter']).toBe('passed');
+    expect(report.checks['E01-REQ-04'].status).toBe('passed');
+  }, 30000);
 
   it('fails when either host fails and lets failure take precedence over blocked', async () => {
     const failedReference = await runHostCompatGate({

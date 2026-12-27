@@ -2,6 +2,7 @@
 import { mkdirSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { HOST_ADAPTER_CONTRACT_VERSION } from '../host-adapter-contract.mjs';
 import { runReferenceHostAdapterContract } from './host-adapter-contract.mjs';
 import { runOpenCodeV2Regression } from './opencode-v2-regression.mjs';
 
@@ -20,8 +21,16 @@ function writeText(fd, text) {
   }
 }
 
+function redactSensitive(text) {
+  return String(text ?? '')
+    .replace(/server password \S+/g, 'server password [redacted]')
+    .replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, '[redacted-token]')
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '[redacted-token]')
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [redacted]');
+}
+
 function sanitizeText(text) {
-  return Array.from(String(text ?? ''), (char) => {
+  return Array.from(redactSensitive(String(text ?? '')), (char) => {
     const code = char.codePointAt(0);
     return code <= 0x1f || (code >= 0x7f && code <= 0x9f) ? '?' : char;
   }).join('');
@@ -41,7 +50,7 @@ function hostStatus(report) {
 function failedHostReport(host, error) {
   const detail = errorMessage(error);
   return {
-    schemaVersion: 1,
+    schemaVersion: HOST_ADAPTER_CONTRACT_VERSION,
     host,
     status: 'failed',
     checks: {},
@@ -54,7 +63,7 @@ function failedGateReport(reason) {
   const reference = failedHostReport('reference-adapter', detail);
   const opencode = failedHostReport('opencode-v2', detail);
   return {
-    schemaVersion: 1,
+    schemaVersion: HOST_ADAPTER_CONTRACT_VERSION,
     gate: 'host-compat',
     status: 'failed',
     blocked: false,
@@ -147,7 +156,7 @@ export async function runHostCompatGate({
       : '';
 
   return {
-    schemaVersion: 1,
+    schemaVersion: HOST_ADAPTER_CONTRACT_VERSION,
     gate: 'host-compat',
     status,
     blocked: status === 'blocked',

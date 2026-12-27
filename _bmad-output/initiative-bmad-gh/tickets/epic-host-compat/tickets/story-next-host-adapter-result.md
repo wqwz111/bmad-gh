@@ -57,3 +57,30 @@ python3 _bmad/method/scripts/tickets.py --project-root . trace _bmad-output/init
 - 分支：`story/1.2-下一个宿主适配层方案与骨架`；基线：`c14046f30dad5bce5ff0df7fdae6fef68c189b95`。
 - 仅本地提交，未推送、未创建 PR、未合并，未修改 Autopilot 策略或受保护路径。
 - 主要实现文件：`host-adapter-contract.mjs`、`.opencode/plugins/bmad-gh.js`、`tests/fixtures/reference-host-adapter.mjs`、`scripts/host-adapter-contract.mjs`、`scripts/host-compat-gate.mjs`、`.github/workflows/opencode-v2-regression.yml`、`package.json`、`biome.json`、新增与更新的测试及中文开发文档。
+
+## Code Review
+
+### 2026-12-27
+
+> **Code review complete.** 3 `decision-needed`, 8 `patch`, 3 `defer`, 2 rejected.
+
+- [ ] [Review][Decision] 共享打包/隔离工具重复 — `scripts/host-adapter-contract.mjs` 与 `scripts/host-compat-gate.mjs` 复制了 `scripts/opencode-v2-regression.mjs` 的打包/隔离/清理工具且已有漂移。Options: (a) 抽取共享模块并三处导入；(b) 保留重复但本次已修复具体漂移。Recommended: (a) 抽取共享模块，避免并行副本继续漂移。
+- [ ] [Review][Decision] CI 中 PR 代码执行面 — workflow 对 `push`/`pull_request` 全分支运行，`npm pack` 执行生命周期脚本并动态导入检出中的 `tests/fixtures/reference-host-adapter.mjs`。Options: (a) 保持现状并依赖 fork 无 secrets 与可信作者自动合并；(b) 使用 `--ignore-scripts` 打包并固定 fixture 来源。Recommended: (b) 至少 `--ignore-scripts`，并评估固定 fixture 来源。
+- [ ] [Review][Decision] 公开契约的 npm 子路径导出 — `package.json` `exports` 仅 `"."`，但 `host-adapter-contract.mjs` 已随包发布且文档称其为公开契约。Options: (a) 增加 `"./host-adapter-contract": "./host-adapter-contract.mjs"` 子路径导出；(b) 将文档措辞限定为仓库内适配器。Recommended: (b) 先限定文档，保持 `exports` 不变。
+
+- [x] [Review][Patch] 失败隔离受 `onError` 抛错破坏 [host-adapter-contract.mjs:307]
+- [x] [Review][Patch] `runCommand` 缺少进程组终止与硬超时 [scripts/host-adapter-contract.mjs:111]
+- [x] [Review][Patch] 报告缺少 token/PII 脱敏 [scripts/host-adapter-contract.mjs:150]
+- [x] [Review][Patch] 硬编码拒绝 skill id [scripts/host-adapter-contract.mjs:355]
+- [x] [Review][Patch] `packagedSkillIds` 报告源目录而非打包目录 [scripts/host-adapter-contract.mjs:422]
+- [x] [Review][Patch] 契约版本常量未被报告使用 [scripts/host-adapter-contract.mjs:5]
+- [x] [Review][Patch] 测试指南测试文件清单过时 [docs/development/testing.md:13]
+- [x] [Review][Patch] 门禁组合测试（参考适配器真实 runner） [tests/bmad-gh/host-compat-gate.test.mjs:75]
+
+- [x] [Review][Defer] 异步 `register` 回调失败隔离 — 当前宿主均为同步 register；结算检查：新增异步宿主用例后验证 promise rejection 被隔离。
+- [x] [Review][Defer] OpenCode 侧门禁组合测试 — 参考侧已补测试；结算检查：在可回环 CI 中用 `fake-opencode` 跑真实 `opencodeRunner` 组合。
+- [x] [Review][Defer] `discoverSkillIds` 符号链接跟随 — 保留插件兼容语义；结算检查：如契约暴露给不受信目录则增加 root 逃逸防护。
+
+Rejected:
+- REFUTED `discoverSkillIds` 两实现不一致导致门禁误判 — 契约版本为失败隔离刻意宽松，OpenCode 版本为健康枚举严格；任一侧失败仍令门禁失败，不会误绿。
+- REFUTED CI 10 分钟预算不可从 diff 证明 — 属运行时证据而非代码缺陷；正常 CI 冷缓存运行结算。

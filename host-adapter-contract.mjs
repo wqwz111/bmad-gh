@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -235,6 +235,7 @@ function errorMessage(error) {
 }
 
 export function discoverSkillIds(root = defaultSkillsRoot) {
+  if (!existsSync(root)) return [];
   return readdirSync(root, { withFileTypes: true })
     .filter((entry) => {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) return false;
@@ -304,7 +305,14 @@ export function registerSkills({
       const safeId = sanitizeControlChars(id);
       const reason = errorMessage(error);
       skipped.push({ id: safeId, reason });
-      if (typeof onError === 'function') onError(safeId, reason, error);
+      if (typeof onError === 'function') {
+        try {
+          const handled = onError(safeId, reason, error);
+          if (handled && typeof handled.then === 'function') handled.catch(() => {});
+        } catch {
+          // Failure isolation must not be broken by a throwing error reporter.
+        }
+      }
     }
   }
   return { registered, skipped };
