@@ -1,4 +1,5 @@
 ---
+tracker_id: "31"
 id: 1
 type: story
 title: "Autopilot 阶段预算、准确时间与失败现场恢复"
@@ -12,7 +13,8 @@ assignee: ""
 refined: true
 hitl: true
 risk: high
-tracker_status: backlog
+tracker_status: review
+remote: "https://github.com/wqwz111/bmad-gh/issues/31"
 ---
 
 # Autopilot 阶段预算、准确时间与失败现场恢复
@@ -61,3 +63,4 @@ Verify: 运行 `npm run check`、`npm test`、策略/策略模板/安装脚本�
 - Decision (2026-12-26): 新增 `implement_timeout_minutes` 与 `review_timeout_minutes`；旧 `execution_timeout_minutes` 作为未显式配置阶段预算时的兼容回退。
 - Decision (2026-12-26): 现场恢复采用独立 `autopilot-recovery/` 远端分支，失败 marker 只记录白名单元数据，下一 attempt 校验分支与 head 后复用。
 - Decision (2026-12-26): 保留一次 high/thorough `bmad-code-review` 多代理独立评审，由 dedicated review 阶段执行；implement 只做计划、实现、验证与提交。
+- Decision (2026-12-27): PR #32 合并前已清理误投到 Epic 3 / Story 3.3 的 issue #31 映射，并将该 issue 唯一关联到本 Story；合并基线为 `origin/main` `ec921a910140e2f22405cf467ba5ade92811a18a`（本任务起点 `1a9d1bf2b51ae5d027d28d4850c19558aa7ce028`）。

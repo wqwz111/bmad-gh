@@ -76,7 +76,30 @@ git diff --check -> exit 0
 
 RED baseline（follow-up）：在 `0378613` 上实跑 `npm run test:opencode-v2`（`opencode v2.6.7`）退出 1，报 `unexpected skills: browser, opencode, report`；新增 mixed fake-host 回归也在未修复代码上失败（门禁返回 1）。修复后真实 v2.6.7 与 v2.0.32 门禁及定向测试均通过。
 
+### Pre-merge ticket-tree cleanup verification (baseline 1a9d1bf)
+
+```text
+git show --stat --oneline --summary 7daee7ca093072a5ac73f385110041d4c5ec660f -> exit 0; merge parents 1a9d1bf 与 ec921a9；无冲突解决
+npm run check -> exit 0; 12 files checked; no fixes applied
+git diff --check -> exit 0
+uv run _bmad/method/scripts/tickets.py --project-root . trace _bmad-output/initiative-bmad-gh -> exit 0; clean=true
+uv run _bmad/method/scripts/tickets.py --project-root . status _bmad-output/initiative-bmad-gh/tickets/epic-autopilot-intake -> exit 0; next_id=4; Story 3.1/3.2 保持 built/done
+uv run _bmad/scripts/resolve_config.py --project-root . --check -> exit 0; ok=true; errors=[]; warnings=[]
+node .github/scripts/bmad-gh-autopilot.mjs --check -> exit 0; ok=true; mode=auto
+```
+
+本轮合入的 `origin/main` 仅修改工单树文件，不涉及代码或测试；工作树清理后重新执行上述全部检查并通过。
+
 ## Review
+
+### Pre-merge ticket-tree cleanup review (baseline 1a9d1bf)
+
+- **Executed level:** `medium`（1 个全新独立只读 reviewer 执行冷 diff 与契约规范两遍协议）。
+- **Reviewer target/model/fallback:** 独立评审由 `collaboration.spawn_agent(fork_turns="none")` 启动；其内部子评审未返回输出后，按 fallback 使用独立只读 `codex exec --ephemeral --sandbox read-only --no-subagents --no-read-memories --effort high` 完成两遍协议，继承 `deepseek-flash`（high reasoning）。只读评审会话未修改工作树；主流程复核后应用确认修复并本地提交。
+- **Checked — Pass 1（spec-blind 冷 diff）：** 合并提交 `7daee7c` 相对两个父提交及 combined diff；合入的 Epic 3、Epic 4、Story 3.3 与 Epic 3 `tickets.toml` 全部 hunk；工作树 6 个清理文件；`tickets.py` 的加载、重复 `tracker_id` 校验、`next_id()`、`add`、`move`、`status` 与 `trace` 路径；Autopilot 工单加载、issue 关联、mirror、分支匹配与 ticket key 生成；根 `tickets.toml` 与 Epic 3/4/5 容器。
+- **Checked — Pass 2（契约与标准）：** 原始 spec、Story 5.1、`AGENTS.md`、`CONTRIBUTING.md`、`docs/development/review.md`、`docs/glossary.md`、`docs/guides/ticket-tree.md`；确认基线 `1a9d1bf` 到合并提交之间治理规则未变；核对 `90ba4ff`、`ec921a9`、`c32b6e3` 的上游状态变化，以及本 result 与交付备注。
+- **Findings:** CONFIRMED 1：删除误建 Story 3.3 后若不在 Epic 3 `tickets.toml` 保留 `next_id = 4`，`tickets.py next_id()` 会把下一个新工单再次分配为 `3.3`，与 `move` 维护的编号不复用语义冲突，且 `ec921a9` 已将该误建工单镜像为 `in-progress`；已加入 `next_id = 4`，并用 `tickets.py status` 验证返回 `next_id=4`、`tickets.py trace` 保持 clean。PLAUSIBLE 0，REFUTED 0。
+- **Coverage gaps / unverified risks:** `Cannot verify from diff`：GitHub issue #31 当前标签、assignee、父级关系，以及 PR #32 的 head/base/所有权状态需以 GitHub 实际状态确认；远端是否仍有 `story/3.3-*` 分支或恢复引用也需远端查询。评审者按协议不运行测试；构建者在最终修改后重新执行全部本地验证。
 
 ### Follow-up medium review (baseline 0378613)
 
@@ -124,5 +147,6 @@ RED baseline（follow-up）：在 `0378613` 上实跑 `npm run test:opencode-v2`
 
 - Branch: `fix/autopilot-timeout-budget-recovery`; rebased upstream baseline: `db48a1f2875d5d30dfb4e1b8145635d48f269e68`; pre-rebase deliverable: `9dceed26863d9509295d8c03a4946648a0899fe9`.
 - Ticket tree: main 的 Epic 4 / Story 4.1 保持原编号与状态；本分支新增能力顺延为 Epic 5 / Story 5.1 / CAP-5 / OKR-5 / E05-REQ-*。
+- 合并前工单树清理（2026-12-27，任务基线 `1a9d1bf2b51ae5d027d28d4850c19558aa7ce028`）：合并 `origin/main` `ec921a910140e2f22405cf467ba5ade92811a18a`；移除误建的 Epic 3 / Story 3.3 并以 `next_id = 4` 保留其编号；将 issue #31 唯一映射到 Story 5.1 并设置 `tracker_status: review`；保留上游 PR #26/#29/#30 与 Epic 3/4 的 `status: done`。
 - Local commit only; no push, GitHub Issue/PR, tag, release, repository setting, ruleset, deploy key or secret change.
 - Skill source and `.github/scripts/bmad-gh-autopilot.mjs` remain byte-identical; workflow template and installed workflow remain byte-identical; repo policy and install policy template keep the same non-comment structure with only allowed mode/auto_merge/comment differences.
