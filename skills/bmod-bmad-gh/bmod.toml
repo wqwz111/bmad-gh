@@ -5,10 +5,13 @@ update_source = "github:wqwz111/bmad-gh/skills"
 changelog_url = "https://github.com/wqwz111/bmad-gh/blob/main/README.md"
 skills = [
   "bmad-gh-autopilot",
+  "bmad-gh-github-ops",
   "bmad-gh-story-init",
   "bmad-gh-story-build",
   "bmad-gh-story-open-pr",
   "bmad-gh-story-review",
+  "bmad-gh-story-pr-check",
+  "bmad-gh-story-sync-content",
   "bmad-gh-story-sync",
   "bmad-gh-story-setup-ci",
   "bmad-gh-story-setup-autopilot",
@@ -32,6 +35,7 @@ bmad-gh is ready. Next: run Story Init (`bmad-gh-story-init`) from the main chec
 tour_highlights = [
   { skills = ["bmad-gh-story-build"], text = "**One Story, One Worktree, One PR** — claim a ticket's GitHub issue, build it with `bmad-build` in its own git worktree, and open a PR that closes the issue" },
   { skills = ["bmad-gh-story-sync", "bmad-gh-story-setup-ci"], text = "**Done Means Merged** — Story Sync marks a ticket `done` after a merged PR closes its issue, or records an explicit user-approved manual close, then syncs by hand or through a GitHub Actions workflow" },
+  { skills = ["bmad-gh-story-sync-content", "bmad-gh-story-pr-check", "bmad-gh-github-ops"], text = "**Safer GitHub Sync and Handoff** — dry-run local title/body sync with conflict detection, reusable atomic issue/PR JSON actions, and manual PR CI feedback without long polling" },
   { skills = ["bmad-gh-autopilot", "bmad-gh-story-setup-autopilot"], text = "**Optional Autopilot** — a per-repository policy plans, synchronizes, leases and consumes ready issues only inside configured windows, with model keys isolated to consume" },
 ]
 

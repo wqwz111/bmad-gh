@@ -27,6 +27,7 @@
 - 使用 `bmad-agent-dev` 的 `BUILD` 流程实现；默认 `interactive=false`、`orchestrator=false`。完成后运行全量检查、独立评审和一次 fresh gap sweep，并写 `_bmad-output/<slug>-result.md`。
 - 只提交本任务文件；默认在本地提交，不擅自推送、创建 tag/release 或 GitHub Issue。
 - 工单交付时由 Sofia（`bmad-agent-po`）维护工单树，再由 `bmad-gh-story-build`、`bmad-gh-story-open-pr`、`bmad-gh-story-review` 与 `bmad-gh-story-sync` 完成 GitHub 闭环。
+- 本地工单正文变更使用 `bmad-gh-story-sync-content` 做带冲突检测的单向同步；手动 PR 检查使用 `bmad-gh-story-pr-check`；原子 issue/PR 动作与共享模块入口为 `bmad-gh-github-ops`。外部编排器只在显式传入 `ownership`/`stop_after` 时接管 Story Build 后续副作用。
 
 ## 按需阅读
 

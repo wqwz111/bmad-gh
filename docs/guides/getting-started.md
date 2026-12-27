@@ -47,7 +47,8 @@ opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"
 npx skills add wqwz111/bmad-gh/skills --skill '*'
 ```
 
-随后让 `bmad` agent 执行 `bmad setup bmad-gh`。设置过程会检查 Method 模块并询问 Story Build 使用的工作树根目录。`--skill '*'` 不能省略，因为模块记录 `bmod-bmad-gh` 必须与 9 个成员 skill 一起安装，BMAD 才能识别模块、帮助路由和配置项。
+随后让 `bmad` agent 执行 `bmad setup bmad-gh`。设置过程会检查 Method 模块并询问 Story Build 使用的工作树根目录。`--skill '*'` 不能省略，因为模块记录 `bmod-bmad-gh` 必须与 12 个成员 skill 一起安装，BMAD 才能识别模块、帮助路由和配置项。
+安装后可用 `bmad-gh-story-sync-content` 在本地 refine 后安全同步 Issue 正文、用 `bmad-gh-story-pr-check` 查看手动 Story PR 检查，或直接调用 `bmad-gh-github-ops` 的原子 JSON CLI。
 
 ### 从本地检出安装
 
@@ -71,6 +72,7 @@ npx skills add "$OLDPWD/skills" --skill '*'
 
 - `.github/workflows/bmad-gh-autopilot.yml`
 - `.github/scripts/bmad-gh-autopilot.mjs`
+- `.github/scripts/github-core.mjs`
 - `_bmad/custom/gh-autopilot.toml`
 
 安装模板默认策略为 `enabled = true`、`mode = "observe"`、`auto_merge = false`，不会自动修改 GitHub issue，也不会执行 consume；本仓库自己的 `_bmad/custom/gh-autopilot.toml` 当前使用 `mode = "auto"` 且 `auto_merge = true`。`auto_merge` 只会在 [BMAD Autopilot 参考](../reference/autopilot.md) 规定的 CI、所有权、目标默认分支、分支匹配、draft、冲突、路径 guardrails 与 head commit 校验全部满足时执行，`gh pr merge` 使用 `--match-head-commit`；合入默认分支后由同一 plan 显式关闭关联 issue 并回写 `done`，Story Sync 继续处理人工/外部关闭与清理。每次 consume 的 implement 与 review 分别使用 `implement_timeout_minutes` 与 `review_timeout_minutes`，实际预算受当前租约剩余时间约束；失败或超时前允许路径内的现场会保存到独立 `autopilot-recovery/` 分支并在下一轮恢复，具体限制见参考文档。维护者在仓库 Actions secrets 中配置 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`、策略 `api_key_env` 指定的其他密钥，以及可选的 `AUTOPILOT_GITHUB_TOKEN`（用于让 Autopilot 的 push/PR 能触发其他 workflow 并避免 `GITHUB_TOKEN` 触发的审批限制），并确认 workflow 具备 `contents: write`、`issues: write`、`pull-requests: write` 权限后，再按需切换为 `assist` 或 `auto`。
@@ -96,6 +98,6 @@ npm test
 - **缺少 `uv` 或配置无法解析。** 安装 `uv` 后重试；自定义 `worktree_root` 应写入 `_bmad/custom/` 配置层，不要直接编辑 setup 管理的 `_bmad/config.toml`。
 - **store 不是 `github`。** 先运行 `bmad-gh-story-init`，让 Sofia 配置 GitHub Issues store；同步脚本遇到其他 store 会停止。
 - **Issues 位于其他仓库。** 合并 PR 后手工运行 `bmad-gh-story-sync`；当前仓库的 GitHub Actions 无法接收另一个仓库的 issue 关闭事件。
-- **CI 没有回写工单。** 确认 `_bmad/`、`_bmad/custom/ticketing-store-config.toml` 和 workflow 已提交，且状态标签名称与配置一致。
+- **CI 没有回写工单。** 确认 `_bmad/`、`_bmad/custom/ticketing-store-config.toml`、workflow、`bmad-story-sync.mjs` 与共享 `github-core.mjs` 已提交，且状态标签名称与配置一致。
 - **worktree 没有自动清理。** 只有 PR 状态为 `MERGED` 且工作区干净时才会删除；对未合并、已关闭、缺失 PR 或含未提交改动的目录都会保留并报告。
 - **重复出现 skill。** 同一宿主只保留 Codex/OpenCode 插件或 BMAD 模块中的一种安装方式。

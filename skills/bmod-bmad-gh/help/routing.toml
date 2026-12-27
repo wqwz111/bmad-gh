@@ -42,7 +42,27 @@ kind = "intent"
 when = "Install optional issue auto-consumption with a per-repository policy and GitHub Actions workflow"
 recommend = "bmad-gh-story-setup-autopilot"
 alt = ["bmad-gh-autopilot"]
-why = "Installs the workflow, self-contained engine, and observe-mode default policy with overwrite and secret checks."
+why = "Installs the workflow, engine, shared GitHub core, and observe-mode default policy with overwrite and secret checks."
+
+[[routes]]
+kind = "state"
+when = "A local ticket's title or body changed after the GitHub Issue was published, or a remote manual edit must be detected"
+recommend = "bmad-gh-story-sync-content"
+alt = ["bmad-gh-story-sync"]
+why = "Uses tickets.py body with dry-run/check and stops on remote or simultaneous changes; status sync never edits content."
+
+[[routes]]
+kind = "state"
+when = "A manual Story worktree needs its current PR CI status or failed-check feedback"
+recommend = "bmad-gh-story-pr-check"
+alt = ["bmad-gh-github-ops"]
+why = "Queries the current PR once or for a short bounded wait, returns the shared five-state report, and never treats no-checks as green."
+
+[[routes]]
+kind = "intent"
+when = "An external orchestrator needs a small atomic GitHub issue/PR JSON action with strict repo/head validation"
+recommend = "bmad-gh-github-ops"
+why = "Provides find-issue, ensure-issue-ref, update-status, pr-checks, and comment through one shared module."
 
 [[routes]]
 kind = "state"

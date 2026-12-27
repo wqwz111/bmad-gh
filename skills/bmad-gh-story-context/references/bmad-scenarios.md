@@ -40,12 +40,13 @@ BMAD v7 通过 skill 名称调用能力；不同宿主可使用 `/skill`、`$ski
 1. **Sofia 建 standalone backlog ticket**：调用 `bmad-agent-po`（Sofia），在 `_bmad-output/backlog/` 创建 `story-<slug>.md` 或 `bug-<slug>.md`，写清验收条件、风险、依赖与 `refined: true`。standalone ticket 不虚构 Epic 父项。
 2. **发布 GitHub Issue**：由 Sofia（`bmad-agent-po`）配置 GitHub Issues store 并发布该 backlog ticket；store 尚未配置时先执行 GitHub Issues store setup。`bmad-gh-story-init` 面向 active initiative 工单树，不是纯 backlog 的初始化/发布路径。Issue 带类型标签（如 `story`/`bug`）和 `backlog` 状态，工单写回 `tracker_id` 与 `remote`。
 3. **构建与 PR**：运行 `bmad-gh-story-build`，指定 backlog 文件名/工单或选择下一个就绪项。它同步状态、领取 Issue、创建或复用 `story/<ticket_key>` worktree，调用 `bmad-build`（BMAD v7.3 中为兼容别名；新入口为 `bmad-agent-dev`）完成实现与内置评审，再自动调用 `bmad-gh-story-open-pr` 推送分支、创建 PR、写入 `Closes #N` 并把 Issue 移到 `review`。
-4. **按需追加评审**：需要第二轮意见时，在 story worktree 中运行 `bmad-gh-story-review`。它调用 `bmad-code-review`，提交并推送确认的修复；合并仍由人工完成，或在满足策略与 guardrails 时由 Autopilot 自动合并。
+4. **按需检查 CI 与追加评审**：需要当前 PR 的 CI 状态或失败摘要时运行 `bmad-gh-story-pr-check`；它复用 `bmad-gh-github-ops` 的共享模块，输出 `green|pending|failed|timeout|no-checks`，默认不长时间阻塞，`no-checks` 不得当绿灯。需要第二轮代码意见时再运行 `bmad-gh-story-review`。
 5. **合并后同步**：PR 合并并关闭 Issue 后，运行本地 `bmad-gh-story-sync` 把工单标为 `done`，并清理本机已合并 PR 对应的 worktree 与分支。Story Sync CI 只回写 completed 关闭的工单状态并提交，不清理开发机 worktree；需要本地清理时在主检出再运行 `bmad-gh-story-sync`。
 
 - **默认 review**：`review=medium`（BMAD v7.3+ `bmad-agent-dev`/`bmad-code-review`）；当前 Story Build 调用的 `bmad-build` 实际使用 `quick`/`thorough`/`auto`。若工单 `risk` 为 `high`、修改共享契约或触及高风险领域，在 v7.3+ 入口使用 `review=high`，在 `bmad-build` 路径使用 `thorough`。
 - **active container 前提**：当前 `bmad-gh` 通过 `tickets.py` 的 active container 上下文定位 backlog 工单。请把 `core.active_initiative` 指向已有容器，或让输出目录只有一个顶层容器供自动推断；纯 backlog-only 项目应先建立并指定容器。
 - **跟踪链**：`_bmad-output/backlog/<ticket>.md` 是本地事实源；GitHub Issue 是协作镜像；PR 通过 `Closes #N` 绑定；`bmad-gh-story-sync` 把完成状态镜像回本地。
+- **正文与状态分离**：本地工单 refine 后用 `bmad-gh-story-sync-content` 将 title/body 安全同步到 Issue；它复用 `tickets.py body`，支持 dry-run/check，遇到远端编辑或本地/远端双改会停下报告冲突。Story Sync 永不改正文。
 
 ### Epic/Initiative
 
@@ -54,6 +55,8 @@ BMAD v7 通过 skill 名称调用能力；不同宿主可使用 `/skill`、`$ski
 1. **规划**：调用 `bmad-agent-po`（Sofia）创建 `epic-<slug>/` 或 `initiative-<slug>/`，维护 requirements、invariants、`tickets.toml`、依赖、顺序、风险与 `hitl`。需要产品、UX 或架构输入时，分别先调用 John（`bmad-agent-pm`）、Sally（`bmad-agent-ux-designer`）或 Winston（`bmad-agent-architect`），再交回 Sofia 切片。
 2. **发布**：运行 `bmad-gh-story-init`。Initiative 发布为 milestone，Epic 发布为父 issue，story/bug/spike 发布为子 issue，并建立 blocked-by 关系与状态标签。
 3. **逐 story 构建**：对每个就绪 story 运行 `bmad-gh-story-build`；它领取 Issue、创建 `story/<ticket_key>` worktree、调用 `bmad-build`，并打开关联 Issue 的 PR。需要第二轮意见时叠加 `bmad-gh-story-review`。
+   - 外部编排器可显式传入 `ownership=bmad-gh|caller` 与 `stop_after=claim|worktree|build`；未传参数时保持完整默认流程。停止点输出结构化副作用、branch 与 head，不使用持久化 marker。
+   - 需要底层 issue/PR 动作时统一调用 `bmad-gh-github-ops` 的 5 个 JSON 动作，不在调用方复制 `gh` 或 CI 评估逻辑。
 4. **合并与同步**：Autopilot 自动合并的受信任 PR 会在同一 plan 显式关闭关联 issue 并回写 `done`；人工或外部合并后由本地 `bmad-gh-story-sync` 回写 `done` 并清理已合并 PR 的 worktree/分支；Story Sync CI 只回写工单状态，不清理开发机 worktree。同步报告会指出已完成的 Epic。
 5. **回顾与关闭**：Epic 的所有叶子工单完成后，运行 `bmad-retrospective` 产出回顾与 verdict，再由 Sofia 执行完成检查并关闭 Epic；所有 Epic 完成后由 Sofia 关闭 Initiative。
 

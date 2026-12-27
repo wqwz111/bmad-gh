@@ -44,6 +44,8 @@ Invoke the `bmad-gh-story-context` skill. It resolves `{context}` and, from the 
 
 ## Phase 1: Review with `bmad-code-review`
 
+PR 检查状态与失败摘要由 `bmad-gh-story-pr-check` 提供；需要确认当前 PR 的 CI 结果时，在该 worktree 中运行它，而不是复制 `gh pr checks` 轮询逻辑。
+
 Invoke the `bmad-code-review` skill. Tell it to review the PR for this branch, against the plan `{plan_file}`.
 
 For high-risk, security, migration or shared-contract changes, use the high review depth when the host supports it (or

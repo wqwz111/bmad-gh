@@ -5,10 +5,12 @@
 ## 单一事实源：`skills/`
 
 - `skills/bmod-bmad-gh/` 是 BMAD v7 模块记录目录，包含 `bmod.toml`、占位 `SKILL.md` 与 `help/routing.toml`；它声明模块版本、来源、成员 skill、依赖和 `modules.bmad-gh.worktree_root` 配置问题。
-- 9 个成员 skill 分别是 `bmad-gh-story-init`、`bmad-gh-story-build`、`bmad-gh-story-open-pr`、`bmad-gh-story-review`、`bmad-gh-story-sync`、`bmad-gh-story-setup-ci`、`bmad-gh-story-context`、`bmad-gh-autopilot` 与 `bmad-gh-story-setup-autopilot`。
-- 每个成员 skill 目录自包含 `SKILL.md` 和 `bmod.toml`；跨 skill 共用逻辑通过调用 `bmad-gh-story-context` 实现，不复制文件。`bmad-gh-story-context` 同时携带可分发的 `skills/bmad-gh-story-context/references/bmad-scenarios.md` 与可选团队规则模板 `skills/bmad-gh-story-context/references/rules-template.toml`。
-- `skills/bmad-gh-story-sync/assets/bmad-story-sync.yml` 与 `scripts/sync-github-status.mjs` 是 Story Sync CI 与脚本的规范来源；`.github/` 下的安装文件是它们的逐字节副本。
-- `skills/bmad-gh-autopilot/` 自包含 `SKILL.md`、`bmod.toml`、`scripts/autopilot.mjs`、`assets/bmad-gh-autopilot.yml`、`assets/gh-autopilot.toml` 与 `skills/bmad-gh-autopilot/references/autonomy-model.md`；策略校验、按 IANA 本地日期求值的 weekday/date/`24:00` 全天调度、队列、租约、命令、生命周期、PR guardrails 与 Codex consume 都在单文件脚本中实现。自主执行参考只说明现有引擎的自主执行前提与人工闸门，不改变可执行行为。安装 skill `bmad-gh-story-setup-autopilot` 只负责调用安装流程，不复制 Autopilot 文件。
+- 12 个成员 skill 分别是 `bmad-gh-story-init`、`bmad-gh-story-build`、`bmad-gh-story-open-pr`、`bmad-gh-story-review`、`bmad-gh-story-pr-check`、`bmad-gh-story-sync-content`、`bmad-gh-story-sync`、`bmad-gh-story-setup-ci`、`bmad-gh-story-context`、`bmad-gh-github-ops`、`bmad-gh-autopilot` 与 `bmad-gh-story-setup-autopilot`。
+- 每个成员 skill 目录包含 `SKILL.md` 和 `bmod.toml`；解析 BMAD 配置、store 与分支工单的共享步骤通过调用 `bmad-gh-story-context` 实现。`bmad-gh-story-context` 同时携带可分发场景规范与可选团队规则模板。
+- `skills/bmad-gh-github-ops/scripts/github-core.mjs` 是仓库解析、PR 检查评估、失败摘要清洗与原子 GitHub CLI 的单一实现；C1/C2/C4、Story Sync 与 Autopilot 都复用它，不维护两套语义。`github-ops.mjs` 只开放 `find-issue`、`ensure-issue-ref`、`update-status`、`pr-checks` 与 `comment` 五个低风险动作。
+- `skills/bmad-gh-story-sync-content/scripts/sync-issue-content.mjs` 基于 `tickets.py body` 做本地 title/body 到 Issue 的受控单向同步；`skills/bmad-gh-story-build/scripts/story-handoff.mjs` 提供显式 `ownership`/`stop_after` 结构化交接；任何状态同步都不进入正文修改路径。
+- `skills/bmad-gh-story-sync/assets/bmad-story-sync.yml`、`skills/bmad-gh-story-sync/scripts/sync-github-status.mjs` 与 `skills/bmad-gh-github-ops/scripts/github-core.mjs` 是 Story Sync CI 与脚本的规范来源；`.github/` 下的安装文件是它们的逐字节副本。
+- `skills/bmad-gh-autopilot/` 包含 `SKILL.md`、`bmod.toml`、`scripts/autopilot.mjs`、`assets/bmad-gh-autopilot.yml`、`assets/gh-autopilot.toml` 与 `references/autonomy-model.md`；策略校验、按 IANA 本地日期求值的 weekday/date/`24:00` 全天调度、队列、租约、命令、生命周期、PR guardrails 与 Codex consume 由引擎实现。运行脚本从共享 `github-core.mjs` 复用 PR 检查评估与失败摘要，安装时同时复制同字节的 `.github/scripts/github-core.mjs`。自主执行参考只说明现有引擎的自主执行前提与人工闸门，不改变可执行行为。安装 skill `bmad-gh-story-setup-autopilot` 只负责调用安装流程。
 
 ## 宿主适配层
 
@@ -62,6 +64,7 @@
 - `tests/packaging.test.mjs` 验证 Codex/OpenCode/npm 打包契约、manifest 版本一致性、frontmatter 解析、宿主边界、禁用标记、上游引用隔离与仓库文档。
 - `tests/bmad-gh/skills.test.mjs` 验证 BMAD v7 skill 布局、模块记录、唯一性、路由、workflow 固定 SHA、Story Sync 安装副本以及版本一致性。
 - `tests/bmad-gh/sync-github-status.test.mjs` 验证同步计划、状态/标签映射、worktree/分支匹配、v2 issue map 接管和真实 CLI 入口；CLI 测试通过临时假 `uv`/`gh` 在隔离 PATH 上运行，不依赖网络。
+- `tests/bmad-gh/github-ops.test.mjs`、`tests/bmad-gh/sync-issue-content.test.mjs` 与 `tests/bmad-gh/story-handoff.test.mjs` 分别验证 5 个原子 CLI 动作（含手动 Story PR CI 入口的短等待、五态结果与分支保护）、内容同步的 dry-run/check/冲突/外部 repo 语义，以及 Story Build 显式交接的真实 Git branch/head 与无 marker 约束。
 - `tests/bmad-gh/autopilot-policy.test.mjs` 验证策略解析/schema、`story` intake 与空 scope、`implement_timeout_minutes`/`review_timeout_minutes` 独立预算与旧 `execution_timeout_minutes` 回退校验、`24:00` 全天与 `dates` 日期窗口、跨年/跨午夜/DST/多时区、窗口外动作、DeepSeek 峰谷与节假日规则、本仓 `auto`/`auto_merge = true` 与模板 `observe`/`auto_merge = false` 和 Codex profile 参数/配置。
 - `tests/bmad-gh/autopilot-engine.test.mjs` 验证选择优先级、blocked/after、hitl、assignee、无 scope 标签消费、并行/真实每日尝试上限（排除 `pr-*` 合成失败 marker）、租约回收、自然中文评论与静默 meta 去重、重试退避、命令授权、issue/PR 生命周期、策略 hash 变化后的 PR 所有权、auto_merge guardrails、Codex 超时进程组终止与 fake `gh`/`uv`/`codex` 端到端。
 - `tests/bmad-gh/opencode-v2-host.test.mjs` 验证 OpenCode v2 门禁的真实安装契约、session 物化后的 `/api/plugin` 与 `/api/skill` 校验、`/builtin/` 与 `skill://<id>/SKILL.md` 内置技能过滤、全部 skill 载荷、负向失败隔离、宿主版本/启动阻断、插件逐条失败隔离，以及 workflow 固定 SHA、最小权限、上传报告与 package/Biome 接入。
@@ -82,6 +85,7 @@
 - 由 `bmad-gh-story-setup-ci` 安装，触发事件为 `issues` 的 `closed`，并通过 `if: github.event.issue.state_reason == 'completed'` 只处理 completed 关闭。
 - 权限为 `contents: write`、`issues: write`、`pull-requests: read`。
 - 运行 `.github/scripts/bmad-story-sync.mjs --issue "$ISSUE_NUMBER" --event-repo "$GITHUB_REPOSITORY"`，只暂存报告中的 `changed_files` 并提交推送；CI 运行在 GitHub runner 中，不清理开发机 worktree。
+- 安装 `github-core.mjs` 同字节副本，供 Story Sync 与 Autopilot 的已安装脚本共享仓库解析、检查评估与清洗逻辑。
 - 它和 `.github/workflows/ci.yml` 使用相同的 `astral-sh/setup-uv` 固定提交；与手工 Story Sync 共用同一脚本逻辑。
 
 ### `.github/workflows/opencode-v2-regression.yml`

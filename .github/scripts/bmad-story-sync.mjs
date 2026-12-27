@@ -45,51 +45,33 @@ import {
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// --- Store config -------------------------------------------------------
+// --- Shared GitHub primitives -------------------------------------------
 
-const DEFAULT_STATUS_LABELS = {
-  backlog: 'backlog',
-  'in-progress': 'in-progress',
-  review: 'review',
-};
-const DEFAULT_STORY_TYPE_LABEL = 'story';
-
-/**
- * The keys this script needs from BMad's store config (`_bmad/custom/ticketing-store-config.toml`),
- * already parsed: `[tickets]` `store` and `repo`, `[tickets.status]` and `[tickets.types]` `story`.
- * No file means BMad's repo store.
- */
-function storeConfigFrom(toml) {
-  const tickets = toml?.tickets ?? {};
-  const text = (value) => (typeof value === 'string' ? value.trim() : '');
-  const statusLabels = { ...DEFAULT_STATUS_LABELS };
-  for (const state of Object.keys(statusLabels)) {
-    statusLabels[state] = text(tickets.status?.[state]) || statusLabels[state];
+async function loadSharedGithubCore() {
+  for (const specifier of [
+    './github-core.mjs',
+    '../../bmad-gh-github-ops/scripts/github-core.mjs',
+  ]) {
+    try {
+      return await import(specifier);
+    } catch (error) {
+      if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+    }
   }
-  return {
-    store: text(tickets.store) || 'repo',
-    repo: text(tickets.repo),
-    statusLabels,
-    storyTypeLabel: text(tickets.types?.story) || DEFAULT_STORY_TYPE_LABEL,
-  };
+  throw new Error('github-core.mjs was not found beside the sync script or in the shared skill.');
 }
 
-/** `[HOST/]OWNER/REPO` as its parts, or null. */
-function parseRepo(repo) {
-  const parts = String(repo ?? '')
-    .trim()
-    .split('/');
-  if (parts.length < 2 || parts.length > 3 || parts.some((part) => !part)) return null;
-  const [name, owner, host = ''] = parts.reverse();
-  return { host, owner, name };
-}
-
-/** Whether two `[HOST/]OWNER/REPO` values name the same repository. */
-function sameRepo(a, b) {
-  const [x, y] = [parseRepo(a), parseRepo(b)];
-  const key = (r) => `${r.owner}/${r.name}`.toLowerCase();
-  return Boolean(x && y) && key(x) === key(y);
-}
+// Shared parsing accepts `[HOST/]OWNER/REPO` consistently with Sofia's GitHub store.
+const sharedGithub = await loadSharedGithubCore();
+const {
+  DEFAULT_STORY_TYPE_LABEL,
+  DEFAULT_STATUS_LABELS,
+  parseRepo,
+  sameRepo,
+  statusLabelsOn,
+  storeConfigFrom,
+  trackerStatusForIssue,
+} = sharedGithub;
 
 // --- Ticket tree --------------------------------------------------------
 
@@ -175,22 +157,8 @@ function branchPatterns(ticket) {
 
 // --- GitHub state -> tracker_status --------------------------------------
 
-/** The ticket state an issue shows, per Sofia's GitHub store: status labels, closed states. */
 function trackerStatusFor(issue, statusLabels = DEFAULT_STATUS_LABELS) {
-  if (issue.state === 'CLOSED') {
-    return ['NOT_PLANNED', 'DUPLICATE'].includes(issue.stateReason) ? 'dropped' : 'done';
-  }
-  const names = new Set((issue.labels ?? []).map((l) => l.name.toLowerCase()));
-  for (const state of ['review', 'in-progress']) {
-    if (names.has(statusLabels[state].toLowerCase())) return state;
-  }
-  return 'backlog';
-}
-
-/** Status labels still on an issue, as the issue spells them. */
-function statusLabelsOn(issue, statusLabels = DEFAULT_STATUS_LABELS) {
-  const wanted = new Set(Object.values(statusLabels).map((n) => n.toLowerCase()));
-  return (issue.labels ?? []).map((l) => l.name).filter((n) => wanted.has(n.toLowerCase()));
+  return trackerStatusForIssue(issue, statusLabels);
 }
 
 /**
@@ -414,9 +382,15 @@ function parseCliArgs(argv) {
 
 function run(cmd, args, { input, ignoreError = false, notFound = null } = {}) {
   try {
+    const env = { ...process.env };
+    if (cmd === 'gh') {
+      delete env.GH_REPO;
+      delete env.GH_HOST;
+    }
     return execFileSync(cmd, args, {
       encoding: 'utf-8',
       input,
+      env,
       stdio: ['pipe', 'pipe', 'pipe'],
       // The default (1 MiB) is less than `gh issue list` prints for a few thousand issues.
       maxBuffer: 64 * 1024 * 1024,
@@ -594,34 +568,6 @@ function parseJson(text, what) {
  * `ticketing-store-config.toml` first and the project's over it, key by key. BMad's own
  * `find_bmad_roots` names the folders, so this never guesses where a workspace is.
  */
-const STORE_CONFIG_PY = `
-import json, sys, tomllib
-from pathlib import Path
-
-sys.dont_write_bytecode = True
-root = Path(sys.argv[1])
-sys.path.insert(0, str(root / "_bmad" / "scripts"))
-from config_utils import find_bmad_roots
-
-
-def merge(base, over):
-    out = dict(base)
-    for key, value in over.items():
-        both = isinstance(value, dict) and isinstance(out.get(key), dict)
-        out[key] = merge(out[key], value) if both else value
-    return out
-
-
-tickets = {}
-for folder in find_bmad_roots(root) or (root,):
-    path = folder / "_bmad" / "custom" / "ticketing-store-config.toml"
-    if path.is_file():
-        table = tomllib.loads(path.read_text(encoding="utf-8-sig")).get("tickets", {})
-        if isinstance(table, dict):
-            tickets = merge(tickets, table)
-print(json.dumps({"tickets": tickets}, default=str))
-`;
-
 function createBmad(root) {
   const resolver = join(root, '_bmad/scripts/resolve_config.py');
   const tickets = join(root, '_bmad/method/scripts/tickets.py');
@@ -657,9 +603,7 @@ function createBmad(root) {
     },
     /** The store config, parsed by Python's `tomllib` (uv provisions Python, as for BMad). */
     storeConfig() {
-      const python = ['run', '--no-project', '--python', '>=3.11', 'python'];
-      const out = run('uv', [...python, '-c', STORE_CONFIG_PY, root]);
-      return storeConfigFrom(parseJson(out, 'ticketing-store-config.toml'));
+      return sharedGithub.readStoreConfig(root);
     },
     /** `tickets.py status`: one folder's tickets, or the active initiative's with no folder. */
     status(container) {
@@ -854,14 +798,27 @@ function main() {
       `${reason}\n  bmad-gh builds on Sofia's GitHub store: run Story Init (\`bmad-gh-story-init\`) to set it up.`,
     );
   }
+  let resolvedRepo = null;
   const eventRepo = options.eventRepo;
-  if (single && eventRepo && config.repo && !sameRepo(config.repo, eventRepo)) {
-    return skip(
-      `The ticket store's issues are in ${config.repo}, so issue #${single} of ${eventRepo} is not a ticket's.`,
-    );
+  if (single && eventRepo && config.repo) {
+    const eventParsed = parseRepo(eventRepo);
+    const storeParsed = parseRepo(config.repo);
+    let eventStoreRepo = config.repo;
+    if (eventParsed?.host && storeParsed && !storeParsed.host) {
+      resolvedRepo = sharedGithub.resolveIssueRepo(root, config, { cwd: root });
+      eventStoreRepo = resolvedRepo;
+    }
+    if (!sharedGithub.repoMatchesResolved(eventRepo, eventStoreRepo)) {
+      return skip(
+        `The ticket store's issues are in ${config.repo}, so issue #${single} of ${eventRepo} is not a ticket's.`,
+      );
+    }
   }
 
-  const github = createGitHub(config.repo);
+  resolvedRepo ??= sharedGithub.resolveIssueRepo(root, config, { cwd: root });
+  const checkoutHost = parseRepo(resolvedRepo)?.host ?? '';
+  const githubRepo = config.repo || checkoutHost ? resolvedRepo : '';
+  const github = createGitHub(githubRepo);
   const accepted = new Set(options.acceptClosed);
   const tx = createFileTransaction(root);
   let phase = 'read_tickets';

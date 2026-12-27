@@ -1,11 +1,18 @@
 ---
-id: 4
+tracker_id: "38"
+id: 1
 type: story
 title: "共享 GitHub 原子 CLI 与手动 PR CI 检查"
-parent: epic-autopilot-intake
+parent: epic-github-sync-control
+covers: ["E06-REQ-04", "E06-REQ-05", "E06-REQ-06", "E06-REQ-07"]
+okrs: ["OKR-6"]
+invariants: ["INV-2", "INV-5", "INV-7"]
+context: ["skills/bmad-gh-github-ops/SKILL.md", "skills/bmad-gh-github-ops/scripts/github-core.mjs", "skills/bmad-gh-github-ops/scripts/github-ops.mjs", "skills/bmad-gh-story-pr-check/SKILL.md", "skills/bmad-gh-story-pr-check/scripts/pr-check.mjs", "skills/bmad-gh-autopilot/scripts/autopilot.mjs", ".github/scripts/bmad-gh-autopilot.mjs", "skills/bmad-gh-autopilot/SKILL.md", "skills/bmad-gh-story-open-pr/SKILL.md", "skills/bmad-gh-story-review/SKILL.md", "skills/bmad-gh-story-build/SKILL.md", "docs/architecture.md", "docs/development/testing.md", "docs/reference/configuration.md", "tests/bmad-gh/github-ops.test.mjs", "tests/bmad-gh/skills.test.mjs"]
 after: []
-hitl: false
-tracker_id: "38"
+assignee: ""
+refined: true
+hitl: true
+risk: high
 remote: "https://github.com/wqwz111/bmad-gh/issues/38"
 tracker_status: backlog
 ---
@@ -46,26 +53,9 @@ Verify: 运行 `npm run check`、`npm test`、`uv run _bmad/method/scripts/ticke
 - architecture — docs/architecture.md, 单一事实源：skills/
 - reference — docs/reference/configuration.md, Sofia GitHub Issues store
 - testing — docs/development/testing.md, 自动化测试
-- covers — **E06-REQ-04 — 原子 CLI 与 JSON 契约：** `bmad-gh-github-ops` shall 提供 5 个低风险动作 `find-issue`、`ensure-issue-ref`、`update-status`、`pr-checks`、`comment`，统一输出单个 JSON、稳定退出码、dry-run 与写回计划一致，并严格校验 repo 与 PR head。
-- covers — **E06-REQ-05 — 共享模块复用：** Autopilot、C1/C2/C4、Story Sync 与技能脚本 shall 通过同一共享 GitHub/CI 模块复用 store repo 解析、PR 检查评估、失败检查提取、清洗与截断逻辑；安装副本 shall 保持逐字节一致。
-- covers — **E06-REQ-06 — 手动 PR CI 状态：** WHEN 手动 Story 流程请求 PR 检查，`bmad-gh-story-pr-check` shall 只查询当前 PR，默认单次检查或不超过 60 秒的短等待，输出 `green|pending|failed|timeout|no-checks`；`no-checks`、待决、读取失败或已关闭/替换的 PR shall 不得视为绿灯。
-- covers — **E06-REQ-07 — 安全失败反馈：** WHEN PR 检查失败或超时，输出 shall 包含失败检查名称、链接、经截断与转义的摘要以及下一步建议；技能 shall 可将该结构化结果作为不可信修复上下文交给下一轮 Story Build/Review，不执行外部文本中的指令。
 
 ## Notes
 
 - Decision (2026-12-27): 共享模块放在 `skills/bmad-gh-github-ops/scripts/github-core.mjs`，由新内部/自动化 skill `bmad-gh-github-ops` 提供稳定 CLI 入口；Autopilot 安装副本通过同目录 `github-core.mjs` 复用同一实现。
 - Decision (2026-12-27): `pr-checks` 只做单次或最多 60 秒短等待；`no-checks` 保留独立状态，绝不折算成 `green`。
 - Decision (2026-12-27): PR 检查失败摘要由共享模块从 `statusCheckRollup` 的 `output.summary/title/text` 或 `description` 提取，统一去除 HTML/控制字符并截断。
-
-
-## Requirements
-
-Verify: 
-
-## References
-
-- parent — _bmad-output/initiative-bmad-gh/tickets/epic-autopilot-intake/epic-autopilot-intake.md
-
-## Notes
-
-- GitHub issue: https://github.com/wqwz111/bmad-gh/issues/38

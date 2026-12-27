@@ -2,7 +2,7 @@
 
 > 文档入口：[文档索引](../README.md) · [配置参考](configuration.md) · [仓库 README](../../README.md)
 
-BMAD Autopilot 是可选扩展，用于让 BMAD 管理的仓库按一仓一策自动消费 GitHub Issues。它不替代 Sofia 的规划或 `bmad-build` 的实现；review 由代理独立执行，人工参与只在人工闸门触发或显式关闭自动合并时介入。Autopilot 把 issue 同步、队列选择、租约、Codex 调用、命令授权、PR 生命周期和自动合并 guardrails 放到同一个可审计流程中。
+BMAD Autopilot 是可选扩展，用于让 BMAD 管理的仓库按一仓一策自动消费 GitHub Issues。它不替代 Sofia 的规划或 `bmad-build` 的实现；review 由代理独立执行，人工参与只在人工闸门触发或显式关闭自动合并时介入。Autopilot 把 issue 同步、队列选择、租约、Codex 调用、命令授权、PR 生命周期和自动合并 guardrails 放到同一个可审计流程中；PR 检查评估、失败摘要清洗与仓库解析通过共享 `bmad-gh-github-ops/scripts/github-core.mjs` 与手动 Story PR 检查入口复用，安装时同时复制同字节的 `.github/scripts/github-core.mjs`。
 
 ## 一仓一策
 
@@ -169,7 +169,7 @@ review 与人工参与解耦。BMAD v7.3+ 的 `bmad-agent-dev`/`bmad-code-review
 - consume checkout 使用 `persist-credentials: false`；只有父进程通过位于安全临时目录的 `GIT_ASKPASS` 使用现有 GitHub token 认证辅助执行 `git fetch`/`git push`，不把 token 写入 `.git/config`，也不会把 `GH_TOKEN`/`GITHUB_TOKEN` 传给 Codex 子进程。
 - 推送前校验 `max_changed_files`、`allowed_paths`、`forbid_paths`；diff 以最新 `origin/<baseBranch>` 为基线，通过 `git diff --no-renames -z` 与 PR files API 检查重命名前后路径和非 ASCII 路径；违反 guardrails 时不推送、不创建 PR。人工/跨仓库/不可信 PR、缺失 PR 证据或分支不匹配时 fail-closed，不覆盖分支。
 - 冲突重建只有在分支匹配 ticket、PR 为同仓库可信 Autopilot PR、push 前重验仍为同一 open/base 一致的 PR、权限/所有权校验通过且 guardrails 通过后才可推送；`--force-with-lease` 明确绑定刷新前实测的旧远端 head SHA，不能覆盖并发更新。
-- 默认 `forbid_paths` 保护 Autopilot 控制面与 CI（`_bmad/custom/gh-autopilot.toml`、`.github/workflows/bmad-gh-autopilot.yml`、`.github/scripts/bmad-gh-autopilot.mjs`、`.github/workflows/ci.yml`）；需要自动修改这些文件的仓库必须显式调整策略。
+- 默认 `forbid_paths` 保护 Autopilot 控制面与 CI（`_bmad/custom/gh-autopilot.toml`、`.github/workflows/bmad-gh-autopilot.yml`、`.github/scripts/bmad-gh-autopilot.mjs`、`.github/scripts/github-core.mjs`、`.github/workflows/ci.yml`）；需要自动修改这些文件的仓库必须显式调整策略。
 - workflow 采用 `contents: write`、`issues: write`、`pull-requests: write` 权限；per-repo concurrency 只位于短暂的 `plan` job（`bmad-gh-autopilot-plan-<repo>`）且不取消进行中运行，`consume` 使用按 `matrix.issue` 的独立 concurrency group，既不让长 consume 阻塞 plan，也不允许同一 issue 的新旧 job 重叠；plan job 输出动态 consume matrix，action 固定到完整 SHA 并保持 setup-uv pin；`mode = observe` 不执行 consume，observe/无效策略下的 plan 失败处理器也不会修改 issue。
 - consume job 的依赖安装步骤位于工具安装之后、`Consume selected issue` 之前，只按锁文件运行对应包管理器的冻结安装（pnpm/Yarn Berry 使用固定 Corepack 或仓库 `yarnPath`）；无锁文件时输出跳过说明。安装失败则使 job 失败，并由恢复步骤运行引擎 preflight failure 路径，刷新确认 lease 后写入结构化失败报告、释放 `in-progress`/assignee 并按退避回到 `backlog` 或标记 `autopilot:failed`；安装步骤不接收模型或 GitHub token，恢复步骤只接收 `GH_TOKEN` 且不调用 Codex。
 - 工作流写入 `$GITHUB_STEP_SUMMARY` 并上传 plan/consume JSON artifact（报告原子替换，避免半写文件）；`AUTOPILOT_GITHUB_TOKEN` 只用于父进程 git fetch/push 与 PR 创建，issue/comment/lease/run marker 与自动合并后的 issue 关闭仍使用 plan 的 `GITHUB_TOKEN` 身份（未设置时使用本地 `gh` 登录，不借用该 secret）；consume 报告带有 `recovery_skipped` 时 workflow 不修改 issue，失败仅在报告缺失或终态失败时补 `autopilot:failed`，失败步骤会先不区分大小写地确保该标签存在且不使用 `--force`；已有有效结构化报告时 workflow 不重复发表兜底评论，报告缺失、损坏或不可解析时才发一条带 `audit` marker 的自然中文兜底，按 marker 跨运行去重并提示人工检查后 `/bmad retry`。可重试失败由引擎按退避退回 `backlog` 并保留重试。同步工单时发送给 `tickets.py mirror` 的载荷只保留其接受的字段，不携带内部 `container`。

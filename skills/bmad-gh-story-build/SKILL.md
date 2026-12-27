@@ -25,6 +25,30 @@ BMad recommends a **fresh chat** for each `bmad-build` run. Start this skill in 
 
 ---
 
+## External Orchestrator Handoff Contract
+
+外部编排器可以在每次调用时显式传 `ownership=bmad-gh|caller` 与 `stop_after=claim|worktree|build`。默认不传参数时，保持原有完整 Story Build 流程（claim → worktree → build → open PR → review）。
+
+| 参数 | 取值与默认 | 语义 |
+|---|---|---|
+| `ownership` | `bmad-gh`（默认）或 `caller` | `bmad-gh` 拥有后续 bmad-gh 阶段；`caller` 声明在停止点后由外部编排器接管未执行副作用。 |
+| `stop_after` | `claim`、`worktree`、`build`；默认无停止点 | `bmad-gh` 在指定阶段完成后停止，不再执行后续副作用。`ownership=caller` 未写 `stop_after` 时默认在 `build` 后交接。 |
+
+- **仅本次调用生效：** 不读取或写入 `.bmad-ci-handled`、状态文件、环境变量等持久化 marker。所有权只能来自本次显式参数；非法枚举、互相矛盾的参数或无法验证的 branch/head 必须 HALT，且不得产生后续 GitHub 副作用。
+- **结构化输出：** 在每个停止点或完整流程结束时运行：
+
+  ```bash
+  node "{skill-root}/scripts/story-handoff.mjs" --ticket <ref> --issue <n> --ownership <owner> \
+    [--stop-after <stage>] --completed <id,id> --branch <branch> \
+    --head <sha> --worktree <path>
+  ```
+
+  输出 JSON 包含 `ownership`、`stop_after`、`ticket`、`worktree`、`branch`、`head`、`side_effects.executed`、`side_effects.unexecuted`、`caller_actions` 与 `next_owner`。`branch` 与 `head` 由真实 Git 状态校验；不得伪造。
+- **停止点：** `stop_after=claim` 在 Phase 5 领取后停止；`stop_after=worktree` 在 Phase 6 准备 worktree 后停止；`stop_after=build` 在 Phase 7 构建并确认 plan `built` 后停止。停止时输出结构化 JSON 并 HALT，不执行 Phase 8 的 push/PR/review 状态写入。
+- **默认行为不变：** 未传参数时继续完整流程；结束时仍输出结构化 JSON，其中 `ci-check`、`merge-pr`、`sync-status` 由维护者或 Autopilot 负责。
+
+---
+
 ## On Activation
 
 In Codex or OpenCode, invoke this skill by name: `bmad-gh-story-build`.
@@ -36,6 +60,8 @@ story worktree, the branch's ticket. It HALTs when BMad v7 or Sofia's GitHub sto
 ---
 
 ## Phase 1: Check the Worktree Context
+
+First read any explicit `ownership` and `stop_after` parameters supplied by the caller. Do not invent them from files, labels, or environment variables. When `ownership=caller`, remember that every side effect after the selected stop point belongs to the caller.
 
 | `{context}` | Branch | Worktree in Phase 6 |
 |---|---|---|
@@ -139,6 +165,8 @@ Both other status labels are removed: a ticket claimed again from `review` (to a
 
 Do not write ticket files on the main branch: the next Story Sync mirrors the new state.
 
+**Stop after claim:** if `stop_after=claim`, run `{skill-root}/scripts/story-handoff.mjs` with the current ticket, issue, planned branch (and planned `--worktree` when known), actual Git head and `--completed claim-issue`, then print its JSON and HALT. Without a worktree path, the JSON reports `worktree: null` and `worktree_ready: false`. Do not create a worktree or push anything.
+
 ---
 
 ## Phase 6: Git Worktree
@@ -186,6 +214,8 @@ Issue:            #{issue_number} — {status-in-progress}
    Issue:     #{issue_number} — {status-in-progress}
    ```
 
+**Stop after worktree:** if `stop_after=worktree`, run `{skill-root}/scripts/story-handoff.mjs` with `--completed claim-issue,prepare-worktree`, the worktree path, actual branch and actual head; print its JSON and HALT. Do not invoke `bmad-build`.
+
 ---
 
 ## Phase 7: Build the Ticket with `bmad-build`
@@ -226,6 +256,8 @@ After `bmad-build` exits, read the frontmatter `status` of `{plan_file}`:
 Then check `git status --porcelain`. If `bmad-build` left files uncommitted, show them and ask the user whether to commit
 them, discard them, or leave them out of the PR. HALT and wait for the answer.
 
+**Stop after build:** if `stop_after=build` (including `ownership=caller` with no explicit stop point), confirm the plan is `built`, run `{skill-root}/scripts/story-handoff.mjs` with `--completed claim-issue,prepare-worktree,build`, the actual branch and head, print its JSON and HALT. Do not push, open a PR, or move the issue to review.
+
 ---
 
 ## Phase 8: Push and Open the PR
@@ -237,6 +269,8 @@ Invoke the `bmad-gh-story-open-pr` skill with `{ref}`, `{type}`, `{title}`, `{ti
 ---
 
 ## Phase 9: Report
+
+Run `{skill-root}/scripts/story-handoff.mjs` once more for the completed flow (without `--stop-after`) so the final output includes the structured side-effect ownership, actual branch and head. Default `ownership=bmad-gh` keeps `ci-check`, `merge-pr`, and `sync-status` with `maintainer-or-autopilot`.
 
 ```
 === Story Built ===
@@ -250,8 +284,9 @@ Labels:  <shared label set>
 
 Next steps:
   1. Review the PR on GitHub. bmad-build has already reviewed and fixed the change.
-  2. Optional: run Story Review (`bmad-gh-story-review`) in this worktree for an extra review pass (for example after addressing PR
+  2. Optional: run Story PR Check (`bmad-gh-story-pr-check`) to inspect the current PR checks and failure summaries.
+  3. Optional: run Story Review (`bmad-gh-story-review`) in this worktree for an extra review pass (for example after addressing PR
      comments, or with a different model).
-  3. Merge the PR when satisfied. It closes issue #{issue_number}.
-  4. Run Story Sync (`bmad-gh-story-sync`) from the main checkout, unless the Story Sync CI workflow is installed.
+  4. Merge the PR when satisfied. It closes issue #{issue_number}.
+  5. Run Story Sync (`bmad-gh-story-sync`) from the main checkout, unless the Story Sync CI workflow is installed.
 ```

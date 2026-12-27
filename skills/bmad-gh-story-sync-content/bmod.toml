@@ -1,0 +1,9 @@
+[skill]
+bmod = "bmod-bmad-gh"
+source = "github:wqwz111/bmad-gh/skills"
+
+[skill.help]
+phase = "anytime"
+when = "把本地工单 refine 后的 title/body 安全同步到 GitHub Issue，或检查远端手动编辑冲突"
+not_when = "只是回写 issue 状态/assignee（用 Story Sync），或工单尚未发布"
+writes = "GitHub Issue title/body 与本地内容同步哈希基线"

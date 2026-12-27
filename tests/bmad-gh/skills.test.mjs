@@ -24,10 +24,13 @@ const RECORD = 'bmod-bmad-gh';
 const RECORD_DESCRIPTION = 'Required bmod metadata. Never invoke this skill.';
 const EXPECTED_MEMBERS = [
   'bmad-gh-autopilot',
+  'bmad-gh-github-ops',
   'bmad-gh-story-init',
   'bmad-gh-story-build',
   'bmad-gh-story-open-pr',
   'bmad-gh-story-review',
+  'bmad-gh-story-pr-check',
+  'bmad-gh-story-sync-content',
   'bmad-gh-story-sync',
   'bmad-gh-story-setup-ci',
   'bmad-gh-story-setup-autopilot',
@@ -316,7 +319,7 @@ function tomlStringList(content, table, key) {
 }
 
 describe('skills are self-contained (BMad v7 skill layout)', () => {
-  it('finds the module record and exactly the nine member skills', () => {
+  it('finds the module record and exactly the twelve member skills', () => {
     expect(skillDirs).toEqual([...EXPECTED_MEMBERS, RECORD].sort());
     expect(memberDirs).toEqual([...EXPECTED_MEMBERS].sort());
   });
@@ -603,6 +606,15 @@ describe('CI and Story Sync workflow behavior', () => {
         readFileSync(join(syncSkillRoot, 'scripts/sync-github-status.mjs')),
       ),
     ).toBe(0);
+    expect(
+      Buffer.compare(
+        readFileSync(join(REPO_ROOT, '.github/scripts/github-core.mjs')),
+        readFileSync(join(SKILLS_ROOT, 'bmad-gh-github-ops/scripts/github-core.mjs')),
+      ),
+    ).toBe(0);
+    expect(readFileSync(join(syncSkillRoot, 'SKILL.md'), 'utf-8')).toContain(
+      'cp "{skill-root}/../bmad-gh-github-ops/scripts/github-core.mjs" .github/scripts/github-core.mjs',
+    );
   });
 
   it('installed Story Sync CI runs only for a completed issue close with minimal permissions', () => {
@@ -649,6 +661,96 @@ describe('workflow skill safety contracts', () => {
     expect(openPr).toContain('gh pr edit <number> --add-label');
     expect(openPr).toContain('Apply the shared labels to the issue');
     expect(openPr).not.toContain('then continue with Phase 6');
+  });
+});
+
+describe('C1–C4 controlled GitHub sync and handoff contracts', () => {
+  const skillText = (skill) => readFileSync(join(SKILLS_ROOT, skill, 'SKILL.md'), 'utf-8');
+
+  it('C1 documents safe content sync through tickets.py body with dry-run/check and conflict codes', () => {
+    const content = skillText('bmad-gh-story-sync-content');
+    for (const token of [
+      'tickets.py body',
+      '--dry-run',
+      '--check',
+      'remote_edited',
+      'both_changed',
+      'baseline_missing',
+      '状态标签',
+      '其他 GitHub 仓库',
+    ]) {
+      expect(content, token).toContain(token);
+    }
+  });
+
+  it('C2 keeps Story Build ownership/stop_after explicit and emits structured side effects without markers', () => {
+    const build = skillText('bmad-gh-story-build');
+    expect(existsSync(join(SKILLS_ROOT, 'bmad-gh-story-build/scripts/story-handoff.mjs'))).toBe(
+      true,
+    );
+    for (const token of [
+      'ownership=bmad-gh|caller',
+      'stop_after=claim|worktree|build',
+      '{skill-root}/scripts/story-handoff.mjs',
+      'side_effects.executed',
+      'side_effects.unexecuted',
+      'caller_actions',
+      '不读取或写入',
+      '默认不传参数',
+    ]) {
+      expect(build, token).toContain(token);
+    }
+    const script = readFileSync(
+      join(SKILLS_ROOT, 'bmad-gh-story-build/scripts/story-handoff.mjs'),
+      'utf-8',
+    );
+    expect(script).not.toMatch(/writeFile|appendFile|mkdir|renameSync/);
+  });
+
+  it('C3 exposes exactly the five low-risk atomic actions and shared module contract', () => {
+    const ops = skillText('bmad-gh-github-ops');
+    for (const token of [
+      'find-issue',
+      'ensure-issue-ref',
+      'update-status',
+      'pr-checks',
+      'comment',
+      '--dry-run',
+      '--expected-head',
+      'no-checks',
+      'github-core.mjs',
+      '退出码',
+    ]) {
+      expect(ops, token).toContain(token);
+    }
+  });
+
+  it('C4 keeps manual PR checks bounded, five-state, and explicit about untrusted failure data', () => {
+    const prCheck = skillText('bmad-gh-story-pr-check');
+    for (const token of [
+      'green',
+      'pending',
+      'failed',
+      'timeout',
+      'no-checks',
+      '0..60',
+      'failed_checks',
+      '不可信',
+      '不执行长时间',
+    ]) {
+      expect(prCheck, token).toContain(token);
+    }
+  });
+
+  it('routes the new controlled sync, PR check, and atomic CLI entries through bmod help', () => {
+    const routing = readFileSync(join(SKILLS_ROOT, RECORD, 'help/routing.toml'), 'utf-8');
+    for (const token of [
+      'recommend = "bmad-gh-story-sync-content"',
+      'recommend = "bmad-gh-story-pr-check"',
+      'recommend = "bmad-gh-github-ops"',
+    ]) {
+      expect(routing).toContain(token);
+    }
   });
 });
 
@@ -794,6 +896,13 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
         readFileSync(join(autopilotRoot, 'assets/bmad-gh-autopilot.yml')),
       ),
     ).toBe(0);
+    expect(
+      Buffer.compare(
+        readFileSync(join(REPO_ROOT, '.github/scripts/github-core.mjs')),
+        readFileSync(join(SKILLS_ROOT, 'bmad-gh-github-ops/scripts/github-core.mjs')),
+      ),
+    ).toBe(0);
+    expect(setupText).toContain('github-core.mjs');
     const installedPolicy = readFileSync(
       join(REPO_ROOT, '_bmad/custom/gh-autopilot.toml'),
       'utf-8',

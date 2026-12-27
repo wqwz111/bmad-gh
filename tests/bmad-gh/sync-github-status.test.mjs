@@ -843,7 +843,7 @@ import { appendFileSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
 const configPath = process.env.FAKE_SYNC_CONFIG;
 const config = JSON.parse(readFileSync(configPath, 'utf8'));
 const args = process.argv.slice(2);
-const log = (entry) => appendFileSync(config.logPath, JSON.stringify(entry) + '\n');
+const log = (entry) => appendFileSync(config.logPath, JSON.stringify({ ...entry, ghRepo: process.env.GH_REPO || null, ghHost: process.env.GH_HOST || null }) + '\n');
 const persist = () => writeFileSync(configPath, JSON.stringify(config, null, 2));
 const out = (text) => writeSync(1, text);
 const fail = (text) => writeSync(2, text);
@@ -1074,13 +1074,14 @@ function cliFixture({
       return [];
     }
   };
-  const run = (args) =>
+  const run = (args, extraEnv = {}) =>
     spawnCaptured(process.execPath, [SCRIPT, ...args], {
       cwd: project,
       env: {
         ...process.env,
         PATH: [bin, process.env.PATH].join(delimiter),
         FAKE_SYNC_CONFIG: configPath,
+        ...extraEnv,
       },
       captureDir: root,
     });
@@ -1179,6 +1180,31 @@ describe('sync CLI', () => {
     ).toBe(false);
   });
 
+  it('ignores ambient GH_REPO and GH_HOST for every gh call', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'in-progress',
+          state: 'backlog',
+        },
+      ],
+      issues: [openIssue(11, 'in-progress')],
+      store: { store: 'github', repo: 'acme/shop' },
+    });
+    const result = fixture.run(['--dry-run'], {
+      GH_REPO: 'other/repo',
+      GH_HOST: 'other.example',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const ghCalls = fixture.calls().filter((call) => call.cmd === 'gh');
+    expect(ghCalls.length).toBeGreaterThan(0);
+    expect(ghCalls.every((call) => call.ghRepo === null && call.ghHost === null)).toBe(true);
+  });
+
   it('--issue syncs one merged close, removes its status label, and lists the changed file', () => {
     const fixture = make({
       tickets: [
@@ -1243,6 +1269,13 @@ describe('sync CLI', () => {
           call.args.includes('review'),
       ),
     ).toBe(true);
+    for (const edit of calls.filter(
+      (call) => call.cmd === 'gh' && call.args[0] === 'issue' && call.args[1] === 'edit',
+    )) {
+      expect(edit.args).not.toContain('--title');
+      expect(edit.args).not.toContain('--body');
+      expect(edit.args).not.toContain('--body-file');
+    }
   });
 
   it('--issue --event-repo skips an event for a different issue repository', () => {
@@ -1268,6 +1301,32 @@ describe('sync CLI', () => {
     expect(report.skipped).toContain('acme/planning');
     expectPlanContract(report);
     expect(fixture.calls()).toEqual([]);
+  });
+
+  it('--issue --event-repo rejects an explicit foreign host for a hostless store repo', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+        },
+      ],
+      issues: [closedIssue(11, 'COMPLETED', 'review')],
+      store: { store: 'github', repo: 'acme/planning' },
+    });
+
+    const result = fixture.run(['--issue', '11', '--event-repo', 'ghe.example/acme/planning']);
+    expect(result.status, result.stderr).toBe(0);
+    const report = JSON.parse(result.stdout);
+    expect(report.skipped).toContain('acme/planning');
+    expectPlanContract(report);
+    expect(fixture.calls().some((call) => call.cmd === 'gh' && call.args.includes('issue'))).toBe(
+      false,
+    );
   });
 
   it('--accept-closed marks a manual close done without checking for a merged PR', () => {

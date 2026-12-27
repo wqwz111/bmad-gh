@@ -5,7 +5,7 @@ description: 'Use when installing the optional BMAD Autopilot workflow into the 
 
 # Story Setup Autopilot：安装可选自动消费流程
 
-本 skill 用于把 BMAD Autopilot 安装到当前仓库。它沿用 Story Setup CI 的同类模式：只做安装入口与检查，真正的策略模板、脚本和工作流由自包含的 `bmad-gh-autopilot` skill 提供，不在本 skill 复制文件。
+本 skill 用于把 BMAD Autopilot 安装到当前仓库。它沿用 Story Setup CI 的同类模式：只做安装入口与检查，真正的策略模板、脚本和工作流由 `bmad-gh-autopilot` skill 提供，共享 GitHub/CI 逻辑来自 `bmad-gh-github-ops`，不在本 skill 复制实现。
 
 ## 前置条件
 
@@ -17,8 +17,9 @@ description: 'Use when installing the optional BMAD Autopilot workflow into the 
 2. 检查以下目标是否已存在；workflow 与脚本按字节比较，已有策略默认保留并报告 `kept`：
    - `.github/workflows/bmad-gh-autopilot.yml`
    - `.github/scripts/bmad-gh-autopilot.mjs`
+   - `.github/scripts/github-core.mjs`
    - `_bmad/custom/gh-autopilot.toml`
-3. workflow 与脚本已存在且字节一致时不重复写入；内容不同时必须展示差异并询问是否覆盖。其他仓库首次安装时只允许按实际 CI 工作流名称调整 `workflow_run.workflows`（不得加入 `BMAD Autopilot`）；本仓库 dogfood 副本必须与模板逐字节一致。已有策略文件 `_bmad/custom/gh-autopilot.toml` 默认保留，不因 `mode`、说明注释、窗口或模型自定义而进入字节覆盖确认；只有维护者明确要求从模板刷新时才展示差异并等待确认。用户拒绝时停止覆盖并保留原文件。
+3. workflow、`bmad-gh-autopilot.mjs` 与 `github-core.mjs` 已存在且字节一致时不重复写入；内容不同时必须展示差异并询问是否覆盖。其他仓库首次安装时只允许按实际 CI 工作流名称调整 `workflow_run.workflows`（不得加入 `BMAD Autopilot`）；本仓库 dogfood 副本必须与模板逐字节一致。已有策略文件 `_bmad/custom/gh-autopilot.toml` 默认保留，不因 `mode`、说明注释、窗口或模型自定义而进入字节覆盖确认；只有维护者明确要求从模板刷新时才展示差异并等待确认。用户拒绝时停止覆盖并保留原文件。
 4. 确认 `_bmad/scripts/resolve_config.py`、`_bmad/method/scripts/tickets.py` 与 `_bmad/custom/ticketing-store-config.toml` 已由 Git 跟踪。缺少任一文件时明确指出，workflow 会在运行时失败。
 5. 提醒维护者配置 GitHub Actions 权限、触发与密钥：
    - workflow 在 `pull_request` 的 `opened`/`synchronize`/`reopened`/`ready_for_review`/`closed` 与显式 CI 工作流的 `workflow_run` completed（PR 或非默认分支 push，排除默认分支镜像推送）上触发 `plan`；将 `workflow_run.workflows` 调整为仓库实际产生 PR 检查的工作流名称（模板使用本仓的 `CI` 与 `OpenCode v2 Host Regression`），不得加入 `BMAD Autopilot` 自身。GitHub 不会为 Actions 创建的检查套件触发 `check_suite`，不要改回该事件。
