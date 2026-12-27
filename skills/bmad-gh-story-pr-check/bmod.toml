@@ -1,0 +1,9 @@
+[skill]
+bmod = "bmod-bmad-gh"
+source = "github:wqwz111/bmad-gh/skills"
+
+[skill.help]
+phase = "validate"
+when = "手动 Story 流程需要查看当前 PR 的 CI 状态与失败检查摘要"
+not_when = "当前不在 story worktree，或需要执行 Autopilot 自动重试/自动合并"
+writes = "无写入，只输出 PR CI JSON 报告"

@@ -45,9 +45,9 @@ BMAD v7 的 Sofia（`bmad-agent-po`）负责拆分和发布工单，`bmad-build`
 
 - 面向 Codex CLI 的根插件和 marketplace 清单。
 - 面向 OpenCode v2 的 npm/git 插件，通过 `setup(ctx)` 的 `ctx.skill.transform` 注册全部 skill。
-- 可安装到 BMAD v7 项目中的模块记录（`bmod-bmad-gh`）和 9 个成员 skill，其中 Autopilot 是可选扩展。
+- 可安装到 BMAD v7 项目中的模块记录（`bmod-bmad-gh`）和 12 个成员 skill，其中 Autopilot 是可选扩展。
 
-每个 skill 目录都自带 `SKILL.md` 与 `bmod.toml`，不依赖跨 skill 的文件引用。
+每个 skill 目录都自带 `SKILL.md` 与 `bmod.toml`；除共享 `bmad-gh-github-ops/scripts/` 模块（`github-core.mjs` 与 `github-ops.mjs`）外，不依赖跨 skill 的文件引用。
 
 ## 调用方式
 
@@ -63,7 +63,7 @@ Codex CLI 和 OpenCode v2 都会把已安装的 skill 暴露为可按名称调�
 
 也可以在宿主提供的 skill 选择器或 mention 界面中选择同名条目。通过 `bmad` agent 调用时，可以用自然语言描述目标，例如“构建下一个可开始的 GitHub 工单”，它会路由到对应的 `bmad-gh-story-*` skill。`bmad-gh-story-context` 是内部解析 skill，由其他 skill 调用，不需要单独点名。
 
-## 9 个 skill 一览
+## 12 个 skill 一览
 
 | Skill | 运行位置 | 作用 |
 |---|---|---|
@@ -71,7 +71,10 @@ Codex CLI 和 OpenCode v2 都会把已安装的 skill 暴露为可按名称调�
 | `bmad-gh-story-build` | 主检出或 `story/<ticket_key>` worktree | 先同步，再选择指定工单或下一个就绪工单；领取 issue、准备 worktree、调用 `bmad-build`，最后推送并打开关闭该 issue 的 PR。 |
 | `bmad-gh-story-open-pr` | `story/<ticket_key>` worktree | 推送分支，创建或更新 PR，写入 `Closes #N`、共享标签和 `review` 标签。Story Build 会自动调用，也可手工执行。 |
 | `bmad-gh-story-review` | `story/<ticket_key>` worktree | 在 PR 已打开且工作区干净时，额外调用 `bmad-code-review`，提交修复并推送。 |
+| `bmad-gh-story-pr-check` | `story/<ticket_key>` worktree | 只读查询当前 PR 的 CI 状态，输出 `green\|pending\|failed\|timeout\|no-checks` 与安全失败摘要；默认不阻塞。 |
+| `bmad-gh-story-sync-content` | 主检出 | 用 `tickets.py body` 把本地工单 title/body 安全同步到 GitHub Issue，支持 dry-run/check 与远端编辑冲突检测；不改状态。 |
 | `bmad-gh-story-sync` | 主检出、`main` | 把 GitHub 状态镜像回工单树；处理人工/外部合并后的 `done`、标签与 assignee、完成态 epic，并清理已合并 PR 对应的 worktree 和分支；Autopilot 自动合并时由同一 plan 先行回写 `done`。 |
+| `bmad-gh-github-ops` | 任意 GitHub 上下文 | 共享 GitHub/CI 模块与 5 个原子 JSON 动作：`find-issue`、`ensure-issue-ref`、`update-status`、`pr-checks`、`comment`；严格校验 repo 与 PR head。 |
 | `bmad-gh-story-setup-ci` | 主检出、`main` | 安装 `.github/workflows/bmad-story-sync.yml` 和同步脚本副本，让 issue 关闭时自动运行同一条同步逻辑。 |
 | `bmad-gh-story-context` | 任意工单分支上下文 | 内部解析 BMAD 路径、worktree 根目录、Sofia store 配置和分支所属工单；不直接面向用户。 |
 | `bmad-gh-autopilot` | 主检出、`main` | 内部/运行 skill：校验 `_bmad/custom/gh-autopilot.toml`，执行 plan/handle/consume/summary，管理独立阶段预算、失败恢复分支、时间窗、租约、命令授权与 PR 生命周期。 |
@@ -79,7 +82,7 @@ Codex CLI 和 OpenCode v2 都会把已安装的 skill 暴露为可按名称调�
 
 工作树分支统一使用 `story/<ticket_key>`。常规工单的 `<ticket_key>` 为 `<ref>-<slug>`（例如 `1.2-remove-from-cart`）；按文件名命名的 backlog 工单可直接使用文件 stem（例如 `bug-login-crash`）。
 
-模块记录 `skills/bmod-bmad-gh/` 不属于这 9 个成员 skill，只提供 BMAD v7 的模块清单、帮助路由和配置问题。
+模块记录 `skills/bmod-bmad-gh/` 不属于这 12 个成员 skill，只提供 BMAD v7 的模块清单、帮助路由和配置问题。
 
 ## 工作流程
 

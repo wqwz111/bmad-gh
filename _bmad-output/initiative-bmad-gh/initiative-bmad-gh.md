@@ -4,7 +4,7 @@ type: initiative
 title: "bmad-gh 插件持续演进"
 parent: ""
 covers: []
-okrs: ["OKR-1", "OKR-2", "OKR-3", "OKR-4", "OKR-5"]
+okrs: ["OKR-1", "OKR-2", "OKR-3", "OKR-4", "OKR-5", "OKR-6"]
 sources: []
 companions: []
 after: []
@@ -30,6 +30,7 @@ risk: high
 | OKR-3 | Autopilot 受控 intake 与类型分诊的可审计性 | `intake.mode = "labeled"` 只接纳带 `story` 标签的 issue，缺类型标签的 issue 被静默忽略 | 类型标签映射覆盖 `story`/`spike`/`bug`，显式 opt-in 的授权分诊可补标签并进入工单树，`epic` 保持容器语义 | 类型冲突、未授权与无规则命中均 fail-closed，`observe` 无写操作 | 作者权限、显式 opt-in、幂等、最小权限与真实边界测试全部通过 | Autopilot plan 报告与回归测试 | epic-autopilot-intake |
 | OKR-4 | Autopilot 自动合并闭环可靠性 | PR #24 CI 绿灯后没有新的 plan；自动合并后的 issue #5/#22 保持 OPEN，工单停在 `review` | PR 打开与 CI 完成后可靠触发 plan；受控自动合并后关联 issue 关闭且工单在同一运行回写 `done` | 仓库关闭自动关闭设置、长 consume 占用或关闭中断后，下一轮 plan 仍能幂等补齐 | 触发、互斥、关闭与回写边界均由真实行为测试覆盖，且不扩大 plan token 权限 | plan/consume report、fake GitHub 边界测试与工作流契约 | epic-autopilot-lifecycle |
 | OKR-5 | Autopilot 长任务执行与失败恢复的可靠性 | implement 与 review 共享 120 分钟预算，review 被提前截断且超时后丢失全部现场，同时执行两轮完整多代理评审 | 两阶段各有独立且受租约约束的预算，超时与完成时间准确，失败现场保存到隔离恢复分支并由下一轮继续 | 单次独立多代理评审仍启用，恢复严格遵守路径与密钥边界，租约释放和重试幂等均有真实边界证明 | consume 报告、失败标记、恢复分支和端到端 fake Codex/Git/GitHub 测试 | epic-autopilot-runtime-reliability |
+| OKR-6 | GitHub 受控同步、原子 CLI 与外部编排交接的可靠性 | 本地工单修订无法安全回写 issue 正文；缺少共享原子 CLI；Story Build 无显式交接边界；手动 Story 流程无 PR CI 状态入口 | C1–C4 以显式 dry-run、冲突检测、共享模块和结构化输出落地，手动 PR 检查不把 `no-checks` 当绿灯 | skills、Autopilot、C1/C2/C4 全部复用同一 GitHub/CI 语义，外部编排器可只接管约定副作用，失败摘要可安全反馈到下一轮 | 共享 CLI、Autopilot 与手动入口的 fake GitHub/真实临时 Git 测试、BMAD/仓库检查和文档一致性 | epic-github-sync-control |
 
 ## Capabilities
 
@@ -40,6 +41,7 @@ risk: high
 | CAP-3 | Autopilot 受控 Intake 与分诊：以可配置类型映射和授权确定性分诊降低错误接管与遗漏风险 | epic-autopilot-intake | OKR-3 |
 | CAP-4 | Autopilot 自动合并生命周期：以可靠触发、短暂 plan 互斥和合并后同运行回写完成受控交付闭环 | epic-autopilot-lifecycle | OKR-4 |
 | CAP-5 | Autopilot 长任务执行与失败恢复：以独立阶段预算、准确审计时间和受控 WIP 恢复避免复杂工单重复从零执行 | epic-autopilot-runtime-reliability | OKR-5 |
+| CAP-6 | 受控 GitHub 同步与编排交接：以安全正文同步、共享原子 CLI、显式副作用所有权和手动 PR CI 反馈补齐非 Autopilot 交付闭环 | epic-github-sync-control | OKR-6 |
 
 ## Invariants
 
@@ -49,6 +51,7 @@ risk: high
 - **INV-4 — 发布授权：** 发布自动化 shall 不自动执行 push、tag 或 GitHub Release，并将这些操作保留为维护者显式步骤。
 - **INV-5 — 显式授权与最小暴露：** Autopilot 分诊 shall 仅在显式 opt-in、作者权限与确定性规则同时满足时修改 issue 或建立工单；模型密钥不得进入 plan 或不可信 issue 执行路径，推送密钥只允许进入 plan/sync checkout 认证，不得进入 plan/consume 引擎进程环境、Codex 子进程或 artifact。
 - **INV-6 — 恢复现场隔离：** Autopilot 保存失败或超时工作现场时 shall 只写入独立恢复分支，不推送未验证改动到工单 PR 分支或 `main`；恢复内容 shall 遵守路径 guardrails，不得包含凭据、模型密钥或忽略文件。
+- **INV-7 — 共享 GitHub 语义：** bmad-gh skills、Autopilot、外部编排器与手动 PR 检查 shall 复用同一 GitHub 原子模块和 CI 评估逻辑，不得维护两套检查状态、仓库解析或失败摘要语义。
 
 ## Done when
 
@@ -57,6 +60,7 @@ risk: high
 - OKR-3 达到 Passable：Autopilot 支持 `story`/`spike`/`bug` 类型映射、显式 opt-in 确定性分诊与 `epic` 容器跳过，`observe`/`assist`/`auto` 差异、授权、幂等与安全边界均通过真实边界测试。
 - OKR-4 达到 Passable：PR 打开、CI 工作流完成与 schedule 均能触发自动合并评估；自动合并后关联 issue 显式关闭并在同一 plan 回写 `done`，且 plan 继续使用最小权限 `GITHUB_TOKEN`。
 - OKR-5 达到 Passable：implement 与 review 拥有独立且受租约约束的预算，超时和完成时间如实记录，失败现场在隔离恢复分支中保留且下一轮可继续，implement 不再重复完整评审，同时 review 仍执行真正的独立多代理评审。
+- OKR-6 达到 Passable：本地工单 title/body 仅经 `tickets.py body` 安全同步到 GitHub Issue，dry-run/check、远端编辑冲突与外部 issue store 均被覆盖；Story Build 支持显式 `ownership`/`stop_after` 并输出结构化副作用；共享原子 CLI 提供 5 个低风险动作；手动 PR CI 入口准确输出 `green|pending|failed|timeout|no-checks` 与安全失败摘要。
 - tickets.py trace 显示零未覆盖需求、OKR 与上下文；本地工单树的父子关系、blocked-by 与工单元数据保持一致。
 
 ## Boundaries
@@ -72,6 +76,9 @@ risk: high
 - Touch point: .github/workflows/bmad-gh-autopilot.yml、skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml 与 skills/bmad-gh-autopilot/scripts/autopilot.mjs — 自动合并触发、plan 互斥与合并后 issue/工单闭环；owner: epic-autopilot-lifecycle。
 - Touch point: 版本清单与 CI — 发布一致性检查与自动化门禁；owner: epic-sync-release。
 - Touch point: skills/bmad-gh-autopilot/scripts/autopilot.mjs、策略模板与 docs/reference/autopilot.md — 长任务预算、报告时间与失败现场恢复；owner: epic-autopilot-runtime-reliability。
+- Touch point: skills/bmad-gh-github-ops/scripts/github-core.mjs 与 github-ops.mjs — 共享 GitHub 原子动作、仓库/PR head 校验与 CI 评估；owner: epic-github-sync-control。
+- Touch point: skills/bmad-gh-story-sync-content/scripts/sync-issue-content.mjs 与 skills/bmad-gh-story-pr-check/scripts/pr-check.mjs — 安全正文同步与手动 PR CI 入口；owner: epic-github-sync-control。
+- Touch point: skills/bmad-gh-story-build/SKILL.md 与 scripts/story-handoff.mjs — 外部编排器所有权/停止点与结构化副作用输出；owner: epic-github-sync-control。
 
 ## References
 
@@ -91,3 +98,6 @@ risk: high
 - Decision (2026-12-26): 分诊采用 plan 阶段的确定性规则与显式 opt-in，不调用 `models.roles.triage`，确保模型密钥不进入 plan 或不可信 issue 内容路径。
 - Decision (2026-12-26): 新增 `epic-autopilot-lifecycle`（CAP-4 / OKR-4），独立承接 PR/CI 触发、plan 互斥与自动合并后 issue/工单闭环；该能力不复用已完成的 intake 工单。
 - Decision (2026-12-26): 新增 `epic-autopilot-runtime-reliability`（CAP-5 / OKR-5）承接跨阶段超时预算、准确时间报告、WIP 恢复与去重后的独立多代理评审；顺延编号以保留 main 已发布的 Epic 4 / Story 4.1，不修改 GitHub Issues、仓库设置或发布状态。
+- Decision (2026-12-27): 新增 `epic-github-sync-control`（CAP-6 / OKR-6），将竞品分析确认吸收的 C1–C4 作为一个受控 GitHub 同步与编排交接 epic 交付；C5 暂不推进，C6 暂缓，C7/C8 明确排除。
+- Decision (2026-12-27): 上游 Sofia GitHub store 仅提供写回 `gh issue edit --body-file`，没有安全正文更新或冲突检测契约；C1 复用 `tickets.py body` 与 store 的 repo 解析，不另造正文格式器。
+- Decision (2026-12-27): C2 使用每次调用显式传入的 `ownership`/`stop_after`，不使用持久化 marker 或环境变量静默切换副作用；C3/C4 共享 `skills/bmad-gh-github-ops/scripts/github-core.mjs`。

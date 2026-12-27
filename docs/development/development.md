@@ -32,7 +32,7 @@ npm ci
 ```text
 tests/
   bmad-gh/
-    skills.test.mjs             # skill 布局、自包含、bmod.toml、路由、版本、workflow pin 与安装副本
+    skills.test.mjs             # skill 布局与去重、bmod.toml、路由、版本、workflow pin 与安装副本
     sync-github-status.test.mjs # Story Sync 计划、旧 v2 接管与 fake uv/gh CLI 边界
     autopilot-policy.test.mjs   # 策略解析/校验、story 标签与执行超时、全天/日期窗口、时区、跨年、跨午夜、DST、窗口外动作与 Codex profile 构造
     autopilot-engine.test.mjs   # 选择、租约、自然中文评论、meta 去重、命令授权、生命周期、超时进程组、guardrails 与 fake gh/uv/codex 端到端
@@ -135,8 +135,9 @@ bmad-gh/
 ├── .github/workflows/opencode-v2-regression.yml  # 统一宿主兼容门禁（参考适配器 + OpenCode v2）
 ├── .github/workflows/bmad-story-sync.yml        # 仓库 dogfood 的 Story Sync workflow 副本
 ├── .github/workflows/bmad-gh-autopilot.yml       # 仓库 dogfood 的 Autopilot workflow 副本
-├── .github/scripts/bmad-story-sync.mjs          # 自包含 Story Sync 同步脚本副本
-├── .github/scripts/bmad-gh-autopilot.mjs         # 自包含 Autopilot 引擎副本
+├── .github/scripts/bmad-story-sync.mjs          # Story Sync 同步脚本安装副本
+├── .github/scripts/bmad-gh-autopilot.mjs         # Autopilot 引擎安装副本
+├── .github/scripts/github-core.mjs              # 共享 GitHub/CI 模块安装副本
 ├── .opencode/plugins/bmad-gh.js                 # OpenCode v2 插件：id + setup(ctx) skill transform
 ├── host-adapter-contract.mjs                    # 宿主无关技能发现、解析、注册转换与失败隔离契约
 ├── _bmad/                                       # 团队共享的 BMAD 配置、脚本与自定义规则
@@ -167,6 +168,10 @@ bmad-gh/
 │   └── release-check.mjs                        # 只读发布前检查器与 JSON 报告
 ├── skills/                                      # 所有宿主共用的唯一事实源
 │   ├── bmod-bmad-gh/                            # 模块记录：bmod.toml、SKILL.md、help/routing.toml
+│   ├── bmad-gh-github-ops/
+│   │   └── scripts/
+│   │       ├── github-core.mjs                  # 共享 GitHub/CI 原子实现
+│   │       └── github-ops.mjs                   # 5 个原子 JSON CLI 动作
 │   ├── bmad-gh-autopilot/
 │   │   ├── assets/bmad-gh-autopilot.yml         # Actions 模板
 │   │   ├── assets/gh-autopilot.toml             # 默认一仓一策（observe）
@@ -175,8 +180,13 @@ bmad-gh/
 │   ├── bmad-gh-story-setup-autopilot/           # 用户可调用的安装 skill
 │   ├── bmad-gh-story-init/
 │   ├── bmad-gh-story-build/
+│   │   └── scripts/story-handoff.mjs            # 显式 ownership/stop_after 交接 JSON
 │   ├── bmad-gh-story-open-pr/
 │   ├── bmad-gh-story-review/
+│   ├── bmad-gh-story-pr-check/
+│   │   └── scripts/pr-check.mjs                 # 手动 Story PR CI 五态入口
+│   ├── bmad-gh-story-sync-content/
+│   │   └── scripts/sync-issue-content.mjs       # 本地 title/body 受控单向同步
 │   ├── bmad-gh-story-setup-ci/
 │   ├── bmad-gh-story-context/
 │   │   ├── references/bmad-scenarios.md         # 可随包分发的共享场景规范
@@ -186,6 +196,9 @@ bmad-gh/
 │       └── scripts/sync-github-status.mjs        # GitHub → BMAD 工单树同步
 ├── tests/
 │   ├── bmad-gh/
+│   │   ├── github-ops.test.mjs                  # 共享模块、5 个原子动作与 PR 检查入口
+│   │   ├── sync-issue-content.test.mjs          # C1 dry-run/check/冲突/外部 repo
+│   │   ├── story-handoff.test.mjs               # C2 显式交接与真实 Git branch/head
 │   │   ├── host-adapter.test.mjs                # 宿主契约、参考骨架与隔离包行为测试
 │   │   ├── host-compat-gate.test.mjs            # 统一门禁聚合、摘要与非零退出测试
 │   │   ├── opencode-v2-host.test.mjs            # 门禁契约、失败隔离与 workflow 静态断言
@@ -200,8 +213,10 @@ bmad-gh/
 └── LICENSE
 ```
 
-每个 skill 目录必须自包含。不得在 skill 之间复制文件，也不得让一个 skill 指向另一个 skill 的文件。共享步骤放在
-`bmad-gh-story-context`，由其他 skill 按名称调用；Autopilot 的运行和策略资产全部留在 `bmad-gh-autopilot` 内。
+除共享 `bmad-gh-github-ops/scripts/` 模块外，skill 目录不得在彼此之间复制文件；共享步骤放在
+`bmad-gh-story-context`，由其他 skill 按名称调用。所有 GitHub 仓库解析、PR 检查评估与失败摘要清洗都通过
+`bmad-gh-github-ops` 的单一模块实现；安装到 `.github/scripts/` 的副本必须与来源逐字节一致。Autopilot 的策略与
+可执行资产留在 `bmad-gh-autopilot` 内。
 
 ## Extending to another host（扩展新宿主）
 

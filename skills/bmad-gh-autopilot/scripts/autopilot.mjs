@@ -4,7 +4,8 @@
  * BMAD Autopilot: policy validation, auditable GitHub issue planning, lease-based consumption,
  * PR lifecycle handling, and non-interactive Codex execution.
  *
- * This file is self-contained so it can be installed unchanged at `.github/scripts/bmad-gh-autopilot.mjs`.
+ * This file is installed unchanged at `.github/scripts/bmad-gh-autopilot.mjs` with a byte-identical
+ * companion `github-core.mjs`; shared CI evaluation and sanitization live in that module.
  */
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -35,12 +36,26 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+async function loadSharedGithubCore() {
+  for (const specifier of [
+    './github-core.mjs',
+    '../../bmad-gh-github-ops/scripts/github-core.mjs',
+  ]) {
+    try {
+      return await import(specifier);
+    } catch (error) {
+      if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+    }
+  }
+  throw new Error(
+    'github-core.mjs was not found beside the Autopilot script or in the shared skill.',
+  );
+}
+
+const sharedGithub = await loadSharedGithubCore();
+
 const DEFAULT_POLICY_PATH = '_bmad/custom/gh-autopilot.toml';
-const DEFAULT_STATUS_LABELS = {
-  backlog: 'backlog',
-  'in-progress': 'in-progress',
-  review: 'review',
-};
+const DEFAULT_STATUS_LABELS = sharedGithub.DEFAULT_STATUS_LABELS;
 const ROLES = ['triage', 'plan', 'implement', 'review'];
 const CONSUMABLE_STATUSES = new Set([
   'backlog',
@@ -100,7 +115,7 @@ const TICKETS_MIRROR_KEYS = new Set([
 ]);
 const NORMALIZED_INTAKE_OBJECTS = new WeakSet();
 const RESERVED_GITHUB_ENV_RE =
-  /^(?:GH_TOKEN|GITHUB_TOKEN|GITHUB_ENTERPRISE_TOKEN|AUTOPILOT_GITHUB_TOKEN|TICKET_SYNC_DEPLOY_KEY|BMAD_GH_GIT_TOKEN|ACTIONS_)/i;
+  /^(?:GH_TOKEN|GH_REPO|GH_HOST|GITHUB_TOKEN|GITHUB_ENTERPRISE_TOKEN|AUTOPILOT_GITHUB_TOKEN|TICKET_SYNC_DEPLOY_KEY|BMAD_GH_GIT_TOKEN|ACTIONS_)/i;
 const PREFLIGHT_FAILURE_KINDS = new Set(['dependency_install_failed']);
 
 function normalizeLogin(login) {
@@ -545,6 +560,7 @@ function defaultPolicyObject() {
         '.github/workflows/ci.yml',
         '.github/workflows/bmad-gh-autopilot.yml',
         '.github/scripts/bmad-gh-autopilot.mjs',
+        '.github/scripts/github-core.mjs',
         '**/*.pem',
         '**/*.key',
       ],
@@ -1916,21 +1932,11 @@ function normalizedLabelSet(issue) {
 }
 
 function trackerStatusForIssue(issue, statusLabels = DEFAULT_STATUS_LABELS) {
-  if (issue?.state === 'CLOSED') {
-    return ['NOT_PLANNED', 'DUPLICATE'].includes(String(issue.stateReason ?? '').toUpperCase())
-      ? 'dropped'
-      : 'done';
-  }
-  const labels = normalizedLabelSet(issue);
-  for (const state of ['review', 'in-progress']) {
-    if (labels.has(String(statusLabels[state]).toLowerCase())) return state;
-  }
-  return 'backlog';
+  return sharedGithub.trackerStatusForIssue(issue, statusLabels);
 }
 
 function statusLabelsOn(issue, statusLabels = DEFAULT_STATUS_LABELS) {
-  const wanted = new Set(Object.values(statusLabels).map((value) => value.toLowerCase()));
-  return issueLabels(issue).filter((name) => wanted.has(name.toLowerCase()));
+  return sharedGithub.statusLabelsOn(issue, statusLabels);
 }
 
 function resolveIssueType(issue, policy) {
@@ -2009,20 +2015,11 @@ function shouldIntake(issue, policy) {
 }
 
 function parseRepo(repo) {
-  const parts = String(repo ?? '')
-    .trim()
-    .split('/');
-  if (parts.length < 2 || parts.length > 3 || parts.some((part) => !part)) return null;
-  const [name, owner, host = ''] = parts.reverse();
-  return { host, owner, name };
+  return sharedGithub.parseRepo(repo);
 }
 
 function sameRepo(a, b) {
-  const [x, y] = [parseRepo(a), parseRepo(b)];
-  if (!x || !y) return false;
-  return (
-    x.owner.toLowerCase() === y.owner.toLowerCase() && x.name.toLowerCase() === y.name.toLowerCase()
-  );
+  return sharedGithub.sameRepo(a, b);
 }
 
 function branchPatterns(ticket) {
@@ -2152,46 +2149,12 @@ function guardChangedFiles(files, policy) {
   return { ok: reasons.length === 0, reasons, violations, changed_files: changed };
 }
 
-const FAILED_CI_CONCLUSIONS = new Set([
-  'FAILURE',
-  'ERROR',
-  'CANCELLED',
-  'TIMED_OUT',
-  'ACTION_REQUIRED',
-  'STARTUP_FAILURE',
-]);
-
 function sanitizeCiText(value, limit = 160) {
-  const normalized = Array.from(String(value ?? ''), (char) => {
-    const code = char.codePointAt(0) ?? 0;
-    return code < 0x20 || code === 0x7f ? ' ' : char;
-  })
-    .join('')
-    .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
-    .replace(/<[^>]*>/g, ' ')
-    .replace(/[`<>]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return normalized ? Array.from(normalized).slice(0, limit).join('') : '';
-}
-
-function decodeAutopilotHtmlEntities(value) {
-  return String(value ?? '').replace(/&(amp|lt|gt|quot|#39);/g, (match, entity) => {
-    if (entity === 'amp') return '&';
-    if (entity === 'lt') return '<';
-    if (entity === 'gt') return '>';
-    if (entity === 'quot') return '"';
-    if (entity === '#39') return "'";
-    return match;
-  });
+  return sharedGithub.sanitizeCiText(value, limit);
 }
 
 function extractFailureTechnicalSummary(body) {
-  const details = String(body ?? '').match(/<details\b[^>]*>([\s\S]*?)<\/details>/i);
-  if (!details) return null;
-  const pre = details[1].match(/<pre\b[^>]*>([\s\S]*?)<\/pre>/i);
-  if (!pre) return null;
-  return sanitizeCiText(decodeAutopilotHtmlEntities(pre[1]), 900) || null;
+  return sharedGithub.extractFailureTechnicalSummary(body, 900);
 }
 
 function inlineCodeText(value, limit = 160, fallback = '') {
@@ -2200,40 +2163,15 @@ function inlineCodeText(value, limit = 160, fallback = '') {
 }
 
 function sanitizeCiLink(value) {
-  const raw = String(value ?? '').trim();
-  if (!raw) return null;
-  try {
-    const url = new URL(raw);
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
-    return url.href.replaceAll('(', '%28').replaceAll(')', '%29').slice(0, 500);
-  } catch {
-    return null;
-  }
+  return sharedGithub.sanitizeCiLink(value);
 }
 
 function failedCiChecks(pr) {
-  const checks = pr?.statusCheckRollup ?? [];
-  const failed = [];
-  const seen = new Set();
-  for (const check of checks) {
-    if (!check || typeof check !== 'object') continue;
-    const statusContext = check.__typename === 'StatusContext' || Object.hasOwn(check, 'state');
-    const conclusion = String(
-      statusContext ? (check.state ?? '') : (check.conclusion ?? ''),
-    ).toUpperCase();
-    if (!FAILED_CI_CONCLUSIONS.has(conclusion)) continue;
-    const rawName = statusContext
-      ? (check.context ?? check.name ?? 'status')
-      : (check.name ?? check.workflowName ?? 'check');
-    const name = sanitizeCiText(rawName, 160) || 'unnamed-check';
-    const link = sanitizeCiLink(check.detailsUrl ?? check.targetUrl ?? check.url);
-    const key = `${name}\u0000${conclusion}\u0000${link ?? ''}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    failed.push({ name, conclusion, link });
-    if (failed.length >= 20) break;
-  }
-  return failed;
+  return sharedGithub.failedCiChecks(pr).map(({ name, conclusion, link }) => ({
+    name,
+    conclusion,
+    link,
+  }));
 }
 
 function ciConclusionText(conclusion) {
@@ -2253,29 +2191,8 @@ function ciConclusionText(conclusion) {
 }
 
 function evaluateCi(pr) {
-  const checks = pr?.statusCheckRollup ?? [];
-  if (!checks.length) return 'none';
-  let pending = false;
-  for (const check of checks) {
-    if (check.__typename === 'StatusContext' || Object.hasOwn(check, 'state')) {
-      const state = String(check.state ?? '').toUpperCase();
-      if (['FAILURE', 'ERROR'].includes(state)) return 'failed';
-      if (state !== 'SUCCESS') pending = true;
-      continue;
-    }
-    const status = String(check.status ?? '').toUpperCase();
-    const conclusion = String(check.conclusion ?? '').toUpperCase();
-    if (FAILED_CI_CONCLUSIONS.has(conclusion) && conclusion !== 'ERROR') {
-      return 'failed';
-    }
-    if (['NEUTRAL', 'SKIPPED'].includes(conclusion)) continue;
-    if (conclusion === 'STALE') {
-      pending = true;
-      continue;
-    }
-    if (status !== 'COMPLETED' || conclusion !== 'SUCCESS') pending = true;
-  }
-  return pending ? 'pending' : 'green';
+  const status = sharedGithub.evaluateCheckRollup(pr?.statusCheckRollup ?? []);
+  return status === 'no-checks' ? 'none' : status;
 }
 
 function canAutoMerge({ policy, pr, ci, files, ownedByAutopilot = true }) {
@@ -2833,18 +2750,7 @@ function readStoreConfig(root, sensitiveEnvNames = []) {
     const parsed = parseToml(readFileSync(path, 'utf-8'));
     if (isObject(parsed.tickets)) tickets = mergeConfigTables(tickets, parsed.tickets);
   }
-  const text = (value, fallback = '') =>
-    typeof value === 'string' && value.trim() ? value.trim() : fallback;
-  const statusLabels = { ...DEFAULT_STATUS_LABELS };
-  for (const state of Object.keys(statusLabels)) {
-    statusLabels[state] = text(tickets.status?.[state], statusLabels[state]);
-  }
-  return {
-    store: text(tickets.store, 'repo'),
-    repo: text(tickets.repo, ''),
-    statusLabels,
-    storyTypeLabel: text(tickets.types?.story, 'story'),
-  };
+  return sharedGithub.storeConfigFrom({ tickets });
 }
 
 function assertIssueLabelsAvoidStatusLabels(policy, statusLabels) {
@@ -3007,7 +2913,6 @@ function createBmad(root, { sensitiveEnvNames = [] } = {}) {
 }
 
 function createGitHub({ repo = '', checkoutRepo = '', sensitiveEnvNames = [] } = {}) {
-  const repoArgs = repo ? ['-R', repo] : [];
   const issueFields =
     'number,title,body,state,stateReason,labels,assignees,author,createdAt,updatedAt,url,milestone,comments';
   const prFields =
@@ -3031,11 +2936,18 @@ function createGitHub({ repo = '', checkoutRepo = '', sensitiveEnvNames = [] } =
   const checkoutIdentity = () => {
     if (checkoutIdentityCache) return checkoutIdentityCache;
     const data = parseJson(
-      gh(['repo', 'view', '--json', 'owner,name,defaultBranchRef']),
+      gh(['repo', 'view', '--json', 'owner,name,defaultBranchRef,url']),
       'gh repo view',
     );
+    let host = '';
+    try {
+      const hostname = data.url ? new URL(data.url).hostname.toLowerCase() : '';
+      if (hostname && hostname !== 'github.com') host = hostname;
+    } catch {
+      host = '';
+    }
     checkoutIdentityCache = {
-      host: '',
+      host,
       owner: data.owner?.login ?? data.owner?.name,
       name: data.name,
       defaultBranch: data.defaultBranchRef?.name ?? 'main',
@@ -3044,8 +2956,23 @@ function createGitHub({ repo = '', checkoutRepo = '', sensitiveEnvNames = [] } =
   };
   const targetRepo = () => {
     if (repoIdentity) return repoIdentity;
-    repoIdentity = parseRepo(repo) ?? checkoutIdentity();
+    const configured = parseRepo(repo);
+    if (configured) {
+      if (!configured.host) {
+        const checkout = checkoutIdentity();
+        repoIdentity = checkout.host ? { ...configured, host: checkout.host } : configured;
+      } else {
+        repoIdentity = configured;
+      }
+    } else {
+      repoIdentity = checkoutIdentity();
+    }
     return repoIdentity;
+  };
+  const issueRepoArgs = () => {
+    const target = repo ? targetRepo() : checkoutIdentity();
+    if (!repo && !target.host) return [];
+    return ['-R', `${target.host ? `${target.host}/` : ''}${target.owner}/${target.name}`];
   };
   const normalizeIssue = (issue) => ({
     ...issue,
@@ -3071,7 +2998,7 @@ function createGitHub({ repo = '', checkoutRepo = '', sensitiveEnvNames = [] } =
         gh([
           'issue',
           'list',
-          ...repoArgs,
+          ...issueRepoArgs(),
           '--state',
           'all',
           '--limit',
@@ -3087,7 +3014,7 @@ function createGitHub({ repo = '', checkoutRepo = '', sensitiveEnvNames = [] } =
     },
     issue(number, { refresh = false } = {}) {
       if (!refresh && issuesCache.has(Number(number))) return issuesCache.get(Number(number));
-      const out = gh(['issue', 'view', String(number), ...repoArgs, '--json', issueFields]);
+      const out = gh(['issue', 'view', String(number), ...issueRepoArgs(), '--json', issueFields]);
       const issue = normalizeIssue(parseJson(out, 'gh issue view'));
       issuesCache.set(Number(number), issue);
       return issue;
@@ -3118,14 +3045,14 @@ function createGitHub({ repo = '', checkoutRepo = '', sensitiveEnvNames = [] } =
     comments(number) {
       const issue = this.issue(number);
       if (Array.isArray(issue.comments)) return issue.comments;
-      const out = gh(['issue', 'view', String(number), ...repoArgs, '--json', 'comments']);
+      const out = gh(['issue', 'view', String(number), ...issueRepoArgs(), '--json', 'comments']);
       issue.comments = parseJson(out, 'gh issue view comments').comments ?? [];
       return issue.comments;
     },
     ensureLabels(names, { issueRepo = true } = {}) {
       const wanted = [...new Set(names.filter(Boolean))];
       if (!wanted.length) return;
-      const targetArgs = issueRepo ? repoArgs : [];
+      const targetArgs = issueRepo ? issueRepoArgs() : [];
       const existing = new Set(
         parseJson(
           gh(['label', 'list', ...targetArgs, '--limit', '1000', '--json', 'name']),
@@ -3153,7 +3080,7 @@ function createGitHub({ repo = '', checkoutRepo = '', sensitiveEnvNames = [] } =
         return false;
       }
       if (!labelsEnsured && addLabels.length) this.ensureLabels(addLabels, { issueRepo: true });
-      const args = ['issue', 'edit', String(number), ...repoArgs];
+      const args = ['issue', 'edit', String(number), ...issueRepoArgs()];
       for (const label of addLabels) args.push('--add-label', label);
       for (const label of removeLabels) args.push('--remove-label', label);
       for (const login of addAssignees) args.push('--add-assignee', login);
@@ -3168,7 +3095,7 @@ function createGitHub({ repo = '', checkoutRepo = '', sensitiveEnvNames = [] } =
       return true;
     },
     comment(number, body) {
-      gh(['issue', 'comment', String(number), ...repoArgs, '--body', body]);
+      gh(['issue', 'comment', String(number), ...issueRepoArgs(), '--body', body]);
       const issue = issuesCache.get(Number(number));
       if (issue) {
         let authorLogin = 'github-actions[bot]';
@@ -3189,7 +3116,7 @@ function createGitHub({ repo = '', checkoutRepo = '', sensitiveEnvNames = [] } =
       return true;
     },
     close(number, reason = 'completed') {
-      gh(['issue', 'close', String(number), ...repoArgs, '--reason', reason]);
+      gh(['issue', 'close', String(number), ...issueRepoArgs(), '--reason', reason]);
       const issue = issuesCache.get(Number(number));
       if (issue) {
         issue.state = 'CLOSED';
@@ -3197,7 +3124,7 @@ function createGitHub({ repo = '', checkoutRepo = '', sensitiveEnvNames = [] } =
       }
     },
     reopen(number) {
-      gh(['issue', 'reopen', String(number), ...repoArgs]);
+      gh(['issue', 'reopen', String(number), ...issueRepoArgs()]);
       const issue = issuesCache.get(Number(number));
       if (issue) {
         issue.state = 'OPEN';
@@ -3288,6 +3215,7 @@ function createGitHub({ repo = '', checkoutRepo = '', sensitiveEnvNames = [] } =
       const target = checkoutIdentity();
       const out = gh([
         'api',
+        ...(target.host ? ['--hostname', target.host] : []),
         '--paginate',
         `repos/${target.owner}/${target.name}/pulls/${number}/files?per_page=100`,
         '--jq',
@@ -3351,7 +3279,14 @@ function createGitHub({ repo = '', checkoutRepo = '', sensitiveEnvNames = [] } =
         return viewer;
       }
       viewerLookedUp = true;
-      viewer = gh(['api', 'user', '--jq', '.login']).trim();
+      const target = targetRepo();
+      viewer = gh([
+        'api',
+        'user',
+        ...(target.host ? ['--hostname', target.host] : []),
+        '--jq',
+        '.login',
+      ]).trim();
       return viewer;
     },
     defaultBranch() {
@@ -3360,7 +3295,7 @@ function createGitHub({ repo = '', checkoutRepo = '', sensitiveEnvNames = [] } =
     checkoutRepository() {
       if (checkoutRepo) return checkoutRepo;
       const target = checkoutIdentity();
-      return `${target.owner}/${target.name}`;
+      return `${target.host ? `${target.host}/` : ''}${target.owner}/${target.name}`;
     },
   };
 }
@@ -4520,10 +4455,26 @@ function executePlan(options = {}) {
     );
   }
   assertIssueLabelsAvoidStatusLabels(policy, storeConfig.statusLabels);
+  let github = options.github ?? null;
+  const eventRepoParsed = options.eventRepo ? parseRepo(options.eventRepo) : null;
+  const storeRepoParsed = storeConfig.repo ? parseRepo(storeConfig.repo) : null;
+  let eventStoreRepo = storeConfig.repo;
+  if (options.eventRepo && eventRepoParsed?.host && storeRepoParsed && !storeRepoParsed.host) {
+    try {
+      github ??= createGitHub({ repo: storeConfig.repo, sensitiveEnvNames });
+      const resolvedEventHost = parseRepo(github.checkoutRepository())?.host ?? '';
+      if (resolvedEventHost) {
+        eventStoreRepo = `${resolvedEventHost}/${storeRepoParsed.owner}/${storeRepoParsed.name}`;
+      }
+    } catch {
+      // Keep the hostless store repo so an explicit non-GitHub host fails closed.
+    }
+  }
   if (
     options.eventRepo &&
     storeConfig.repo &&
-    !sameRepo(options.eventRepo, storeConfig.repo) &&
+    eventStoreRepo &&
+    !sharedGithub.repoMatchesResolved(options.eventRepo, eventStoreRepo) &&
     ['issues', 'issue_comment'].includes(options.eventType) &&
     options.issueNumber
   ) {
@@ -4534,7 +4485,7 @@ function executePlan(options = {}) {
   }
 
   const bmad = options.bmad ?? createBmad(projectRoot, { sensitiveEnvNames });
-  const github = options.github ?? createGitHub({ repo: storeConfig.repo, sensitiveEnvNames });
+  github ??= createGitHub({ repo: storeConfig.repo, sensitiveEnvNames });
   const checkoutRepo = github.checkoutRepository();
   const ticketRepo = storeConfig.repo || checkoutRepo;
   let viewerLogin = null;

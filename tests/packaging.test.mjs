@@ -22,13 +22,16 @@ const RECORD = 'bmod-bmad-gh';
 const EXPECTED_SKILLS = [
   'bmod-bmad-gh',
   'bmad-gh-autopilot',
+  'bmad-gh-github-ops',
   'bmad-gh-story-build',
   'bmad-gh-story-context',
   'bmad-gh-story-init',
   'bmad-gh-story-open-pr',
+  'bmad-gh-story-pr-check',
   'bmad-gh-story-review',
   'bmad-gh-story-setup-ci',
   'bmad-gh-story-setup-autopilot',
+  'bmad-gh-story-sync-content',
   'bmad-gh-story-sync',
 ];
 const LEGACY_HOST = ['cl', 'aude'].join('');
@@ -573,6 +576,13 @@ describe('OpenCode package packaging', () => {
     expect(packaged.has('index.js')).toBe(true);
     expect(packaged.has('skills/bmad-gh-story-sync/scripts/sync-github-status.mjs')).toBe(true);
     expect(packaged.has('skills/bmad-gh-story-sync/assets/bmad-story-sync.yml')).toBe(true);
+    expect(packaged.has('skills/bmad-gh-github-ops/scripts/github-core.mjs')).toBe(true);
+    expect(packaged.has('skills/bmad-gh-github-ops/scripts/github-ops.mjs')).toBe(true);
+    expect(packaged.has('skills/bmad-gh-story-sync-content/scripts/sync-issue-content.mjs')).toBe(
+      true,
+    );
+    expect(packaged.has('skills/bmad-gh-story-pr-check/scripts/pr-check.mjs')).toBe(true);
+    expect(packaged.has('skills/bmad-gh-story-build/scripts/story-handoff.mjs')).toBe(true);
     expect(packaged.has('skills/bmad-gh-autopilot/scripts/autopilot.mjs')).toBe(true);
     expect(packaged.has('skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml')).toBe(true);
     expect(packaged.has('skills/bmad-gh-autopilot/assets/gh-autopilot.toml')).toBe(true);
@@ -704,7 +714,7 @@ describe('repository hygiene and host boundaries', () => {
       '## 快速开始',
       '### 首个验证命令',
       '## 调用方式',
-      '## 9 个 skill 一览',
+      '## 12 个 skill 一览',
       '## 工作流程',
       '## 文档导航',
       '(docs/README.md)',
@@ -717,7 +727,10 @@ describe('repository hygiene and host boundaries', () => {
       'bmad-gh-story-build',
       'bmad-gh-story-open-pr',
       'bmad-gh-story-review',
+      'bmad-gh-story-pr-check',
+      'bmad-gh-story-sync-content',
       'bmad-gh-story-sync',
+      'bmad-gh-github-ops',
       'bmad-gh-story-setup-ci',
       'bmad-gh-story-context',
       'bmad-gh-autopilot',
@@ -747,6 +760,7 @@ describe('repository hygiene and host boundaries', () => {
       'Node.js](https://nodejs.org/) v22+',
       '[`uv`](https://docs.astral.sh/uv/)',
       'BMAD v7.2.1+',
+      '12 个成员 skill',
       '`package.json` 的 `main`/`exports`',
       'OpenCode 仅支持 v2',
       'BMAD 仅支持 v7',
@@ -1255,6 +1269,15 @@ describe('repository-native documentation', () => {
       '├── CONTRIBUTING.md',
       '├── .github/workflows/bmad-story-sync.yml',
       '├── .github/scripts/bmad-story-sync.mjs',
+      '├── .github/scripts/github-core.mjs',
+      'bmad-gh-github-ops/',
+      'github-core.mjs',
+      'github-ops.mjs',
+      'bmad-gh-story-sync-content/',
+      'sync-issue-content.mjs',
+      'bmad-gh-story-pr-check/',
+      'pr-check.mjs',
+      'story-handoff.mjs',
       'references/autonomy-model.md',
       'references/bmad-scenarios.md',
       'references/rules-template.toml',
@@ -1390,6 +1413,10 @@ describe('repository-native documentation', () => {
         'Sofia',
         'bmad-gh-story-build',
         'bmad-gh-story-sync',
+        'bmad-gh-story-sync-content',
+        'bmad-gh-story-pr-check',
+        'bmad-gh-github-ops',
+        'github-core.mjs',
         '.codex-plugin/plugin.json',
         '.agents/plugins/marketplace.json',
         'package.json',
@@ -1415,6 +1442,10 @@ describe('repository-native documentation', () => {
         '--dry-run',
         'autopilot-policy.test.mjs',
         'autopilot-engine.test.mjs',
+        'github-ops.test.mjs',
+        'sync-issue-content.test.mjs',
+        'story-handoff.test.mjs',
+        'github-core.mjs',
         'DEEPSEEK_API_KEY',
         '真实发布',
         '五条团队持久事实',
@@ -1429,6 +1460,9 @@ describe('repository-native documentation', () => {
         'auto_merge',
         'CODEX_HOME',
         'review=high',
+        'github-core.mjs',
+        'no-checks',
+        'tickets.py body',
         'skills/bmad-gh-story-context/references/bmad-scenarios.md',
         'skills/bmad-gh-autopilot/references/autonomy-model.md',
       ],
@@ -1450,6 +1484,10 @@ describe('repository-native documentation', () => {
         'Story Build',
         'Story Open PR',
         'Story Review',
+        'Story PR Check',
+        'Story Sync Content',
+        'GitHub Ops',
+        'no-checks',
         'Story Setup CI',
         'Story Context',
         'BMAD Autopilot',
@@ -1471,6 +1509,11 @@ describe('repository-native documentation', () => {
         '.github/workflows/ci.yml',
         '.github/workflows/bmad-story-sync.yml',
         'bmad-gh-autopilot',
+        'bmad-gh-github-ops',
+        'bmad-gh-story-sync-content',
+        'bmad-gh-story-pr-check',
+        'github-core.mjs',
+        'story-handoff.mjs',
         'bmad-gh-autopilot.yml',
         '_bmad/custom/gh-autopilot.toml',
         'skills/bmad-gh-story-context/references/bmad-scenarios.md',

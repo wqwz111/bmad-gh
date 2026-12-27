@@ -26,7 +26,7 @@ bmad-gh 复用 Sofia 的 GitHub Issues store，不另外维护 issue 映射表�
 | 键 | 用途 |
 |---|---|
 | `[tickets] store` | 必须是 `github`；否则同步脚本会要求先运行 Story Init。 |
-| `[tickets] repo` | 留空时不传 `-R`，由 `gh` 解析当前/默认仓库（通常为 `origin`）；设置 `GH_REPO` 或使用非 `origin` 默认仓库时应显式填写，跨仓库时 `gh issue` 调用会传入 `-R`。分支和 PR 始终留在当前检出仓库。 |
+| `[tickets] repo` | 留空时，Story Sync 不传 `-R` 并由 `gh` 解析当前/默认仓库；内容同步与 `bmad-gh-github-ops` 会先解析 checkout repo，再对 issue 调用显式传入 `-R`。设置跨仓库值时，所有 issue 读取/写入和内容冲突检测都针对该仓库，并拒绝与本地 `remote` 不匹配的工单；分支和 PR 始终留在当前检出仓库。 |
 | `[tickets.status]` 的 `backlog`、`in-progress`、`review` | 可自定义状态标签名称；同步脚本和 CI 会读取同一配置。 |
 | `[tickets.types]` 的 `story` | 接管旧 issue map 时用于识别或补齐 story 类型标签。 |
 
@@ -49,6 +49,26 @@ bmad-gh 通过 `uv run _bmad/scripts/resolve_config.py` 读取 `core.output_fold
 | `--adopt-v2 <path>` | 指定旧 `github-issue-map.json` 执行接管；与 `--dry-run` 组合时只输出接管计划。 |
 
 CI 工作流会运行脚本副本，因此需要把 `_bmad/` 和 `_bmad/custom/ticketing-store-config.toml` 提交到仓库。升级 bmad-gh 后重新运行 `bmad-gh-story-setup-ci` 以刷新副本。Story Sync 提交时只暂存脚本报告的 `changed_files`，不会把输出目录里的其他文件一并提交。
+
+## 内容同步、原子 CLI 与编排交接
+
+`skills/bmad-gh-story-sync-content/scripts/sync-issue-content.mjs` 把本地工单 title/body 单向同步到 GitHub Issue。它调用 `tickets.py body` 生成目标内容，不改状态标签或 assignee：
+
+| 参数 | 行为 |
+|---|---|
+| `--dry-run` | 输出与真实写回相同的更新/冲突计划，不调用 `gh issue edit`，不更新基线。 |
+| `--check` | 只读检查；存在待同步项或冲突时退出码为 `1`。 |
+| `--container <dir>` | 把范围限定到指定 initiative、epic 或 backlog 容器。 |
+| `--ticket <ref>` | 只处理一个已发布工单；`tracker_id` 缺失时失败。 |
+| `--state-file <path>` | 覆盖默认基线文件 `_bmad-output/.bmad-gh/issue-content-state.json`。基线仅保存 title/body/content 的 SHA-256 与时间戳，不保存正文。 |
+
+冲突原因包括 `remote_edited`（远端相对基线变化）、`both_changed`（本地与远端都变化）与 `baseline_missing`（无基线且内容不同）；写回前还会重新读取远端，出现 `remote_changed` 时整批中止。
+
+`skills/bmad-gh-github-ops/scripts/github-ops.mjs` 开放 `find-issue`、`ensure-issue-ref`、`update-status`、`pr-checks`、`comment` 五个动作，统一输出 JSON；写动作的 `--dry-run` 与真实执行使用同一 `plan`。`--repo` 只作断言：issue 动作必须等于 Sofia store repo，PR 动作必须等于当前 checkout repo；`pr-checks` 与 PR `comment` 严格校验完整 head SHA。
+
+Story Build 外部交接参数为 `ownership=bmad-gh|caller` 与 `stop_after=claim|worktree|build`；不传参数时默认流程不变。`ownership=caller` 未指定 `stop_after` 时默认在 `build` 后交接，`scripts/story-handoff.mjs` 输出真实 Git branch/head、已执行/未执行副作用与 `caller_actions`，不读写任何持久 marker。
+
+手动 Story PR 检查入口 `bmad-gh-story-pr-check` 复用同一 PR 检查评估，默认查询一次或通过 `--wait-seconds 0..60` 做短暂等待；输出 `green|pending|failed|timeout|no-checks`，其中 `no-checks` 不等于 `green`。失败检查最多列出 20 项，名称、摘要与链接会先截断和转义。
 
 ## Autopilot intake 与分支保护推送
 

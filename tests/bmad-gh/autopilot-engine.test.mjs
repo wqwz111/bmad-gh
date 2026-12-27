@@ -784,7 +784,7 @@ const secretEnv = () => ({
   DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY || null,
   OPENAI_API_KEY: process.env.OPENAI_API_KEY || null,
 });
-const log = (args, stdin = null) => { cfg.calls.push({ cmd: 'gh', args, stdin, ghToken: ghToken || null, secretEnv: secretEnv() }); save(); };
+const log = (args, stdin = null) => { cfg.calls.push({ cmd: 'gh', args, stdin, ghToken: ghToken || null, ghRepo: process.env.GH_REPO || null, ghHost: process.env.GH_HOST || null, secretEnv: secretEnv() }); save(); };
 log(args);
 if (cfg.ghDelayMs && ((args[0] === 'issue' && args[1] === 'view') || (args[0] === 'api' && args[1] === 'user'))) {
   const until = Date.now() + cfg.ghDelayMs;
@@ -1420,6 +1420,7 @@ function makeFixture({
   git = false,
   codex = {},
   storeRepo = '',
+  repoInfo = null,
   commentIdPrefix = null,
   failOnComment = null,
   ticketFiles = null,
@@ -1526,7 +1527,11 @@ function makeFixture({
       'modules.bmad-gh.worktree_root': worktrees,
     },
     labels: ['backlog', 'in-progress', 'review', 'story'],
-    repo: { owner: { login: 'acme' }, name: 'demo', defaultBranchRef: { name: 'main' } },
+    repo: repoInfo ?? {
+      owner: { login: 'acme' },
+      name: 'demo',
+      defaultBranchRef: { name: 'main' },
+    },
     viewerLogin: 'github-actions[bot]',
     commentAuthorLogin: 'github-actions[bot]',
     commentAuthorAssociation: 'NONE',
@@ -8339,6 +8344,113 @@ describe('review-driven regression coverage', () => {
             call.args.includes('acme/planning'),
         ),
     ).toBe(true);
+  });
+
+  it('ignores ambient GH_REPO/GH_HOST and retains a GitHub Enterprise checkout host', () => {
+    const fixture = makeFixture({
+      policyOverrides: { mode: 'auto' },
+      storeRepo: '',
+      repoInfo: {
+        owner: { login: 'acme' },
+        name: 'demo',
+        defaultBranchRef: { name: 'main' },
+        url: 'https://ghe.example/acme/demo',
+      },
+    });
+    const result = fixture.run(['plan', '--now', NOW, '--dry-run'], {
+      GH_REPO: 'other/repo',
+      GH_HOST: 'other.example',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const calls = fixture.readConfig().calls.filter((call) => call.cmd === 'gh');
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.every((call) => call.ghRepo === null && call.ghHost === null)).toBe(true);
+    expect(calls).toContainEqual(
+      expect.objectContaining({
+        args: expect.arrayContaining(['issue', 'list', '-R', 'ghe.example/acme/demo']),
+      }),
+    );
+  });
+
+  it('passes a GitHub Enterprise checkout hostname to PR file API lookups', () => {
+    const fixture = makeFixture({
+      git: true,
+      storeRepo: '',
+      issues: [openIssue(3, { labels: [{ name: 'review' }, { name: 'story' }] })],
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-demo.md',
+          title: 'Story 1.1',
+          tracker_id: '3',
+          tracker_status: 'review',
+          assignee: '',
+          state: 'review',
+        },
+      ],
+      policyOverrides: {
+        mode: 'auto',
+        consume: { ...policy().consume, auto_merge: true },
+      },
+      repoInfo: {
+        owner: { login: 'acme' },
+        name: 'demo',
+        defaultBranchRef: { name: 'main' },
+        url: 'https://ghe.example/acme/demo',
+      },
+    });
+    const cfg = fixture.readConfig();
+    cfg.prs = [
+      openPr(77, 'story/1.1-story-1-1', 'a'.repeat(40), {
+        statusCheckRollup: [
+          { __typename: 'CheckRun', name: 'ci', status: 'IN_PROGRESS', conclusion: '' },
+        ],
+      }),
+    ];
+    writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
+
+    const plan = fixture.run(['plan', '--now', NOW, '--dry-run']);
+    expect(plan.status, plan.stderr).toBe(0);
+    const apiCall = fixture
+      .readConfig()
+      .calls.find(
+        (call) =>
+          call.cmd === 'gh' &&
+          Array.isArray(call.args) &&
+          call.args[0] === 'api' &&
+          call.args.some((arg) => String(arg).startsWith('repos/')),
+      );
+    expect(apiCall).toBeTruthy();
+    expect(apiCall.args).toEqual(expect.arrayContaining(['--hostname', 'ghe.example']));
+    expect(apiCall.args.join(' ')).toContain('repos/acme/demo/pulls/77/files');
+  });
+
+  it('rejects an explicit foreign event host when the store repo is hostless', () => {
+    const fixture = makeFixture({
+      policyOverrides: { mode: 'auto' },
+      storeRepo: 'acme/planning',
+    });
+    const plan = fixture.run([
+      'plan',
+      '--now',
+      NOW,
+      '--dry-run',
+      '--event-type',
+      'issues',
+      '--event-repo',
+      'ghe.example/acme/planning',
+      '--issue',
+      '3',
+    ]);
+    expect(plan.status, plan.stderr).toBe(0);
+    expect(plan.json.warnings.join('\n')).toContain('differs from ticket store');
+    expect(
+      fixture
+        .readConfig()
+        .calls.some(
+          (call) => call.cmd === 'gh' && call.args[0] === 'issue' && call.args[1] === 'list',
+        ),
+    ).toBe(false);
   });
 
   it('merges workspace and project ticketing store configuration', () => {

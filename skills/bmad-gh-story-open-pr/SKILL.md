@@ -138,6 +138,8 @@ gh issue edit {issue_number} {repo-flag} --remove-label "{status-backlog}" --rem
 
 ## Phase 7: Report
 
+PR 打开后，可运行 `bmad-gh-story-pr-check` 或 `node "{skill-root}/../bmad-gh-github-ops/scripts/github-ops.mjs" pr-checks --branch ... --expected-head ...` 查看当前 PR 检查状态；它默认只查一次，不执行长阻塞等待。
+
 Return to the calling skill, or when invoked directly print:
 
 ```

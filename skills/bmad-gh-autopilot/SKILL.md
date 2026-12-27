@@ -7,7 +7,7 @@ description: 'Use when operating, auditing, or installing BMAD Autopilot（BMAD 
 
 BMAD Autopilot 是 bmad-gh 的可选扩展。它把 GitHub Issues、BMAD v7 工单树、Codex CLI、模型 profile、时间窗、租约、评审与 PR 生命周期串成可审计的自动消费流程。
 
-这是内部与运行 skill。用户安装时由 `bmad-gh-story-setup-autopilot` 调用本 skill 的“安装 Autopilot”步骤；日常维护者可用 `plan`、`handle`、`consume` 与 `summary` 子命令审计或执行。
+这是内部与运行 skill。用户安装时由 `bmad-gh-story-setup-autopilot` 调用本 skill 的“安装 Autopilot”步骤；日常维护者可用 `plan`、`handle`、`consume` 与 `summary` 子命令审计或执行。运行脚本与 `bmad-gh-github-ops/scripts/github-core.mjs` 共享仓库解析、PR 检查评估、失败摘要与清洗语义；安装时同时复制同字节的 `.github/scripts/github-core.mjs`，C4 手动入口与 CLI 使用同一模块。
 
 **运行位置：** 主检出、`main` 分支。
 
@@ -155,15 +155,16 @@ node .github/scripts/bmad-gh-autopilot.mjs summary --report /path/to/plan.json
 
 ## 安装 Autopilot
 
-由 `bmad-gh-story-setup-autopilot` 调用。从主检出执行，先检查三个目标文件：
+由 `bmad-gh-story-setup-autopilot` 调用。从主检出执行，先检查四个目标文件：
 
 1. `.github/workflows/bmad-gh-autopilot.yml`
 2. `.github/scripts/bmad-gh-autopilot.mjs`
-3. `_bmad/custom/gh-autopilot.toml`
+3. `.github/scripts/github-core.mjs`
+4. `_bmad/custom/gh-autopilot.toml`
 
 安装规则：
 
-- 目标不存在：复制 `./assets/bmad-gh-autopilot.yml`、`./scripts/autopilot.mjs` 与 `./assets/gh-autopilot.toml`；workflow 模板已包含不注入密钥的项目依赖安装步骤，安装失败会进入既有失败上报路径。
+- 目标不存在：复制 `./assets/bmad-gh-autopilot.yml`、`./scripts/autopilot.mjs`、`../bmad-gh-github-ops/scripts/github-core.mjs` 与 `./assets/gh-autopilot.toml`；workflow 模板已包含不注入密钥的项目依赖安装步骤，安装失败会进入既有失败上报路径。
 - workflow 与脚本安装副本默认必须与模板逐字节一致；已存在且字节一致时报告 `unchanged`，内容不同时必须展示差异并等待明确覆盖确认。其他仓库首次安装时只允许按实际 CI 工作流名称调整 `workflow_run.workflows`（不得加入 `BMAD Autopilot`），并在升级复核中保留该仓库定制；本仓库 dogfood 副本仍必须与模板逐字节一致。
 - 策略模板默认 `mode = "observe"`、`[intake.type_labels]` 白名单、`[intake.triage].mode = "opt_in"`、`scope_labels = []`、`lease_ttl_minutes = 180`、`implement_timeout_minutes = 90`、`review_timeout_minutes = 60`（旧策略可用 `execution_timeout_minutes` 作为每阶段回退）；仓库可自定义 `mode`、说明注释、窗口、模型与 guardrails，不需要创建自定义 `bmad` 标签。已有 `_bmad/custom/gh-autopilot.toml` 默认保留并报告 `kept`，不按字节差异判定漂移，也不自动覆盖；只有维护者明确要求从模板刷新时才展示差异并等待确认。
 - 检查 `_bmad/scripts/resolve_config.py`、`_bmad/method/scripts/tickets.py` 与 `_bmad/custom/ticketing-store-config.toml` 已提交。
@@ -187,6 +188,7 @@ install_or_compare() {
 }
 install_or_compare "{skill-root}/assets/bmad-gh-autopilot.yml" .github/workflows/bmad-gh-autopilot.yml
 install_or_compare "{skill-root}/scripts/autopilot.mjs" .github/scripts/bmad-gh-autopilot.mjs
+install_or_compare "{skill-root}/../bmad-gh-github-ops/scripts/github-core.mjs" .github/scripts/github-core.mjs
 
 if [ ! -e _bmad/custom/gh-autopilot.toml ]; then
   cp "{skill-root}/assets/gh-autopilot.toml" _bmad/custom/gh-autopilot.toml

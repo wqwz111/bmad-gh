@@ -8,12 +8,12 @@
 |---|---|---|
 | 配置与文档小改 | 直接编辑并运行相关检查；不改变行为、契约、权限、调度或自动化策略时不走 BMAD | 不建 ticket/Issue；以相关检查与普通评审为准 |
 | 单次小改 | 直接使用 `bmad-agent-dev` 的 `BUILD`（BMAD v7.3+；v7.2.1 走兼容路径） | 默认 `review=medium`；不建 ticket/Issue，仅本地分支提交 |
-| 独立 ticket 闭环 | Sofia 创建 standalone backlog ticket 并发布 GitHub Issue；使用 `bmad-gh-story-build`、`bmad-gh-story-review` 与 `bmad-gh-story-sync` | 默认 `review=medium`；`_bmad-output/backlog/` 工单 ↔ GitHub Issue ↔ PR ↔ Story Sync |
+| 独立 ticket 闭环 | Sofia 创建 standalone backlog ticket 并发布 GitHub Issue；使用 `bmad-gh-story-build`、`bmad-gh-story-review`、`bmad-gh-story-pr-check`、`bmad-gh-story-sync-content` 与 `bmad-gh-story-sync` | 默认 `review=medium`；`_bmad-output/backlog/` 工单 ↔ GitHub Issue ↔ PR ↔ Story Sync |
 | Epic/Initiative | Sofia 规划与拆分，逐 story 构建，完成后运行 `bmad-retrospective` | `review=medium` 或 `review=high`，按风险与共享契约决定 |
 | 受控无人值守与 Autopilot | 就绪工单在策略与 guardrails 内使用 `bmad-agent-dev` auto、`ORCHESTRATE`、`bmad-loop` 或 `bmad-gh-autopilot` | `hitl` 与 guardrails 决定人工闸门；安装模板默认 `observe` 且 `auto_merge = false` |
 | 现有代码库 | `bmad-project-context` / `bmad-walkthrough` / `bmad-deep-recon` | 先补上下文与事实，再进入单次小改或 Epic/Initiative |
 | 澄清、对话与原型 | `bmad-distill`、John（`bmad-agent-pm`）、Sally（`bmad-agent-ux-designer`）、Winston（`bmad-agent-architect`）、Sofia（`bmad-agent-po`） | 先澄清目标与决定，再进入最小够用路径 |
-| PR 与代码评审 | `bmad-code-review`、`bmad-walkthrough`、`bmad-review` 的 lenses | 开放 PR 可追加 `bmad-gh-story-review`；高风险使用 `review=high` |
+| PR 与代码评审 | `bmad-code-review`、`bmad-walkthrough`、`bmad-review` 的 lenses | 开放 PR 可用 `bmad-gh-story-pr-check` 查看 CI，并追加 `bmad-gh-story-review`；高风险使用 `review=high` |
 | 团队治理与定制 | `bmad-customize`、`bmad-retrospective`、`bmad-toolsmith` | 规则、权限、自动化策略与共享契约变更使用 `review=high` |
 
 ## 统一默认

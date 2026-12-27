@@ -16,6 +16,7 @@ GitHub Issues（协作镜像）
         │ bmad-gh-story-build / open-pr / review：领取、PR 与标签
         ▼
 bmad-gh-story-sync（手工或 CI）：把远端状态镜像回本地工单树
+bmad-gh-story-sync-content：本地 refine 后的 title/body 安全单向同步到 Issue
 ```
 
 从本地工单树到 GitHub Issues 的映射由 Sofia 的 GitHub Issues store 决定。完整结构见 [GitHub 布局](#github-布局)，标签与状态映射分别见 [标签](#标签) 与 [状态生命周期](#状态生命周期)，术语见 [术语表](../glossary.md)。
@@ -97,10 +98,12 @@ GitHub Issues 是镜像，因为它服务于协作和自动化：
 | 规划、拆分工单 | 负责 |  |  |
 | 发布 milestone、epic issue、子 issue 和依赖关系 | 负责 |  | Story Init 发起并等待 Sofia 完成 |
 | 同步并选择下一个工单 |  | 提供 `tickets.py next` | Story Build 先同步再选择 |
+| 本地 title/body 内容回写 | 负责本地 refine |  | `bmad-gh-story-sync-content` 按 dry-run/check 与冲突检测同步 |
 | 领取 issue |  |  | 加入 `in-progress` 标签和 assignee |
 | 创建或复用 worktree 与分支 |  |  | 负责 |
 | 制定计划、实现、评审、提交 |  | 负责 |  |
 | 推送、创建 PR、写入 `Closes #N` 和标签 |  |  | 负责 |
+| 手动 PR CI 检查与失败反馈 |  | 可按失败摘要修复 | `bmad-gh-story-pr-check` 只读输出五态 CI 报告 |
 | PR 合并后标记 `done` |  |  | 由 Autopilot 自动合并同运行回写，或由 Story Sync 或 CI 镜像 |
 | epic 完成后的回顾和关闭 | 负责回顾与关闭 |  | Story Sync 报告完成状态 |
 
@@ -114,9 +117,10 @@ Story Build 会先调用 `bmad-build`，而 `bmad-build` 已包含独立评审�
 2. **发布到 GitHub**：`bmad-gh-story-init` 连接 Sofia 的 GitHub Issues store，发布尚未发布的工单并写回 `tracker_id`/`remote`。
 3. **开始开发前校验**：运行 `uv run _bmad/method/scripts/tickets.py --project-root . status` 与 `uv run _bmad/method/scripts/tickets.py --project-root . trace`，确认工单状态、依赖、覆盖关系以及所有 `context:` 路径均有效。
 4. **领取与交付**：Story Build 领取 GitHub issue、准备 worktree 并完成 PR；GitHub 上的状态标签和 assignee 随 PR 生命周期变化。
-5. **镜像回本地**：PR 合并后由 `bmad-gh-story-sync` 或 Story Sync CI 把 `done` 状态与 assignee 写回本地树，并在 GitHub 侧同步/清理状态标签；Autopilot 自动合并的受信任 PR 会在同一 plan 显式关闭关联 issue 并回写 `done`，随后由 Story Sync 或下一次同步幂等清理。没有已合并 PR 的人工完成关闭会停下等待明确批准，不自动记为完成。
+5. **同步正文与查看 CI**：本地工单 refine 后用 `bmad-gh-story-sync-content --dry-run` 预览，再按需写回；远端人工编辑或双改会报告冲突而不是覆盖。PR 打开后可用 `bmad-gh-story-pr-check` 查看当前 PR 的 `green|pending|failed|timeout|no-checks` 与安全失败摘要。
+6. **镜像回本地**：PR 合并后由 `bmad-gh-story-sync` 或 Story Sync CI 把 `done` 状态与 assignee 写回本地树，并在 GitHub 侧同步/清理状态标签；Autopilot 自动合并的受信任 PR 会在同一 plan 显式关闭关联 issue 并回写 `done`，随后由 Story Sync 或下一次同步幂等清理。没有已合并 PR 的人工完成关闭会停下等待明确批准，不自动记为完成。
 
-Story Sync 只会写回 `tracker_status` 与 `assignee` 等镜像字段，不会替换本地规划正文；标签同步/清理发生在 GitHub 侧。遇到 issue 被编辑时，本地工单树仍是事实源；启用 Autopilot 时按其 `intake.issue_edit` 策略处理冲突，未启用时人工核对并更新镜像，不能让一次远端编辑静默覆盖本地事实源。
+Story Sync 只会写回 `tracker_status` 与 `assignee` 等镜像字段，不会替换本地规划正文，状态同步也永不修改 Issue title/body；标签同步/清理发生在 GitHub 侧。本地工单修改后需要更新镜像时，必须通过 `bmad-gh-story-sync-content` 的基线比较处理：本地变化而远端未变才写回，远端手工编辑或本地/远端同时变化时停下报告冲突。启用 Autopilot 时另按其 `intake.issue_edit` 策略处理冲突。
 
 ## 并行 worktree 开发
 
@@ -125,6 +129,7 @@ Story Sync 只会写回 `tracker_status` 与 `assignee` 等镜像字段，不会
 - 用 `modules.bmad-gh.worktree_root` 把 worktree 集中到仓库外部的统一目录，便于编排器和清理逻辑发现。
 - worktree 中没有自己的 `_bmad/` 时，BMAD v7 会从主检出读取配置和脚本。
 - `in-progress` 标签与 assignee 用来协调领取，但它们不是严格的分布式原子锁；多个 agent 同时观察同一工单时仍可能发生瞬时竞争，建议由编排器预先分配工单。
+- 外部编排器在调用 Story Build 时可显式传 `ownership=caller` 与 `stop_after=claim|worktree|build`，仅接管停止点之后的副作用；结构化输出包含真实 branch/head 与已执行/未执行清单，不依赖 `.bmad-ci-handled` 等持久化 marker。
 - Story Sync 只删除已合并 PR 对应的工作树和分支；发现未提交改动时会跳过并报告，不会强制删除。
 
 ## 完成后归档

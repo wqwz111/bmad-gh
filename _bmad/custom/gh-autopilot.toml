@@ -80,6 +80,7 @@ forbid_paths = [
   ".github/workflows/ci.yml",
   ".github/workflows/bmad-gh-autopilot.yml",
   ".github/scripts/bmad-gh-autopilot.mjs",
+  ".github/scripts/github-core.mjs",
   "**/*.pem",
   "**/*.key",
 ]

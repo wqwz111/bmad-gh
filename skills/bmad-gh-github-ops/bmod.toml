@@ -1,0 +1,9 @@
+[skill]
+bmod = "bmod-bmad-gh"
+source = "github:wqwz111/bmad-gh/skills"
+
+[skill.help]
+phase = "anytime"
+when = "执行可复用的原子 issue/PR 动作，或核对仓库、PR head 与 CI 状态 JSON"
+not_when = "需要 Sofia 规划、发布新工单，或处于非 GitHub Issues store"
+writes = "issue 状态标签/assignee 或评论（dry-run 不写入）"

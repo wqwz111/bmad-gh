@@ -29,6 +29,12 @@
 | Story Build | `bmad-gh-story-build`，选择就绪工单、领取 issue、创建 worktree、调用 `bmad-build`，并在最后自动调用 Story Open PR 创建关闭 issue 的 PR。 |
 | Story Open PR | `bmad-gh-story-open-pr`，推送工单分支、创建或更新 PR、写入 `Closes #N` 并应用共享标签；通常由 Story Build 自动调用，也可手工执行。 |
 | Story Review | `bmad-gh-story-review`，在现有 PR 上追加 `bmad-code-review`、修复确认问题并推送。 |
+| Story PR Check | `bmad-gh-story-pr-check`，在手动 Story worktree 中只读查询当前 PR 的 CI，输出 `green|pending|failed|timeout|no-checks`、失败检查名称/链接/安全摘要与下一步建议；默认单次检查或不超过 60 秒短等待。 |
+| Story Sync Content | `bmad-gh-story-sync-content`，使用 `tickets.py body` 把本地工单 title/body 安全单向同步到 GitHub Issue；支持 `--dry-run`/`--check`，在远端人工编辑、双改或缺失基线分歧时报告冲突。 |
+| GitHub Ops | `bmad-gh-github-ops`，共享 GitHub/CI 模块与最小原子 CLI，开放 `find-issue`、`ensure-issue-ref`、`update-status`、`pr-checks`、`comment` 五个低风险动作。 |
+| `ownership` / `stop_after` | Story Build 的显式外部编排交接参数：声明谁拥有后续副作用，以及 bmad-gh 应在 `claim`、`worktree` 或 `build` 后停止；默认不传时行为不变，不使用持久化 marker。 |
+| `no-checks` | PR 没有任何 `statusCheckRollup` 项时的独立状态；它不等于 `green`，必须提示确认 CI 与分支保护配置。 |
+| 内容同步基线 | `_bmad-output/.bmad-gh/issue-content-state.json` 中按 issue repo 与编号保存的 title/body/content SHA-256；只用于检测远端人工编辑和本地/远端同时变化，不保存正文，也不切换执行模式。 |
 | Story Setup CI | `bmad-gh-story-setup-ci`，安装或刷新 `.github/workflows/bmad-story-sync.yml` 与 `.github/scripts/bmad-story-sync.mjs`。 |
 | Story Context | `bmad-gh-story-context`，内部解析项目根、worktree、工单树、store 配置和分支所属工单的共享 skill。 |
 | BMAD Autopilot | bmad-gh 的可选 issue 自动消费扩展，由策略引擎、GitHub Actions workflow、租约、命令授权和受控 Codex consume 组成。 |

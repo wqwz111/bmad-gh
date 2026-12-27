@@ -1,11 +1,18 @@
 ---
-id: 5
+tracker_id: "39"
+id: 2
 type: story
 title: "本地工单标题正文安全同步与冲突检测"
-parent: epic-autopilot-intake
+parent: epic-github-sync-control
+covers: ["E06-REQ-01", "E06-REQ-02"]
+okrs: ["OKR-6"]
+invariants: ["INV-2", "INV-5", "INV-7"]
+context: ["_bmad/method/scripts/tickets.py", "skills/bmad-gh-story-sync-content/SKILL.md", "skills/bmad-gh-story-sync-content/scripts/sync-issue-content.mjs", "skills/bmad-gh-github-ops/scripts/github-core.mjs", "skills/bmad-gh-story-sync/SKILL.md", "skills/bmad-gh-story-sync/scripts/sync-github-status.mjs", "docs/guides/ticket-tree.md", "docs/reference/configuration.md", "tests/bmad-gh/sync-issue-content.test.mjs", "tests/bmad-gh/sync-github-status.test.mjs", "tests/bmad-gh/skills.test.mjs"]
 after: ["38"]
-hitl: false
-tracker_id: "39"
+assignee: ""
+refined: true
+hitl: true
+risk: high
 remote: "https://github.com/wqwz111/bmad-gh/issues/39"
 tracker_status: backlog
 ---
@@ -43,24 +50,9 @@ Verify: 运行 `node skills/bmad-gh-story-sync-content/scripts/sync-issue-conten
 - ticket-tree — docs/guides/ticket-tree.md, GitHub Issues 布局
 - reference — docs/reference/configuration.md, Sofia GitHub Issues store
 - testing — docs/development/testing.md, Story Sync 与 CLI 回归
-- covers — **E06-REQ-01 — 安全正文单向同步：** WHEN 本地工单 title/body 与上次同步基线不同且远端仍等于基线，内容同步 shall 直接采用 `tickets.py body` 的结果，通过 Sofia GitHub store 的 issue repo 更新对应 Issue 的 title/body，并支持 `--dry-run` 与 `--check`；不得另造第二套正文格式器。
-- covers — **E06-REQ-02 — 冲突与状态隔离：** IF 远端正文被人工编辑、本地与远端同时变化，或基线缺失且本地与远端不同，THEN 内容同步 shall 停止写回并报告具体冲突；WHEN `[tickets] repo` 指向另一 GitHub 仓库，所有 issue 调用 shall 针对该仓库并拒绝不匹配的 `remote`；状态同步 shall 永不修改标题或正文。
 
 ## Notes
 
 - Decision (2026-12-27): 每次成功写回后记录该 issue 的 title/body SHA-256 基线；若内容一致但缺少基线则记录 baseline，若内容不同且缺少基线则保守报告 `baseline_missing`。
 - Decision (2026-12-27): 默认基线文件位于 `_bmad-output/.bmad-gh/issue-content-state.json`（由仓库忽略规则保持本地），可通过 `--state-file` 显式指定；状态文件只用于冲突检测，不切换执行模式。
 - Decision (2026-12-27): `--check` 为只读检查，发现待同步或冲突时以非零退出；`--dry-run` 只输出计划并以 0 退出。
-
-
-## Requirements
-
-Verify: 
-
-## References
-
-- parent — _bmad-output/initiative-bmad-gh/tickets/epic-autopilot-intake/epic-autopilot-intake.md
-
-## Notes
-
-- GitHub issue: https://github.com/wqwz111/bmad-gh/issues/39

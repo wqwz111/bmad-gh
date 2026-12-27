@@ -379,12 +379,21 @@ describe('autopilot policy schema', () => {
       '.github/workflows/ci.yml',
       '.github/workflows/bmad-gh-autopilot.yml',
       '.github/scripts/bmad-gh-autopilot.mjs',
+      '.github/scripts/github-core.mjs',
       '_bmad/custom/gh-autopilot.toml',
     ]) {
       expect(loaded.policy.consume.forbid_paths).toContain(protectedPath);
     }
     expect(loaded.hash).toMatch(/^[0-9a-f]{64}$/);
     expect(computePolicyHash(loaded.policy)).toBe(loaded.hash);
+  });
+
+  it('protects the installed shared GitHub core when a policy omits forbid_paths', () => {
+    const consume = { ...basePolicy().consume };
+    delete consume.forbid_paths;
+    const policy = validatePolicy({ ...basePolicy(), consume });
+    expect(policy.consume.forbid_paths).toContain('.github/scripts/github-core.mjs');
+    expect(policy.consume.forbid_paths).toContain('.github/scripts/bmad-gh-autopilot.mjs');
   });
 
   it('validates independent stage budgets, legacy fallback, and lease TTL bounds', () => {

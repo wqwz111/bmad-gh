@@ -37,3 +37,11 @@ title = "Autopilot 长任务执行与失败恢复"
 description = "以独立阶段时间预算、准确的时间报告、受控 WIP 现场恢复和单次独立多代理评审，让复杂工单不因共享预算或重复评审超时丢失进度。"
 covers = ["CAP-5"]
 okrs = ["OKR-5"]
+
+[[epic]]
+id = 6
+slug = "epic-github-sync-control"
+title = "受控 GitHub 同步与编排交接"
+description = "以安全正文同步、共享原子 CLI、显式副作用所有权和手动 PR CI 反馈，补齐非 Autopilot 交付闭环并统一 GitHub/CI 语义。"
+covers = ["CAP-6"]
+okrs = ["OKR-6"]

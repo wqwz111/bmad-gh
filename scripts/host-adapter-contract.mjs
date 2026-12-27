@@ -287,7 +287,7 @@ export async function runReferenceHostAdapterContract({
     const packageDir = await unpackTarball(tarball, join(workRoot, 'unpacked'), env, timeoutMs);
 
     const expectedSkillIds = discoverSkillIds(join(repoRoot, 'skills'));
-    const expectedSkillFiles = expectedSkillIds.map((id) => `skills/${id}/SKILL.md`);
+    const expectedSkillFiles = expectedSkillIds.map((id) => `skills/${id}/SKILL.md`).sort();
     const packagedFiles = listFiles(packageDir);
     const packagedSkillIds = discoverSkillIds(join(packageDir, 'skills'));
     const errors = [];

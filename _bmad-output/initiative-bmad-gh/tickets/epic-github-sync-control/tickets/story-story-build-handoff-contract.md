@@ -1,11 +1,18 @@
 ---
-id: 6
+tracker_id: "40"
+id: 3
 type: story
 title: "Story Build 显式交接所有权与交付集成"
-parent: epic-autopilot-intake
+parent: epic-github-sync-control
+covers: ["E06-REQ-03", "E06-REQ-08"]
+okrs: ["OKR-6"]
+invariants: ["INV-2", "INV-5", "INV-7"]
+context: ["skills/bmad-gh-story-build/SKILL.md", "skills/bmad-gh-story-build/scripts/story-handoff.mjs", "skills/bmad-gh-story-open-pr/SKILL.md", "skills/bmad-gh-story-review/SKILL.md", "skills/bmad-gh-story-pr-check/SKILL.md", "skills/bmad-gh-story-sync-content/SKILL.md", "skills/bmad-gh-github-ops/SKILL.md", "README.md", "docs/architecture.md", "docs/guides/ticket-tree.md", "docs/development/testing.md", "tests/bmad-gh/story-handoff.test.mjs", "tests/bmad-gh/skills.test.mjs", "tests/packaging.test.mjs"]
 after: ["39"]
-hitl: false
-tracker_id: "40"
+assignee: ""
+refined: true
+hitl: true
+risk: high
 remote: "https://github.com/wqwz111/bmad-gh/issues/40"
 tracker_status: backlog
 ---
@@ -43,24 +50,9 @@ Verify: 运行 `npm run check`、`npm test`、`uv run _bmad/method/scripts/ticke
 - architecture — docs/architecture.md, 单一事实源：skills/
 - ticket-tree — docs/guides/ticket-tree.md, 阶段职责
 - testing — docs/development/testing.md, 自动化测试
-- covers — **E06-REQ-03 — 显式编排交接：** Story Build shall 接受显式 `ownership=bmad-gh|caller` 与 `stop_after=claim|worktree|build`；未传参数时 shall 保持既有完整流程；停止时 shall 输出结构化 JSON，列出已执行/未执行副作用、分支与 head，且不得读取或写入持久化 marker 来静默切换行为。
-- covers — **E06-REQ-08 (OKR-6) — 集成与验证：** skills、docs、真实行为测试和仓库检查 shall 同步更新；不得实现已明确排除的 C5/C6/C7/C8，不得 bump 版本、创建 tag/release、push 或打开 PR。
 
 ## Notes
 
 - Decision (2026-12-27): 当 `ownership=caller` 且未给 `stop_after` 时，默认在 `build` 后交接；显式 `stop_after` 支持 `claim`、`worktree` 与 `build`。
 - Decision (2026-12-27): 默认 `ownership=bmad-gh` 保留现有完整流程，已执行到 `mark-issue-review`；`ci-check`、`merge-pr`、`sync-status` 作为后续生命周期副作用保持未执行。
 - Decision (2026-12-27): Story Build 的技能文本要求每次调用按参数执行，禁止以文件 marker 代替显式参数；结构化输出由 `scripts/story-handoff.mjs` 生成并校验真实 Git branch/head。
-
-
-## Requirements
-
-Verify: 
-
-## References
-
-- parent — _bmad-output/initiative-bmad-gh/tickets/epic-autopilot-intake/epic-autopilot-intake.md
-
-## Notes
-
-- GitHub issue: https://github.com/wqwz111/bmad-gh/issues/40
