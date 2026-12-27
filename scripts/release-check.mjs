@@ -5,7 +5,9 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const DEFAULT_TIMEOUT_MS = 300000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 const GIT_TIMEOUT_MS = 30000;
+const TIMEOUT_ENV = 'RELEASE_CHECK_TIMEOUT_MS';
 const MAX_CAPTURE = 64 * 1024;
 const MAX_ERROR_LENGTH = 500;
 const SEMVER_PATTERN =
@@ -296,6 +298,30 @@ function validateRequestedVersion(value) {
   }
 }
 
+function parseTimeoutMs(rawValue, source) {
+  const text = typeof rawValue === 'string' || typeof rawValue === 'number' ? String(rawValue) : '';
+  if (!/^\d+$/.test(text)) {
+    throw new ReleaseCheckArgumentError(`${source} must be a positive integer`);
+  }
+  const value = Number(text);
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new ReleaseCheckArgumentError(`${source} must be a positive integer`);
+  }
+  if (value > MAX_TIMEOUT_MS) {
+    throw new ReleaseCheckArgumentError(
+      `${source} must be a positive integer within the supported timer range`,
+    );
+  }
+  return value;
+}
+
+function resolveTimeoutMs(options, env) {
+  if (options.timeoutMs !== undefined) return options.timeoutMs;
+  const rawValue = env?.[TIMEOUT_ENV];
+  if (rawValue === undefined) return undefined;
+  return parseTimeoutMs(rawValue, TIMEOUT_ENV);
+}
+
 export function parseCliArgs(argv = []) {
   const options = {};
   for (let index = 0; index < argv.length; index++) {
@@ -314,6 +340,16 @@ export function parseCliArgs(argv = []) {
       if (!value) throw new ReleaseCheckArgumentError('--version requires a value');
       validateRequestedVersion(value);
       options.version = value;
+    } else if (arg === '--timeout-ms') {
+      const value = argv[++index];
+      if (value === undefined || value === '') {
+        throw new ReleaseCheckArgumentError('--timeout-ms requires a value');
+      }
+      options.timeoutMs = parseTimeoutMs(value, '--timeout-ms');
+    } else if (arg.startsWith('--timeout-ms=')) {
+      const value = arg.slice('--timeout-ms='.length);
+      if (!value) throw new ReleaseCheckArgumentError('--timeout-ms requires a value');
+      options.timeoutMs = parseTimeoutMs(value, '--timeout-ms');
     } else {
       throw new ReleaseCheckArgumentError(`unknown arguments: ${argv.slice(index).join(' ')}`);
     }
@@ -715,6 +751,8 @@ function helpText() {
     '',
     'Options:',
     '  --version <version>  Target version (default: package.json version)',
+    '  --timeout-ms <ms>    Required-command timeout in milliseconds',
+    '                       (default: 300000; env: RELEASE_CHECK_TIMEOUT_MS; CLI wins)',
     '  --help, -h           Show this help',
     '',
     'Exit codes: 0 passed, 1 blocked',
@@ -724,8 +762,10 @@ function helpText() {
 
 export async function runCli(argv = process.argv.slice(2), env = process.env, dependencies = {}) {
   let options;
+  let timeoutMs;
   try {
     options = parseCliArgs(argv);
+    if (!options.help) timeoutMs = resolveTimeoutMs(options, env);
   } catch (error) {
     const report = buildErrorReport({
       code: error instanceof ReleaseCheckArgumentError ? error.code : 'invalid_arguments',
@@ -744,7 +784,7 @@ export async function runCli(argv = process.argv.slice(2), env = process.env, de
       repoRoot: dependencies.repoRoot,
       targetVersion: options.version,
       env,
-      timeoutMs: dependencies.timeoutMs,
+      timeoutMs: timeoutMs ?? dependencies.timeoutMs,
       gitTimeoutMs: dependencies.gitTimeoutMs,
       runCommand: dependencies.runCommand,
     });

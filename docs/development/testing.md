@@ -14,7 +14,7 @@ npm test
 - `npm test` 运行 Vitest 全部 9 个测试文件；测试不访问真实 GitHub，也不写入工单树。
 - `npm run test:opencode-v2` 在隔离 `HOME`/XDG/npm 缓存中驱动真实 OpenCode v2 宿主门禁；缺少宿主或主版本不是 2 时以 `blocked` 非零退出。
 - `npm ci` 按 `package-lock.json` 安装锁定依赖，适用于本地干净复现和 CI。
-- 发布前在干净的发布提交上运行 `npm run release:check`（可追加 `-- --version <version>`）或 `node scripts/release-check.mjs --version <version>`；未指定版本时取 `package.json` 版本。检查器只读汇总版本、工作树、目标 tag 与四项必跑命令并输出单个 JSON，任一阻断非零退出，不修改版本、提交、push、创建 tag 或 GitHub Release。
+- 发布前在干净的发布提交上运行 `npm run release:check`（可追加 `-- --version <version>`）或 `node scripts/release-check.mjs --version <version>`；未指定版本时取 `package.json` 版本。四项必跑命令的单项超时默认 `300000ms`，可用 `--timeout-ms <ms>` 或 `RELEASE_CHECK_TIMEOUT_MS` 覆盖（CLI 优先，非法值非零退出）；低算力环境可运行 `npm run release:check -- --version 0.2.0 --timeout-ms 900000`。检查器只读汇总版本、工作树、目标 tag 与四项必跑命令并输出单个 JSON，任一阻断非零退出，不修改版本、提交、push、创建 tag 或 GitHub Release。
 
 ## 测试文件与覆盖范围
 
@@ -28,7 +28,7 @@ npm test
 | `tests/bmad-gh/opencode-v2-host.test.mjs` | OpenCode v2 隔离宿主门禁：从 npm pack 产物构造临时 Git 仓库并只接受 `git+file://` 安装、真实 `/openapi.json` 与 `/api/session`→`/api/plugin`→`/api/skill` 契约、session 后物化轮询、内置 `/builtin/` 与 v2.6.7 `skill://<id>/SKILL.md` 技能过滤、全部 `skills/*/SKILL.md` 载荷校验、负向坏 skill 隔离、宿主缺失/v1/v3/server 阻断、插件逐条解析/注册失败隔离，以及 workflow/package/Biome 静态契约。fake fixture 只验证门禁分支，不进入发布包，也不作为真实宿主证据。 |
 | `tests/bmad-gh/host-adapter.test.mjs` | `host-adapter-contract.mjs` 的统一发现、frontmatter 解析、注册转换与失败隔离，以及参考适配器在隔离 npm 包中注册全部 skill、不复制/修改文件、坏 skill 与宿主拒绝条目隔离、打包边界与生产清单不变。 |
 | `tests/bmad-gh/host-compat-gate.test.mjs` | `scripts/host-compat-gate.mjs` 的两宿主结果合并、通过/失败/阻断状态与退出码、报告 schema、错误聚合与 CLI 参数解析。 |
-| `tests/bmad-gh/release-check.test.mjs` | 只读 `scripts/release-check.mjs` 的临时 Git 仓库真实 CLI 契约：一致/不一致版本、五处声明与 `package-lock.json` 两处字段、脏工作树/已存在 tag/四项必跑命令失败聚合、JSON 参数错误、人工发布清单与授权边界，以及 fake `npm`/`uv`/`gh` 和 HEAD/refs/tags/工作树快照。 |
+| `tests/bmad-gh/release-check.test.mjs` | 只读 `scripts/release-check.mjs` 的临时 Git 仓库真实 CLI 契约：一致/不一致版本、五处声明与 `package-lock.json` 两处字段、脏工作树/已存在 tag/四项必跑命令失败聚合、默认与覆盖超时（CLI/环境变量/非法值）、JSON 参数错误、人工发布清单与授权边界，以及 fake `npm`/`uv`/`gh` 和 HEAD/refs/tags/工作树快照。 |
 
 运行单个文件：
 
