@@ -14,7 +14,7 @@ refined: true
 hitl: true
 risk: high
 remote: "https://github.com/wqwz111/bmad-gh/issues/6"
-tracker_status: backlog
+tracker_status: review
 ---
 
 # 0.2.0 发布检查清单与自动化
