@@ -1,0 +1,480 @@
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import { evaluateVersionDeclarations, parseCliArgs } from '../../scripts/release-check.mjs';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const SCRIPT = join(REPO_ROOT, 'scripts/release-check.mjs');
+const REQUIRED_COMMAND_LINES = [
+  'npm run check',
+  'npm test',
+  'uv run _bmad/scripts/resolve_config.py --project-root . --check',
+  'autopilot --check',
+];
+const SECRET_SENTINEL = 'sentinel-secret-value-12345';
+const tempDirs = [];
+
+function tempDir() {
+  const dir = mkdtempSync(join(tmpdir(), 'bmad-gh-release-check-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function writeFile(root, relativePath, content, mode) {
+  const path = join(root, relativePath);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content, mode ? { mode } : undefined);
+  if (mode) chmodSync(path, mode);
+}
+
+function json(value) {
+  return `${JSON.stringify(value, null, 2)}\n`;
+}
+
+function gitEnv() {
+  return {
+    ...process.env,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_TERMINAL_PROMPT: '0',
+  };
+}
+
+function git(repo, args) {
+  const result = spawnSync('git', args, {
+    cwd: repo,
+    env: gitEnv(),
+    encoding: 'utf8',
+  });
+  if (result.status !== 0) {
+    throw new Error(`git ${args.join(' ')} failed: ${result.stderr || result.stdout}`);
+  }
+  return result.stdout.trim();
+}
+
+function listFiles(root) {
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === '.git') continue;
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.isFile()) files.push(relative(root, path).split(/[\\/]/).join('/'));
+    }
+  };
+  walk(root);
+  return files.sort();
+}
+
+function snapshotRepo(repo) {
+  return {
+    head: git(repo, ['rev-parse', 'HEAD']),
+    refs: git(repo, ['for-each-ref', '--format=%(refname) %(objectname)']),
+    tags: git(repo, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/tags']),
+    status: git(repo, ['status', '--porcelain=v1', '--untracked-files=all']),
+    files: listFiles(repo).map((file) => ({
+      file,
+      sha256: createHash('sha256')
+        .update(readFileSync(join(repo, file)))
+        .digest('hex'),
+    })),
+  };
+}
+
+function writeFakeCommands(bin) {
+  writeFile(
+    bin,
+    'npm',
+    [
+      '#!/bin/sh',
+      'if [ -n "$BMAD_RELEASE_FAKE_LOG" ]; then printf "npm %s\\n" "$*" >> "$BMAD_RELEASE_FAKE_LOG"; fi',
+      'if [ "$BMAD_RELEASE_FAIL_NPM" = "1" ]; then',
+      '  printf "npm check failed: %s\\n" "$BMAD_RELEASE_SECRET" >&2',
+      '  exit 1',
+      'fi',
+      'exit 0',
+      '',
+    ].join('\n'),
+    0o755,
+  );
+  writeFile(
+    bin,
+    'uv',
+    [
+      '#!/bin/sh',
+      'if [ -n "$BMAD_RELEASE_FAKE_LOG" ]; then printf "uv %s\\n" "$*" >> "$BMAD_RELEASE_FAKE_LOG"; fi',
+      'if [ "$BMAD_RELEASE_FAIL_UV" = "1" ]; then',
+      '  printf "uv validation failed: %s\\n" "$BMAD_RELEASE_SECRET" >&2',
+      '  exit 1',
+      'fi',
+      'exit 0',
+      '',
+    ].join('\n'),
+    0o755,
+  );
+  writeFile(
+    bin,
+    'gh',
+    [
+      '#!/bin/sh',
+      'if [ -n "$BMAD_RELEASE_FAKE_LOG" ]; then printf "gh %s\\n" "$*" >> "$BMAD_RELEASE_FAKE_LOG"; fi',
+      'exit 1',
+      '',
+    ].join('\n'),
+    0o755,
+  );
+}
+
+function createFixture({
+  pluginVersion = '0.2.0',
+  marketplaceVersion = '0.2.0',
+  packageVersion = '0.2.0',
+  lockVersion = '0.2.0',
+  lockPackageVersion = '0.2.0',
+  bmodVersion = '0.2.0',
+  tag = '',
+  dirty = false,
+} = {}) {
+  const root = tempDir();
+  const repo = join(root, 'repo');
+  const bin = join(root, 'bin');
+  const control = join(root, 'control');
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(control, { recursive: true });
+
+  writeFakeCommands(bin);
+  writeFile(repo, '.codex-plugin/plugin.json', json({ name: 'bmad-gh', version: pluginVersion }));
+  writeFile(
+    repo,
+    '.agents/plugins/marketplace.json',
+    json({
+      name: 'bmad-gh',
+      plugins: [{ name: 'bmad-gh', version: marketplaceVersion }],
+    }),
+  );
+  writeFile(
+    repo,
+    'package.json',
+    json({ name: 'bmad-gh', version: packageVersion, scripts: { check: 'fake', test: 'fake' } }),
+  );
+  writeFile(
+    repo,
+    'package-lock.json',
+    json({
+      name: 'bmad-gh',
+      version: lockVersion,
+      lockfileVersion: 3,
+      packages: { '': { name: 'bmad-gh', version: lockPackageVersion } },
+    }),
+  );
+  writeFile(
+    repo,
+    'skills/bmod-bmad-gh/bmod.toml',
+    ['[bmod]', 'code = "bmad-gh"', `version = "${bmodVersion}"`, ''].join('\n'),
+  );
+  writeFile(
+    repo,
+    '.github/scripts/bmad-gh-autopilot.mjs',
+    [
+      "import { appendFileSync } from 'node:fs';",
+      'if (process.env.BMAD_RELEASE_FAKE_LOG) {',
+      "  appendFileSync(process.env.BMAD_RELEASE_FAKE_LOG, ['autopilot', ...process.argv.slice(2)].join(' ') + '\\n');",
+      '}',
+      "if (process.env.BMAD_RELEASE_FAIL_AUTOPILOT === '1') {",
+      "  console.error('autopilot check failed: ' + (process.env.BMAD_RELEASE_SECRET || 'none'));",
+      '  process.exit(1);',
+      '}',
+      '',
+    ].join('\n'),
+  );
+
+  git(repo, ['init', '-b', 'main']);
+  git(repo, ['add', '.']);
+  git(repo, [
+    '-c',
+    'user.name=Release Check Test',
+    '-c',
+    'user.email=release-check@example.invalid',
+    '-c',
+    'commit.gpgsign=false',
+    'commit',
+    '--quiet',
+    '-m',
+    'release check fixture',
+  ]);
+  if (tag) git(repo, ['tag', tag]);
+  if (dirty) writeFile(repo, 'dirty.txt', 'uncommitted change\n');
+
+  const logPath = join(control, 'commands.log');
+  return {
+    root,
+    repo,
+    bin,
+    logPath,
+    env: {
+      ...process.env,
+      PATH: [bin, process.env.PATH ?? ''].join(delimiter),
+      BMAD_RELEASE_FAKE_LOG: logPath,
+      BMAD_RELEASE_SECRET: SECRET_SENTINEL,
+    },
+  };
+}
+
+function runReleaseCli(fixture, args = [], env = {}) {
+  return spawnSync(process.execPath, [SCRIPT, ...args], {
+    cwd: fixture.repo,
+    env: { ...fixture.env, ...env },
+    encoding: 'utf8',
+    timeout: 20000,
+  });
+}
+
+function readCommandLog(fixture) {
+  return readFileSync(fixture.logPath, 'utf8').trim().split('\n');
+}
+
+function parseReport(result) {
+  expect(result.stdout.trim(), result.stderr).not.toBe('');
+  return JSON.parse(result.stdout);
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) rmSync(tempDirs.pop(), { recursive: true, force: true });
+});
+
+describe('release check CLI', () => {
+  it('prints usage and exit codes for --help without running checks', () => {
+    const result = spawnSync(process.execPath, [SCRIPT, '--help'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain('Usage: node scripts/release-check.mjs');
+    expect(result.stdout).toContain('--version <version>');
+    expect(result.stdout).toContain('Exit codes: 0 passed, 1 blocked');
+  });
+
+  it('passes a consistent repository using package.json as the default target and stays read-only', () => {
+    const fixture = createFixture();
+    const before = snapshotRepo(fixture.repo);
+
+    const result = runReleaseCli(fixture);
+    expect(result.status, result.stderr).toBe(0);
+    const report = parseReport(result);
+
+    expect(report).toMatchObject({
+      ok: true,
+      status: 'passed',
+      target: { version: '0.2.0', tag: 'v0.2.0' },
+      blockers: [],
+      authorization: {
+        push: 'maintainer',
+        tag: 'maintainer',
+        github_release: 'maintainer',
+      },
+      checks: {
+        versions: { ok: true, expected: '0.2.0', mismatched_files: [] },
+        worktree: { ok: true, clean: true, changes: [] },
+        tag: { ok: true, name: 'v0.2.0', exists: false },
+        required_commands: { ok: true },
+      },
+    });
+    expect(report.checks.versions.declarations).toEqual([
+      {
+        file: '.codex-plugin/plugin.json',
+        field: 'version',
+        expected: '0.2.0',
+        actual: '0.2.0',
+        ok: true,
+      },
+      {
+        file: '.agents/plugins/marketplace.json',
+        field: 'plugins[0].version',
+        expected: '0.2.0',
+        actual: '0.2.0',
+        ok: true,
+      },
+      {
+        file: 'package.json',
+        field: 'version',
+        expected: '0.2.0',
+        actual: '0.2.0',
+        ok: true,
+      },
+      {
+        file: 'package-lock.json',
+        field: 'version',
+        expected: '0.2.0',
+        actual: '0.2.0',
+        ok: true,
+      },
+      {
+        file: 'package-lock.json',
+        field: 'packages[""].version',
+        expected: '0.2.0',
+        actual: '0.2.0',
+        ok: true,
+      },
+      {
+        file: 'skills/bmod-bmad-gh/bmod.toml',
+        field: 'bmod.version',
+        expected: '0.2.0',
+        actual: '0.2.0',
+        ok: true,
+      },
+    ]);
+    expect(report.checks.required_commands.runs).toHaveLength(4);
+    expect(
+      report.checks.required_commands.runs.every(
+        (run) => run.status === 'passed' && run.exit_code === 0,
+      ),
+    ).toBe(true);
+    expect(report.release_checklist.join('\n')).toContain('push');
+    expect(report.release_checklist.join('\n')).toContain('tag');
+    expect(report.release_checklist.join('\n')).toContain('GitHub Release');
+    expect(readCommandLog(fixture)).toEqual(REQUIRED_COMMAND_LINES);
+    expect(snapshotRepo(fixture.repo)).toEqual(before);
+  });
+
+  it('blocks and lists the single file whose version declaration differs from the target', () => {
+    const fixture = createFixture({ bmodVersion: '0.2.1' });
+
+    const result = runReleaseCli(fixture, ['--version', '0.2.0']);
+    expect(result.status, result.stderr).toBe(1);
+    const report = parseReport(result);
+    expect(report.ok).toBe(false);
+    expect(report.checks.versions.mismatched_files).toEqual(['skills/bmod-bmad-gh/bmod.toml']);
+    expect(report.blockers.filter((blocker) => blocker.code === 'version_mismatch')).toEqual([
+      expect.objectContaining({
+        file: 'skills/bmod-bmad-gh/bmod.toml',
+        expected: '0.2.0',
+        actual: '0.2.1',
+      }),
+    ]);
+  });
+
+  it('reports every mismatched version declaration file and still runs all required commands', () => {
+    const fixture = createFixture({
+      pluginVersion: '0.1.0',
+      lockPackageVersion: '0.1.5',
+      bmodVersion: '0.2.1',
+    });
+
+    const result = runReleaseCli(fixture, ['--version', '0.2.0']);
+    expect(result.status, result.stderr).toBe(1);
+    const report = parseReport(result);
+    expect(report.ok).toBe(false);
+    expect(report.status).toBe('blocked');
+    expect(report.checks.versions.mismatched_files).toEqual([
+      '.codex-plugin/plugin.json',
+      'package-lock.json',
+      'skills/bmod-bmad-gh/bmod.toml',
+    ]);
+    expect(
+      report.checks.versions.declarations.find(
+        (declaration) =>
+          declaration.file === 'package-lock.json' && declaration.field === 'packages[""].version',
+      ),
+    ).toMatchObject({ expected: '0.2.0', actual: '0.1.5', ok: false });
+    expect(
+      report.blockers
+        .filter((blocker) => blocker.code === 'version_mismatch')
+        .map((blocker) => blocker.file),
+    ).toEqual(['.codex-plugin/plugin.json', 'package-lock.json', 'skills/bmod-bmad-gh/bmod.toml']);
+    expect(readCommandLog(fixture)).toEqual(REQUIRED_COMMAND_LINES);
+  });
+
+  it('aggregates dirty worktree, existing tag, and all required command failures without short-circuiting', () => {
+    const fixture = createFixture({ tag: 'v0.2.0', dirty: true });
+
+    const result = runReleaseCli(fixture, ['--version', '0.2.0'], {
+      BMAD_RELEASE_FAIL_NPM: '1',
+      BMAD_RELEASE_FAIL_UV: '1',
+      BMAD_RELEASE_FAIL_AUTOPILOT: '1',
+    });
+    expect(result.status, result.stderr).toBe(1);
+    const report = parseReport(result);
+    expect(report.ok).toBe(false);
+    expect(report.status).toBe('blocked');
+
+    const codes = report.blockers.map((blocker) => blocker.code);
+    expect(codes.filter((code) => code === 'dirty_worktree')).toHaveLength(1);
+    expect(codes.filter((code) => code === 'tag_exists')).toHaveLength(1);
+    expect(codes.filter((code) => code === 'required_check_failed')).toHaveLength(4);
+    expect(codes).not.toContain('version_mismatch');
+    expect(report.checks.worktree).toMatchObject({ ok: false, clean: false });
+    expect(report.checks.worktree.changes.some((entry) => entry.includes('dirty.txt'))).toBe(true);
+    expect(report.checks.tag).toMatchObject({ ok: false, name: 'v0.2.0', exists: true });
+    expect(report.checks.required_commands.ok).toBe(false);
+    expect(
+      report.checks.required_commands.runs.every(
+        (run) => run.status === 'failed' && run.exit_code === 1 && run.error,
+      ),
+    ).toBe(true);
+    expect(
+      report.blockers
+        .filter((blocker) => blocker.code === 'required_check_failed')
+        .every((blocker) => blocker.command && blocker.exit_code === 1 && blocker.error),
+    ).toBe(true);
+    expect(result.stdout).not.toContain(SECRET_SENTINEL);
+    expect(readCommandLog(fixture)).toEqual(REQUIRED_COMMAND_LINES);
+  });
+
+  it.each([
+    [['--unknown'], 'unknown arguments'],
+    [['--version'], '--version requires a value'],
+    [['--version', 'not-a-version'], 'invalid --version value'],
+  ])('emits a JSON error report for invalid arguments %j', (args, messagePart) => {
+    const fixture = createFixture();
+    const result = runReleaseCli(fixture, args);
+    expect(result.status, result.stderr).toBe(1);
+    const report = parseReport(result);
+    expect(report.ok).toBe(false);
+    expect(report.status).toBe('blocked');
+    expect(Array.isArray(report.blockers)).toBe(true);
+    expect(report.blockers[0]).toMatchObject({ code: 'invalid_arguments' });
+    expect(report.blockers[0].message).toContain(messagePart);
+  });
+});
+
+describe('release check pure helpers', () => {
+  it('evaluates every declaration and de-duplicates mismatched files in order', () => {
+    const result = evaluateVersionDeclarations(
+      [
+        { file: 'a.json', field: 'version', actual: '0.2.0' },
+        { file: 'b.json', field: 'version', actual: '0.1.0' },
+        { file: 'b.json', field: 'packages[""].version', actual: '0.1.1' },
+      ],
+      '0.2.0',
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      expected: '0.2.0',
+      mismatched_files: ['b.json'],
+    });
+    expect(result.declarations.every((declaration) => declaration.expected === '0.2.0')).toBe(true);
+  });
+
+  it('parses help, version, and invalid CLI arguments', () => {
+    expect(parseCliArgs(['--help'])).toEqual({ help: true });
+    expect(parseCliArgs(['--version', '0.2.0'])).toEqual({ version: '0.2.0' });
+    expect(parseCliArgs(['--version=0.2.0'])).toEqual({ version: '0.2.0' });
+    expect(() => parseCliArgs(['--version'])).toThrow('--version requires a value');
+    expect(() => parseCliArgs(['--version', 'v0.2.0'])).toThrow('invalid --version value');
+    expect(() => parseCliArgs(['--bogus'])).toThrow('unknown arguments');
+  });
+});

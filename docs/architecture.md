@@ -65,6 +65,8 @@
 - `tests/bmad-gh/autopilot-policy.test.mjs` 验证策略解析/schema、`story` intake 与空 scope、`implement_timeout_minutes`/`review_timeout_minutes` 独立预算与旧 `execution_timeout_minutes` 回退校验、`24:00` 全天与 `dates` 日期窗口、跨年/跨午夜/DST/多时区、窗口外动作、DeepSeek 峰谷与节假日规则、本仓 `auto`/`auto_merge = true` 与模板 `observe`/`auto_merge = false` 和 Codex profile 参数/配置。
 - `tests/bmad-gh/autopilot-engine.test.mjs` 验证选择优先级、blocked/after、hitl、assignee、无 scope 标签消费、并行/真实每日尝试上限（排除 `pr-*` 合成失败 marker）、租约回收、自然中文评论与静默 meta 去重、重试退避、命令授权、issue/PR 生命周期、策略 hash 变化后的 PR 所有权、auto_merge guardrails、Codex 超时进程组终止与 fake `gh`/`uv`/`codex` 端到端。
 - `tests/bmad-gh/opencode-v2-host.test.mjs` 验证 OpenCode v2 门禁的真实安装契约、session 物化后的 `/api/plugin` 与 `/api/skill` 校验、`/builtin/` 与 `skill://<id>/SKILL.md` 内置技能过滤、全部 skill 载荷、负向失败隔离、宿主版本/启动阻断、插件逐条失败隔离，以及 workflow 固定 SHA、最小权限、上传报告与 package/Biome 接入。
+- `scripts/release-check.mjs` 是只读发布前检查器：读取五处版本声明（`package-lock.json` 含两处），检查 Git 工作树与目标 `v<version>` tag，并顺序执行 `npm run check`、`npm test`、BMAD 配置校验与 Autopilot `--check`；向 stdout 输出单个 JSON（顶层含布尔 `ok` 与 `blockers`），本地与 CI 可复用同一报告契约。它不修改版本，不创建提交或 tag，不 push，也不创建 GitHub Release。
+- `tests/bmad-gh/release-check.test.mjs` 在临时 Git 仓库通过真实 CLI、fake `npm`/`uv`/`gh` 与临时 Autopilot 入口验证一致/不一致版本、多阻断聚合、JSON 参数错误与只读边界。
 
 ## GitHub Actions 分工
 

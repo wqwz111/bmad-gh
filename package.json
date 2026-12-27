@@ -23,6 +23,7 @@
   },
   "scripts": {
     "check": "biome check .",
+    "release:check": "node scripts/release-check.mjs",
     "test": "vitest run",
     "test:host-adapter": "node scripts/host-adapter-contract.mjs",
     "test:host-compat": "node scripts/host-compat-gate.mjs",
