@@ -23,6 +23,7 @@ npm ci
 | `npm run test:opencode-v2` | 在隔离环境运行真实 OpenCode v2 宿主回归门禁（0 passed / 1 failed / 2 blocked）。 |
 | `npm run test:watch` | 监听模式运行 Vitest。 |
 | `npm run check` | 运行 Biome 检查与格式校验。 |
+| `npm run release:check` | 运行只读发布前检查：版本声明、Git 工作树、目标 tag、必跑命令与 JSON 报告。 |
 
 ## 测试
 
@@ -36,6 +37,7 @@ tests/
     autopilot-policy.test.mjs   # 策略解析/校验、story 标签与执行超时、全天/日期窗口、时区、跨年、跨午夜、DST、窗口外动作与 Codex profile 构造
     autopilot-engine.test.mjs   # 选择、租约、自然中文评论、meta 去重、命令授权、生命周期、超时进程组、guardrails 与 fake gh/uv/codex 端到端
     opencode-v2-host.test.mjs   # OpenCode v2 真实安装/API 门禁、插件失败隔离、workflow 与包脚本静态契约
+    release-check.test.mjs      # 发布前检查：版本、工作树、tag、必跑命令、JSON 与只读边界
   fixtures/
     fake-opencode.mjs           # 仅用于门禁分支测试的 OpenCode CLI/HTTP 替身，不进入发布包
   packaging.test.mjs            # Codex/OpenCode v2/npm 打包、YAML 解析、宿主边界、文档与上游隔离
@@ -49,6 +51,7 @@ npx vitest run tests/bmad-gh/autopilot-engine.test.mjs
 npx vitest run tests/bmad-gh/sync-github-status.test.mjs
 npx vitest run tests/bmad-gh/skills.test.mjs
 npx vitest run tests/bmad-gh/opencode-v2-host.test.mjs
+npx vitest run tests/bmad-gh/release-check.test.mjs
 npx vitest run tests/packaging.test.mjs
 ```
 
@@ -120,6 +123,8 @@ npm run check
 仓库名、插件名、npm 包名与 `[bmod] code` 都是 `bmad-gh`。`tests/packaging.test.mjs` 与
 `tests/bmad-gh/skills.test.mjs` 会一起校验这些值。BMAD 更新检查读取 `main` 上的 `bmod.toml`，因此合并新版本后用户即可看到更新。
 
+发布前检查使用 `npm run release:check -- --version <version>` 或 `node scripts/release-check.mjs --version <version>`（未指定 `--version` 时取 `package.json` 版本）。`scripts/release-check.mjs` 只读核对上述五处版本声明（`package-lock.json` 含两处）、Git 工作树、目标 `v<version>` tag 与四项必跑命令，并向 stdout 输出单个 JSON；顶层固定含 `ok` 与 `blockers`，版本不一致时 `checks.versions.mismatched_files` 与 `blockers` 列出全部不一致文件，工作树不干净、tag 已存在或必跑命令失败也会一次列出全部阻断项。`ok: true` 只提供人工发布清单，检查器不会修改版本、提交、push、创建 tag 或 GitHub Release，本地与 CI 可复用同一 JSON 契约。
+
 ## 项目结构
 
 ```text
@@ -158,7 +163,8 @@ bmad-gh/
 ├── scripts/
 │   ├── host-adapter-contract.mjs                # 隔离 npm pack 与测试专用参考适配器契约
 │   ├── host-compat-gate.mjs                     # 合并参考适配器与 OpenCode v2 的可失败门禁输出
-│   └── opencode-v2-regression.mjs               # 隔离 npm pack 与真实 OpenCode v2 宿主回归门禁
+│   ├── opencode-v2-regression.mjs               # 隔离 npm pack 与真实 OpenCode v2 宿主回归门禁
+│   └── release-check.mjs                        # 只读发布前检查器与 JSON 报告
 ├── skills/                                      # 所有宿主共用的唯一事实源
 │   ├── bmod-bmad-gh/                            # 模块记录：bmod.toml、SKILL.md、help/routing.toml
 │   ├── bmad-gh-autopilot/
@@ -182,7 +188,8 @@ bmad-gh/
 │   ├── bmad-gh/
 │   │   ├── host-adapter.test.mjs                # 宿主契约、参考骨架与隔离包行为测试
 │   │   ├── host-compat-gate.test.mjs            # 统一门禁聚合、摘要与非零退出测试
-│   │   └── opencode-v2-host.test.mjs            # 门禁契约、失败隔离与 workflow 静态断言
+│   │   ├── opencode-v2-host.test.mjs            # 门禁契约、失败隔离与 workflow 静态断言
+│   │   └── release-check.test.mjs               # 发布前检查 CLI、阻断聚合与只读边界测试
 │   ├── fixtures/
 │   │   ├── fake-opencode.mjs                    # 仅用于门禁分支测试的 OpenCode CLI/HTTP 替身
 │   │   └── reference-host-adapter.mjs           # 测试专用、不发布的参考宿主适配器骨架
