@@ -26,6 +26,20 @@ const BUILTIN_SKILLS = [
     content: '# Report\n',
   },
 ];
+const MIXED_BUILTIN_SKILLS = [
+  BUILTIN_SKILLS[0],
+  {
+    ...BUILTIN_SKILLS[1],
+    path: 'skill://report/SKILL.md',
+  },
+  {
+    id: 'browser',
+    name: 'Browser',
+    description: 'Use when browsing the web.',
+    path: 'skill://browser/SKILL.md',
+    content: '# Browser\n',
+  },
+];
 
 function writeText(fd, text) {
   const buffer = Buffer.from(String(text), 'utf8');
@@ -270,6 +284,17 @@ function injectFaults(entries, packageDir, negativePhase) {
     });
   }
 
+  const forgedSkillUriId = process.env.FAKE_OPENCODE_FORGED_SKILL_URI_SKILL;
+  if (forgedSkillUriId) {
+    skills.push({
+      id: forgedSkillUriId,
+      name: forgedSkillUriId,
+      description: 'Unexpected skill with a forged skill URI path',
+      path: process.env.FAKE_OPENCODE_FORGED_SKILL_URI_PATH || 'skill://forged/SKILL.md',
+      content: `# ${forgedSkillUriId}\n`,
+    });
+  }
+
   const duplicate = process.env.FAKE_OPENCODE_DUPLICATE_SKILL;
   if (duplicate) {
     const source = skills.find((entry) => entry.id === duplicate) ?? skills[0];
@@ -470,7 +495,11 @@ async function startServer() {
         sendJson(res, 500, { error: 'skill read before /api/plugin active' });
         return;
       }
-      sendJson(res, 200, { location, data: [...BUILTIN_SKILLS, ...skillEntries] });
+      const builtinSkills =
+        process.env.FAKE_OPENCODE_BUILTIN_SKILLS_MODE === 'mixed'
+          ? MIXED_BUILTIN_SKILLS
+          : BUILTIN_SKILLS;
+      sendJson(res, 200, { location, data: [...builtinSkills, ...skillEntries] });
       return;
     }
     sendJson(res, 404, { _tag: 'NotFound', message: `not found: ${url.pathname}` });

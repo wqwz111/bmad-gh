@@ -769,6 +769,12 @@ describe('repository hygiene and host boundaries', () => {
       'bmad-gh-autopilot.yml',
       'DEEPSEEK_API_KEY',
       'execution_timeout_minutes',
+      'implement_timeout_minutes',
+      'review_timeout_minutes',
+      'autopilot-recovery/',
+      'finished_at',
+      'succeeded_at',
+      'high/thorough',
       'auto_merge',
     ]) {
       expect(autopilot, token).toContain(token);

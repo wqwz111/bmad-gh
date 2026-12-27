@@ -358,6 +358,26 @@ describe('OpenCode v2 host regression gate', () => {
     expect(report.checks['E01-REQ-02'].status).toBe('passed');
   }, 30000);
 
+  it('accepts legacy and v2.6.7 skill URI host builtins together', () => {
+    const result = runGate({
+      opencodeBin: makeFakeOpenCode(tempDir(), {
+        FAKE_OPENCODE_BUILTIN_SKILLS_MODE: 'mixed',
+        FAKE_OPENCODE_VERSION: '2.6.7',
+      }),
+    });
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.report).toMatchObject({
+      status: 'passed',
+      blocked: false,
+      opencode: { version: '2.6.7' },
+    });
+    expect(result.report.positive.hostBuiltinSkillIds).toEqual(['browser', 'opencode', 'report']);
+    expect(result.report.negative.hostBuiltinSkillIds).toEqual(['browser', 'opencode', 'report']);
+    expect(result.report.positive.registeredSkillIds).toEqual(EXPECTED_SKILLS);
+    expect(result.report.negative.registeredSkillIds).toEqual(EXPECTED_SKILLS);
+  }, 30000);
+
   it('compares host payloads against source SKILL.md rather than the packed artifact', async () => {
     const { runOpenCodeV2Regression } = await loadRegressionModule();
     const root = tempDir();
@@ -624,6 +644,33 @@ describe('OpenCode v2 host regression gate', () => {
       { FAKE_OPENCODE_EXTRA_BUILTIN_SEGMENT_SKILL: '1' },
       'E01-REQ-01',
       'unexpected skills: zz-builtin-segment',
+    ],
+    [
+      'forged skill URI whose authority mismatches the entry id',
+      {
+        FAKE_OPENCODE_FORGED_SKILL_URI_SKILL: 'zz-forged-skill-uri',
+        FAKE_OPENCODE_FORGED_SKILL_URI_PATH: 'skill://mismatched-owner/SKILL.md',
+      },
+      'E01-REQ-01',
+      'unexpected skills: zz-forged-skill-uri',
+    ],
+    [
+      'forged skill URI with a non-canonical traversing path',
+      {
+        FAKE_OPENCODE_FORGED_SKILL_URI_SKILL: 'zz-forged-skill-uri',
+        FAKE_OPENCODE_FORGED_SKILL_URI_PATH: 'skill://zz-forged-skill-uri/../SKILL.md',
+      },
+      'E01-REQ-01',
+      'unexpected skills: zz-forged-skill-uri',
+    ],
+    [
+      'forged skill URI with credentials and query',
+      {
+        FAKE_OPENCODE_FORGED_SKILL_URI_SKILL: 'zz-forged-skill-uri',
+        FAKE_OPENCODE_FORGED_SKILL_URI_PATH: 'skill://user@zz-forged-skill-uri/SKILL.md?download=1',
+      },
+      'E01-REQ-01',
+      'unexpected skills: zz-forged-skill-uri',
     ],
     [
       'registered skill path outside the isolated host root',

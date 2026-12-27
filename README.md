@@ -74,7 +74,7 @@ Codex CLI 和 OpenCode v2 都会把已安装的 skill 暴露为可按名称调�
 | `bmad-gh-story-sync` | 主检出、`main` | 把 GitHub 状态镜像回工单树；处理人工/外部合并后的 `done`、标签与 assignee、完成态 epic，并清理已合并 PR 对应的 worktree 和分支；Autopilot 自动合并时由同一 plan 先行回写 `done`。 |
 | `bmad-gh-story-setup-ci` | 主检出、`main` | 安装 `.github/workflows/bmad-story-sync.yml` 和同步脚本副本，让 issue 关闭时自动运行同一条同步逻辑。 |
 | `bmad-gh-story-context` | 任意工单分支上下文 | 内部解析 BMAD 路径、worktree 根目录、Sofia store 配置和分支所属工单；不直接面向用户。 |
-| `bmad-gh-autopilot` | 主检出、`main` | 内部/运行 skill：校验 `_bmad/custom/gh-autopilot.toml`，执行 plan/handle/consume/summary，管理时间窗、租约、命令授权与 PR 生命周期。 |
+| `bmad-gh-autopilot` | 主检出、`main` | 内部/运行 skill：校验 `_bmad/custom/gh-autopilot.toml`，执行 plan/handle/consume/summary，管理独立阶段预算、失败恢复分支、时间窗、租约、命令授权与 PR 生命周期。 |
 | `bmad-gh-story-setup-autopilot` | 主检出、`main` | 安装 skill：检测既有文件、处理覆盖确认、说明权限与密钥，并安装可选的 Autopilot workflow、脚本和策略模板。 |
 
 工作树分支统一使用 `story/<ticket_key>`。常规工单的 `<ticket_key>` 为 `<ref>-<slug>`（例如 `1.2-remove-from-cart`）；按文件名命名的 backlog 工单可直接使用文件 stem（例如 `bug-login-crash`）。

@@ -29,3 +29,11 @@ title = "Autopilot 自动合并闭环可靠性"
 description = "以可靠的事件触发、短暂的 plan 互斥和合并后同运行回写，让 CI 绿灯后的受控自动合并与工单完成形成可恢复闭环。"
 covers = ["CAP-4"]
 okrs = ["OKR-4"]
+
+[[epic]]
+id = 5
+slug = "epic-autopilot-runtime-reliability"
+title = "Autopilot 长任务执行与失败恢复"
+description = "以独立阶段时间预算、准确的时间报告、受控 WIP 现场恢复和单次独立多代理评审，让复杂工单不因共享预算或重复评审超时丢失进度。"
+covers = ["CAP-5"]
+okrs = ["OKR-5"]

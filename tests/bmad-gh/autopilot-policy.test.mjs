@@ -202,7 +202,9 @@ describe('autopilot policy schema', () => {
     expect(loaded.policy.consume.max_parallel).toBe(3);
     expect(loaded.policy.consume.max_daily_runs).toBe(20);
     expect(loaded.policy.consume.lease_ttl_minutes).toBe(180);
-    expect(loaded.policy.consume.execution_timeout_minutes).toBe(120);
+    expect(loaded.policy.consume.implement_timeout_minutes).toBe(90);
+    expect(loaded.policy.consume.review_timeout_minutes).toBe(60);
+    expect(loaded.policy.consume.execution_timeout_minutes).toBe(45);
     expect(loaded.policy.consume.ci_timeout_minutes).toBe(60);
     expect(loaded.policy.models.profiles.deepseek).toMatchObject({
       provider: 'deepseek',
@@ -364,7 +366,9 @@ describe('autopilot policy schema', () => {
     expect(repository.policy.consume.max_parallel).toBe(3);
     expect(repository.policy.consume.max_daily_runs).toBe(20);
     expect(repository.policy.consume.lease_ttl_minutes).toBe(180);
-    expect(repository.policy.consume.execution_timeout_minutes).toBe(120);
+    expect(repository.policy.consume.implement_timeout_minutes).toBe(90);
+    expect(repository.policy.consume.review_timeout_minutes).toBe(60);
+    expect(repository.policy.consume.execution_timeout_minutes).toBe(45);
     expect(repository.policy.consume.ci_timeout_minutes).toBe(60);
     expect({
       ...repository.policy,
@@ -383,11 +387,13 @@ describe('autopilot policy schema', () => {
     expect(computePolicyHash(loaded.policy)).toBe(loaded.hash);
   });
 
-  it('validates consume execution timeout as a positive integer below the lease TTL', () => {
+  it('validates independent stage budgets, legacy fallback, and lease TTL bounds', () => {
     const omitted = validatePolicy(basePolicy());
     expect(omitted.consume.execution_timeout_minutes).toBe(45);
+    expect(omitted.consume.implement_timeout_minutes).toBe(45);
+    expect(omitted.consume.review_timeout_minutes).toBe(45);
 
-    const custom = validatePolicy({
+    const legacy = validatePolicy({
       ...basePolicy(),
       consume: {
         ...basePolicy().consume,
@@ -395,57 +401,77 @@ describe('autopilot policy schema', () => {
         execution_timeout_minutes: 120,
       },
     });
-    expect(custom.consume.lease_ttl_minutes).toBe(180);
-    expect(custom.consume.execution_timeout_minutes).toBe(120);
+    expect(legacy.consume.execution_timeout_minutes).toBe(120);
+    expect(legacy.consume.implement_timeout_minutes).toBe(120);
+    expect(legacy.consume.review_timeout_minutes).toBe(120);
 
-    for (const invalid of [0, -5, 1.5, '120']) {
-      expectPolicyError(
-        {
-          ...basePolicy(),
-          consume: { ...basePolicy().consume, execution_timeout_minutes: invalid },
-        },
-        /execution_timeout_minutes.*positive integer/i,
-      );
-    }
-    expectPolicyError(
-      {
-        ...basePolicy(),
-        consume: {
-          ...basePolicy().consume,
-          lease_ttl_minutes: 45,
-          execution_timeout_minutes: 45,
-        },
-      },
-      /execution_timeout_minutes.*lease_ttl_minutes/i,
-    );
-    expectPolicyError(
-      {
-        ...basePolicy(),
-        consume: {
-          ...basePolicy().consume,
-          lease_ttl_minutes: 30,
-        },
-      },
-      /execution_timeout_minutes.*lease_ttl_minutes/i,
-    );
-  });
-
-  it('keeps the execution timeout strictly below the extended lease TTL', () => {
-    const boundary = validatePolicy({
+    const independent = validatePolicy({
       ...basePolicy(),
       consume: {
         ...basePolicy().consume,
-        lease_ttl_minutes: 121,
-        execution_timeout_minutes: 120,
+        lease_ttl_minutes: 180,
+        implement_timeout_minutes: 90,
+        review_timeout_minutes: 60,
       },
     });
-    expect(boundary.consume.lease_ttl_minutes).toBe(121);
-    expect(boundary.consume.execution_timeout_minutes).toBe(120);
+    expect(independent.consume.implement_timeout_minutes).toBe(90);
+    expect(independent.consume.review_timeout_minutes).toBe(60);
 
-    for (const [leaseTtlMinutes, executionTimeoutMinutes] of [
-      [120, 120],
-      [180, 180],
-      [180, 181],
+    const mixed = validatePolicy({
+      ...basePolicy(),
+      consume: {
+        ...basePolicy().consume,
+        lease_ttl_minutes: 180,
+        execution_timeout_minutes: 120,
+        implement_timeout_minutes: 75,
+      },
+    });
+    expect(mixed.consume.implement_timeout_minutes).toBe(75);
+    expect(mixed.consume.review_timeout_minutes).toBe(120);
+
+    const shortLegacy = validatePolicy({
+      ...basePolicy(),
+      consume: {
+        ...basePolicy().consume,
+        lease_ttl_minutes: 30,
+        execution_timeout_minutes: 20,
+      },
+    });
+    expect(shortLegacy.consume.implement_timeout_minutes).toBe(20);
+    expect(shortLegacy.consume.review_timeout_minutes).toBe(20);
+
+    const explicitShortLease = validatePolicy({
+      ...basePolicy(),
+      consume: {
+        ...basePolicy().consume,
+        lease_ttl_minutes: 40,
+        implement_timeout_minutes: 20,
+        review_timeout_minutes: 10,
+      },
+    });
+    expect(explicitShortLease.consume.execution_timeout_minutes).toBe(45);
+    expect(explicitShortLease.consume.implement_timeout_minutes).toBe(20);
+    expect(explicitShortLease.consume.review_timeout_minutes).toBe(10);
+
+    for (const field of [
+      'execution_timeout_minutes',
+      'implement_timeout_minutes',
+      'review_timeout_minutes',
+    ]) {
+      for (const invalid of [0, -5, 1.5, '120']) {
+        expectPolicyError(
+          {
+            ...basePolicy(),
+            consume: { ...basePolicy().consume, [field]: invalid },
+          },
+          new RegExp(`${field}.*positive integer`, 'i'),
+        );
+      }
+    }
+    for (const [field, leaseTtlMinutes, value] of [
+      ['execution_timeout_minutes', 45, 45],
+      ['implement_timeout_minutes', 60, 60],
+      ['review_timeout_minutes', 60, 61],
     ]) {
       expectPolicyError(
         {
@@ -453,10 +479,52 @@ describe('autopilot policy schema', () => {
           consume: {
             ...basePolicy().consume,
             lease_ttl_minutes: leaseTtlMinutes,
-            execution_timeout_minutes: executionTimeoutMinutes,
+            [field]: value,
           },
         },
-        /execution_timeout_minutes.*lease_ttl_minutes/i,
+        new RegExp(`${field}.*lease_ttl_minutes`, 'i'),
+      );
+    }
+    expectPolicyError(
+      {
+        ...basePolicy(),
+        consume: { ...basePolicy().consume, lease_ttl_minutes: 30 },
+      },
+      /execution_timeout_minutes.*lease_ttl_minutes/i,
+    );
+  });
+
+  it('keeps each stage budget strictly below the extended lease TTL', () => {
+    const boundary = validatePolicy({
+      ...basePolicy(),
+      consume: {
+        ...basePolicy().consume,
+        lease_ttl_minutes: 121,
+        execution_timeout_minutes: 120,
+        implement_timeout_minutes: 120,
+        review_timeout_minutes: 120,
+      },
+    });
+    expect(boundary.consume.lease_ttl_minutes).toBe(121);
+    expect(boundary.consume.execution_timeout_minutes).toBe(120);
+    expect(boundary.consume.implement_timeout_minutes).toBe(120);
+    expect(boundary.consume.review_timeout_minutes).toBe(120);
+
+    for (const [field, leaseTtlMinutes, stageTimeoutMinutes] of [
+      ['execution_timeout_minutes', 120, 120],
+      ['implement_timeout_minutes', 180, 180],
+      ['review_timeout_minutes', 180, 181],
+    ]) {
+      expectPolicyError(
+        {
+          ...basePolicy(),
+          consume: {
+            ...basePolicy().consume,
+            lease_ttl_minutes: leaseTtlMinutes,
+            [field]: stageTimeoutMinutes,
+          },
+        },
+        new RegExp(`${field}.*lease_ttl_minutes`, 'i'),
       );
     }
   });

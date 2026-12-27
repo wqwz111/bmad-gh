@@ -106,7 +106,7 @@ BMAD v7 通过 skill 名称调用能力；不同宿主可使用 `/skill`、`$ski
 - 涉及权限、CI/workflow、发布或清理逻辑、共享 skill/跨目录契约、Autopilot 策略/调度/租约/命令授权/密钥/路径 guardrails/自动合并/PR 生命周期、迁移或安全变更时使用 `review=high`。
 - BMAD v7.2.1 与当前 Story Build/Autopilot 的 `bmad-build` 路径只接受 `none|quick|thorough|auto`；不要向 `bmad-build` 传 `medium`/`high`，按风险选用 `quick` 或 `thorough`。
 - `bmad-gh-story-review` 调用 `bmad-code-review` 时不会自动提高 review depth；高风险 PR 必须使用 `review=high` 或等价的 thorough 配置。
-- `gh-autopilot.toml` 不设置 review depth。Autopilot 的 implement/review 两阶段由代理独立执行 review，策略只通过 `models.roles`/`models.profiles` 选择模型 profile。
+- `gh-autopilot.toml` 不设置 review depth。Autopilot 的 implement 阶段只计划、实现、验证并跳过 `bmad-build` 的完整评审；专门的 review 阶段使用 `bmad-code-review` high/thorough 执行一次独立多代理评审，策略只通过 `models.roles`/`models.profiles` 选择模型 profile。两阶段都不得关闭 Codex subagent 或多代理能力。
 - `bmad-agent-dev auto` 正常停在 `built`；端到端无人交付由 Autopilot 的 `auto_merge`、同运行关闭关联 issue 与 `done` 回写完成，人工或外部关闭仍由 Story Sync 同步，自主执行前提与人工闸门遵循其发行参考。
 
 ## 工单、Issue 与 PR 跟踪
