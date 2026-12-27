@@ -68,7 +68,7 @@ npx vitest run tests/bmad-gh/autopilot-policy.test.mjs tests/bmad-gh/autopilot-e
 
 ## 版本号一致性与 0.x 语义化
 
-当前版本是 `0.1.0`。仓库内五处版本声明文件必须保持同一版本：
+当前版本是 `0.2.0`。仓库内五处版本声明文件必须保持同一版本：
 
 - `.codex-plugin/plugin.json` 的 `version`
 - `.agents/plugins/marketplace.json` 中 `plugins[0].version`
