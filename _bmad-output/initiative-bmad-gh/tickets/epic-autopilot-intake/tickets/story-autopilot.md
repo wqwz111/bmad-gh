@@ -7,7 +7,7 @@ after: []
 hitl: false
 tracker_id: "31"
 remote: "https://github.com/wqwz111/bmad-gh/issues/31"
-tracker_status: backlog
+tracker_status: in-progress
 ---
 
 # Autopilot 阶段预算、准确时间与失败现场恢复
