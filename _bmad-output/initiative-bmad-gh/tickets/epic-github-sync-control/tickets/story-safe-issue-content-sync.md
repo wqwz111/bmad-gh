@@ -14,7 +14,7 @@ refined: true
 hitl: true
 risk: high
 remote: "https://github.com/wqwz111/bmad-gh/issues/39"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # 本地工单标题正文安全同步与冲突检测

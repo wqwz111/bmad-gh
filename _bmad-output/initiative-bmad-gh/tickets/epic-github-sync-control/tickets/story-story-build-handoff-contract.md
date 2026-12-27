@@ -14,7 +14,7 @@ refined: true
 hitl: true
 risk: high
 remote: "https://github.com/wqwz111/bmad-gh/issues/40"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # Story Build 显式交接所有权与交付集成
