@@ -7,7 +7,7 @@ after: []
 hitl: false
 tracker_id: "38"
 remote: "https://github.com/wqwz111/bmad-gh/issues/38"
-tracker_status: in-progress
+tracker_status: backlog
 ---
 
 # 共享 GitHub 原子 CLI 与手动 PR CI 检查
