@@ -6,14 +6,16 @@
 
 1. **先读 diff 和测试**：查看相对基线的完整 diff、未跟踪任务文件、受影响调用方和新增/修改的测试；先理解行为变化，再看作者说明。
 2. **确认检查证据**：核对 `npm run check`、`npm test`、BMAD v7 validators、`resolve_config.py --check`、`resolve_customization.py --check` 的真实命令和退出结果。测试必须真实通过；未运行的检查必须标记为未验证，不能用静态阅读代替。
-3. **检查可复现缺陷**：对每个发现给出文件/行号、触发条件、影响和最小修复；区分已确认（CONFIRMED）、合理待证（PLAUSIBLE）与已驳回（REFUTED）。
-4. **查看覆盖缺口**：确认评审人实际检查了哪些文件、调用方和边界；缺失的必需视角不能以“未发现问题”代替。
+3. **核对固定 TEA gate**：确认 story result/plan 与 PR 正文记录了 `bmad-tea-test-design`、`bmad-tea-automate`/TDD、`bmad-tea-test-review` 与 `bmad-tea-trace` 的结果；test-review `Recommendation` 为 `Approve` 或 `Approve with Comments`，trace `gate-decision-*.json` 为 `PASS`，同一 run 的 matrix 与 summary 产物存在，CONFIRMED 缺口已修复并重跑验证。缺失、失败或未运行必须 fail-closed/blocked，不能把未运行当通过，也不能自动接受无人值守 waiver。
+4. **检查可复现缺陷**：对每个发现给出文件/行号、触发条件、影响和最小修复；区分已确认（CONFIRMED）、合理待证（PLAUSIBLE）与已驳回（REFUTED）。
+5. **查看覆盖缺口**：确认评审人实际检查了哪些文件、调用方和边界；缺失的必需视角不能以“未发现问题”代替。
 
 ## 核心评审标准
 
 - **版本一致性**：当前版本在所有版本声明中一致，包括 `.codex-plugin/plugin.json`、`.agents/plugins/marketplace.json`、`package.json`、`package-lock.json` 与 `skills/bmod-bmad-gh/bmod.toml`；不得混入过期版本。
 - **宿主边界**：`skills/` 是唯一事实源；新宿主适配器必须复用 `host-adapter-contract.mjs` 的发现、解析、注册转换与失败隔离契约；Codex 清单、OpenCode v2 adapter 和 BMAD 模块不得复制或分叉 skill 内容；`tests/fixtures/reference-host-adapter.mjs` 保持测试专用且不进入 npm 包；不得残留旧宿主标记或旧调用语法。
 - **共享场景与自主执行参考**：可分发 BMAD 场景规范以 `skills/bmad-gh-story-context/references/bmad-scenarios.md` 为准，`docs/guides/bmad-scenarios.md` 只保留人读入口；Autopilot 自主执行前提、HITL 与人工闸门以 `skills/bmad-gh-autopilot/references/autonomy-model.md` 为准。核对场景名称、版本映射、review 默认、规则模板与模板保守默认一致，且文档和 skills 不残留按编号划分任务的旧表述。
+- **固定 TEA 门禁**：TEA 4.10.3 是仓库工作流硬门槛，不得描述为按需建议。Story Build、Story Open PR/Review 与 Autopilot consume 必须在实现前产出/更新 `{test_artifacts}/test-design/` 最终测试设计，按 `bmad-tea-automate` red/expand 或等价 TDD RED→GREEN 补齐测试，并在 PR 前完成 `bmad-tea-test-review` 与 `bmad-tea-trace`；所有产物只写配置的 `{test_artifacts}` 的独立产物根下，且真实路径不能逃逸 worktree。核验 CONFIRMED 缺口已修复重跑、两处 Recommendation 一致、TEA `target.id=story_id` 且 `runKey=story-<story_key>`、trace `PASS`/`COLLECTED`/`source_sha=HEAD`/无 blockers、PR 正文证据、产物无已知密钥、失败时 fail-closed 且不推送 story 或恢复分支。手工路径必须运行 `skills/bmad-gh-story-context/scripts/validate-tea-gate.mjs`；只有人工流程中维护者显式 waiver、结构化记录原因/批准人/日期/范围后才可带 `--allow-manual-waiver` 通过，Autopilot 始终拒绝 `WAIVED`。
 - **中文文档与产物**：新增或修改的仓库文档、spec、plan、review 记录和 result 文档使用简体中文；代码、命令、标识符、路径、分支名、标签名和提交类型前缀保持原文。
 - **上游引用泄漏**：除 README 中受测试约束的参考章节外，production files 与新增文档不得出现原始上游仓库、原参考作者或通用仓库所有者占位符。
 - **Story Sync 与 CI**：`.github/workflows/bmad-story-sync.yml` 与 `.github/scripts/bmad-story-sync.mjs` 必须和 `skills/bmad-gh-story-sync/` 内模板/脚本逐字节一致；workflow 只在 `issues` 的 `closed` 事件且 `state_reason == 'completed'` 时运行，权限包含 `contents: write`、`issues: write`、`pull-requests: read`；与 `.github/workflows/ci.yml` 使用相同 `setup-uv` 固定提交。`.github/workflows/ci.yml` 的 push 与 pull_request 分支过滤必须是 `['**']`，确保 `story/*` 等带 `/` 分支触发主 CI `check`，且不得借此改变既有 action pin、权限或检查内容。

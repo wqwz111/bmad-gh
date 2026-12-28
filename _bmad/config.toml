@@ -11,6 +11,8 @@ repo_topology = "monorepo"
 [modules.bmad-gh]
 worktree_root = "{project-root}/../bmad-gh-worktrees"
 
+# 固定测试治理门禁：Story Build、Story Review/Open PR 与 Autopilot consume 均按此 test_artifacts
+# 执行 TEA 测试设计、自动化、test-review 与 AC/REQ trace；缺失、失败或无法满足 gate 时不得静默跳过。
 [modules.tea]
 test_artifacts = "{project-root}/_bmad-output/test-artifacts"
 tea_use_playwright_utils = "true"

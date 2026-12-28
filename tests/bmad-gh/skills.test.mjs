@@ -429,6 +429,15 @@ describe('shared steps live in one skill', () => {
       '`[stories] source = "tickets"`',
       'worktree isolation',
       'bmad-code-review',
+      'bmad-tea-test-design',
+      'bmad-tea-automate',
+      'bmad-tea-test-review',
+      'bmad-tea-trace',
+      '{test_artifacts}',
+      'gate-decision',
+      'CONFIRMED',
+      'fail-closed',
+      'waiver',
       'bmad-project-context',
       'bmad-walkthrough',
       'bmad-deep-recon',
@@ -649,7 +658,7 @@ describe('workflow skill safety contracts', () => {
     const review = skillText('bmad-gh-story-review');
     expect(review).toContain('state is not `OPEN`');
     expect(review).toContain('git status --porcelain');
-    expect(review).toContain('If only `{plan_file}` changed');
+    expect(review).toContain('如果只有 `{plan_file}` 改变');
     expect(review).not.toContain('sole reviewer');
     expect(review).toContain('Review is completed by the agent independently');
     expect(review).toContain('high review depth');
@@ -821,7 +830,7 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       '`bmad-code-review`',
       'high/thorough',
       '`models.roles`/`models.profiles`',
-      'issue → consume → build → review → PR → CI 绿灯 → auto_merge → 关闭关联 issue 并回写 done',
+      'issue → consume → TEA test-design → implement (TEA automate/TDD) → code review → TEA test-review + trace → PR → CI 绿灯 → auto_merge → 关闭关联 issue 并回写 done',
       'hitl=false',
       'auto_merge = true',
       'require_ci_green = true',
@@ -1330,9 +1339,173 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     const consume = template.split(/^\s{2}consume:\s*$/m)[1] ?? '';
     expect(consume).toContain('npm install --global @openai/codex@0.180.0');
     expect(consume).toContain('bmad-method@7.2.1');
+    expect(consume).toContain('codex plugin marketplace add bmad-code-org/bmad-plugins');
+    expect(consume).toContain('--ref 5017d550e88fd046e4401d56c9d8aaa18967eec3');
+    expect(consume).toContain('codex plugin add bmad-tea@bmad');
     expect(consume).toContain('codex plugin marketplace add wqwz111/bmad-gh');
     expect(consume).toContain('--ref a0e9579778a1f5f4a7d0abe9f07f6e523ec0e91b');
     expect(consume).toContain('codex plugin add bmad-gh@bmad-gh');
+  });
+
+  it('executes pinned TEA installation in the consume job before bmad-gh', () => {
+    const root = mkdtempSync(join(tmpdir(), 'bmad-autopilot-install-'));
+    try {
+      const bin = join(root, 'bin');
+      const log = join(root, 'tool-calls.log');
+      mkdirSync(bin, { recursive: true });
+      for (const tool of ['npm', 'npx', 'codex']) {
+        const body =
+          tool === 'npx'
+            ? `#!/bin/sh
+printf 'npx %s\\n' "$*" >> "$FAKE_TOOL_LOG"
+mkdir -p "$RUNNER_TEMP/bmad-project/.agents/skills/bmad"
+printf -- '---\\nname: bmad\\n---\\n' > "$RUNNER_TEMP/bmad-project/.agents/skills/bmad/SKILL.md"
+`
+            : `#!/bin/sh
+printf '${tool} %s\\n' "$*" >> "$FAKE_TOOL_LOG"
+`;
+        writeFileSync(join(bin, tool), body, { mode: 0o755 });
+        chmodSync(join(bin, tool), 0o755);
+      }
+      const scriptPath = join(root, 'install-tools.sh');
+      writeFileSync(scriptPath, stepRunScript(template, 'Install Codex CLI, BMAD v7, and bmad-gh'));
+      const result = spawnSync('bash', ['-e', scriptPath], {
+        cwd: root,
+        env: {
+          ...process.env,
+          PATH: [bin, process.env.PATH].join(delimiter),
+          RUNNER_TEMP: root,
+          CODEX_HOME: join(root, 'codex-home'),
+          FAKE_TOOL_LOG: log,
+        },
+        encoding: 'utf-8',
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const calls = readFileSync(log, 'utf-8').trim().split('\n');
+      expect(calls).toContain('npm install --global @openai/codex@0.180.0');
+      expect(calls.some((line) => line.startsWith('npx --yes bmad-method@7.2.1 install'))).toBe(
+        true,
+      );
+      const teaMarketplace = calls.indexOf(
+        'codex plugin marketplace add bmad-code-org/bmad-plugins --ref 5017d550e88fd046e4401d56c9d8aaa18967eec3',
+      );
+      const teaPlugin = calls.indexOf('codex plugin add bmad-tea@bmad --json');
+      const ghMarketplace = calls.findIndex((line) =>
+        line.startsWith('codex plugin marketplace add wqwz111/bmad-gh --ref '),
+      );
+      const ghPlugin = calls.indexOf('codex plugin add bmad-gh@bmad-gh --json');
+      expect(teaMarketplace).toBeGreaterThan(-1);
+      expect(teaPlugin).toBeGreaterThan(teaMarketplace);
+      expect(ghMarketplace).toBeGreaterThan(teaPlugin);
+      expect(ghPlugin).toBeGreaterThan(ghMarketplace);
+      expect(existsSync(join(root, 'codex-home/skills/bmad/SKILL.md'))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('wires the fixed TEA gates into every Story Build, PR review, and Autopilot instruction', () => {
+    const skillText = (skill) => readFileSync(join(SKILLS_ROOT, skill, 'SKILL.md'), 'utf-8');
+    const storyBuild = skillText('bmad-gh-story-build');
+    for (const token of [
+      'bmad-tea-test-design',
+      'bmad-tea-automate',
+      'red',
+      'expand',
+      'TDD RED→GREEN',
+      'bmad-tea-test-review',
+      'bmad-tea-trace',
+      'CONFIRMED',
+      'gate-decision',
+      'waiver',
+      'fail-closed',
+      '{test_artifacts}',
+      '实现前测试设计',
+      'validate-tea-gate.mjs',
+      '--allow-manual-waiver',
+    ]) {
+      expect(storyBuild, token).toContain(token);
+    }
+
+    const openPr = skillText('bmad-gh-story-open-pr');
+    for (const token of [
+      'TEA Gate',
+      '## TEA Gate',
+      'bmad-tea-test-review',
+      'bmad-tea-trace',
+      'PASS',
+      'waiver',
+      'HALT',
+      '固定 TEA gate',
+      'validate-tea-gate.mjs',
+      '--allow-manual-waiver',
+    ]) {
+      expect(openPr, token).toContain(token);
+    }
+
+    const storyReview = skillText('bmad-gh-story-review');
+    for (const token of [
+      'bmad-tea-test-review',
+      'bmad-tea-trace',
+      'CONFIRMED',
+      '## TEA Gate',
+      'fail-closed',
+      '固定 TEA gate',
+      'validate-tea-gate.mjs',
+      '--allow-manual-waiver',
+    ]) {
+      expect(storyReview, token).toContain(token);
+    }
+
+    const autopilot = skillText('bmad-gh-autopilot');
+    const autonomy = readFileSync(
+      join(SKILLS_ROOT, 'bmad-gh-autopilot/references/autonomy-model.md'),
+      'utf-8',
+    );
+    for (const document of [autopilot, autonomy]) {
+      for (const token of [
+        'bmad-tea-test-design',
+        'bmad-tea-automate',
+        'bmad-tea-test-review',
+        'bmad-tea-trace',
+        'modules.tea.test_artifacts',
+        'gate-decision',
+        'tea_gate_failed',
+        'fail-closed',
+        '4.10.3',
+        'bmod-tea',
+        'source_sha',
+        'COLLECTED',
+        'blockers',
+        'symlink',
+      ]) {
+        expect(document, token).toContain(token);
+      }
+    }
+
+    const context = skillText('bmad-gh-story-context');
+    expect(context).toContain('modules.tea.test_artifacts');
+    expect(context).toContain('{test_artifacts}');
+    expect(context).toContain('{tea_status}');
+    expect(context).toContain('该目录专用于');
+
+    for (const relativePath of [
+      'AGENTS.md',
+      '_bmad/custom/rules.toml',
+      'skills/bmad-gh-story-context/references/rules-template.toml',
+      'skills/bmad-gh-story-context/references/bmad-scenarios.md',
+      'docs/reference/configuration.md',
+      'docs/glossary.md',
+    ]) {
+      const content = readFileSync(join(REPO_ROOT, relativePath), 'utf-8');
+      expect(content, `${relativePath} manual-only waiver`).toContain('人工流程');
+      expect(content, `${relativePath} Autopilot WAIVED`).toMatch(
+        /Autopilot[^\n]*(?:WAIVED|waiver)|(?:WAIVED|waiver)[^\n]*Autopilot/,
+      );
+    }
+    const gettingStarted = readFileSync(join(REPO_ROOT, 'docs/guides/getting-started.md'), 'utf-8');
+    expect(gettingStarted).toContain('--ref 5017d550e88fd046e4401d56c9d8aaa18967eec3');
+    expect(gettingStarted).toContain('4.10.3');
   });
 
   it('installs repository dependencies after tool setup and before consume, with safe lockfile and failure handling', () => {

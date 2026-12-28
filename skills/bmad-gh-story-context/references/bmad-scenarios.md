@@ -12,6 +12,18 @@ BMAD v7 通过 skill 名称调用能力；不同宿主可使用 `/skill`、`$ski
 - BMAD v7.2.1 的 `bmad-code-review` 只接受 `quick|thorough` 且默认 `thorough`；BMAD v7.3+ 才使用 `low|medium|high` 且默认 `medium`。
 - 在 Story Build/Autopilot 的 `bmad-build` 路径上按风险选择 `quick` 或 `thorough`。字面 `review=medium` 是本仓对 BMAD v7.3+ `bmad-agent-dev`/`bmad-code-review` 的策略默认口径；高风险时使用 `review=high`，或切换到支持该级别的入口。`bmad-gh-story-review` 调用的 `bmad-code-review` 不会自动把默认 `medium` 提升为 `high`，高风险变更必须确保 high 或对应的 thorough 级评审。
 
+## 固定 TEA 测试门禁
+
+BMAD 可选模块 TEA（`bmad-tea@bmad` 4.10.3）在 bmad-gh 中是**固定工作流门禁**，不是按需建议。凡通过 Story Build、Story Open PR、Story Review、独立 ticket 或 Autopilot consume 实现并交付，都必须执行以下路径。只有不进入这些流程的纯配置/文档小改可直接编辑；由上述流程交付的文档型工单同样执行固定门禁或人工流程显式 waiver。
+
+1. **实现前测试设计**：必须调用 `bmad-tea-test-design`（或当前 TEA 官方等价入口），基于 story/所属 epic 的验收条件、需求、约束、风险与测试范围产出或更新测试设计。产物写入 `_bmad/config.toml` 的 `[modules.tea]` 所配置的 `{test_artifacts}`（例如 `test-design/test-design-epic-{epic_num}.md` 或系统级官方产物），不得混入源码目录。
+2. **实现与自动化**：按测试设计使用 `bmad-tea-automate` 的 red 模式在实现前生成验收测试，或用 expand 模式补齐覆盖，或执行等价的 TDD RED→GREEN。不得跳过、禁用或弱化断言。
+3. **PR 前双重 gate**：打开或更新 PR 前必须运行 `bmad-tea-test-review` 检查测试质量并运行 `bmad-tea-trace` 确认 AC/REQ 覆盖；必须修复所有 CONFIRMED 缺口、重跑验证并重跑两个 gate，直到 test-review 的 Recommendation 为 `Approve` 或 `Approve with Comments`，且 trace 的 `gate-decision-*.json` 为 `PASS`（同时存在同一 run 的矩阵与 `e2e-trace-summary-*.json`）。
+4. **证据**：在 story result/plan 与 PR 正文记录简洁的简体中文 `## TEA Gate` 结论与执行证据（测试设计、test-review、trace/gate-decision、修复与重跑结果、产物路径）；不得写入内部密钥。
+5. **fail-closed 与 waiver**：TEA 未安装、未配置、执行失败、产物缺失或 gate 未满足时，不得静默跳过或把未运行当通过；必须 fail-closed/blocked 并记录具体原因。人工流程中只有维护者显式 waiver，并把原因、批准人、日期、范围与证据记录在 story result/plan 与 PR 正文后才可继续；Autopilot 无人值守路径始终 fail-closed，不自动接受 `WAIVED`。
+6. **TEA 路由**：需要 NFR 证据、测试框架/CI 或行为评估的工作，分别按风险与测试设计调用 `bmad-tea-nfr`、`bmad-tea-framework` 或 `bmad-tea-evaluate`，不得用普通单元测试替代要求的门禁。
+7. **消费仓库前提**：使用 bmad-gh 的仓库须安装 TEA 4.10.3 并配置 `[modules.tea].test_artifacts`。缺少 TEA 时 fail-closed/blocked；人工路径可由维护者显式 waiver 并记录，Autopilot 不接受 waiver。Autopilot workflow 固定安装 TEA 4.10.3，但不会替消费仓库伪造配置或跳过门禁。
+
 ## 场景判定
 
 ### 配置与文档小改
@@ -39,7 +51,7 @@ BMAD v7 通过 skill 名称调用能力；不同宿主可使用 `/skill`、`$ski
 
 1. **Sofia 建 standalone backlog ticket**：调用 `bmad-agent-po`（Sofia），在 `_bmad-output/backlog/` 创建 `story-<slug>.md` 或 `bug-<slug>.md`，写清验收条件、风险、依赖与 `refined: true`。standalone ticket 不虚构 Epic 父项。
 2. **发布 GitHub Issue**：由 Sofia（`bmad-agent-po`）配置 GitHub Issues store 并发布该 backlog ticket；store 尚未配置时先执行 GitHub Issues store setup。`bmad-gh-story-init` 面向 active initiative 工单树，不是纯 backlog 的初始化/发布路径。Issue 带类型标签（如 `story`/`bug`）和 `backlog` 状态，工单写回 `tracker_id` 与 `remote`。
-3. **构建与 PR**：运行 `bmad-gh-story-build`，指定 backlog 文件名/工单或选择下一个就绪项。它同步状态、领取 Issue、创建或复用 `story/<ticket_key>` worktree，调用 `bmad-build`（BMAD v7.3 中为兼容别名；新入口为 `bmad-agent-dev`）完成实现与内置评审，再自动调用 `bmad-gh-story-open-pr` 推送分支、创建 PR、写入 `Closes #N` 并把 Issue 移到 `review`。
+3. **构建与 PR**：运行 `bmad-gh-story-build`，指定 backlog 文件名/工单或选择下一个就绪项。它同步状态、领取 Issue、创建或复用 `story/<ticket_key>` worktree，先完成固定 TEA 测试设计，再调用 `bmad-build`（BMAD v7.3 中为兼容别名；新入口为 `bmad-agent-dev`）完成实现与内置评审，并在 PR 前完成 `bmad-tea-test-review` 与 `bmad-tea-trace`、修复 CONFIRMED 缺口并记录结果；随后自动调用 `bmad-gh-story-open-pr` 推送分支、创建 PR、写入 `Closes #N` 并把 Issue 移到 `review`。
 4. **按需检查 CI 与追加评审**：需要当前 PR 的 CI 状态或失败摘要时运行 `bmad-gh-story-pr-check`；它复用 `bmad-gh-github-ops` 的共享模块，输出 `green|pending|failed|timeout|no-checks`，默认不长时间阻塞，`no-checks` 不得当绿灯。需要第二轮代码意见时再运行 `bmad-gh-story-review`。
 5. **合并后同步**：PR 合并并关闭 Issue 后，运行本地 `bmad-gh-story-sync` 把工单标为 `done`，并清理本机已合并 PR 对应的 worktree 与分支。Story Sync CI 只回写 completed 关闭的工单状态并提交，不清理开发机 worktree；需要本地清理时在主检出再运行 `bmad-gh-story-sync`。
 
@@ -54,7 +66,7 @@ BMAD v7 通过 skill 名称调用能力；不同宿主可使用 `/skill`、`$ski
 
 1. **规划**：调用 `bmad-agent-po`（Sofia）创建 `epic-<slug>/` 或 `initiative-<slug>/`，维护 requirements、invariants、`tickets.toml`、依赖、顺序、风险与 `hitl`。需要产品、UX 或架构输入时，分别先调用 John（`bmad-agent-pm`）、Sally（`bmad-agent-ux-designer`）或 Winston（`bmad-agent-architect`），再交回 Sofia 切片。
 2. **发布**：运行 `bmad-gh-story-init`。Initiative 发布为 milestone，Epic 发布为父 issue，story/bug/spike 发布为子 issue，并建立 blocked-by 关系与状态标签。
-3. **逐 story 构建**：对每个就绪 story 运行 `bmad-gh-story-build`；它领取 Issue、创建 `story/<ticket_key>` worktree、调用 `bmad-build`，并打开关联 Issue 的 PR。需要第二轮意见时叠加 `bmad-gh-story-review`。
+3. **逐 story 构建**：对每个就绪 story 运行 `bmad-gh-story-build`；它领取 Issue、创建 `story/<ticket_key>` worktree，先按固定 TEA 门禁产出/更新测试设计，再用 `bmad-tea-automate` red/expand 或等价 TDD RED→GREEN 配合 `bmad-build` 实现，PR 前运行 `bmad-tea-test-review` 与 `bmad-tea-trace` 并记录 `## TEA Gate`。需要第二轮意见时叠加 `bmad-gh-story-review`，其修复后必须重跑并刷新 TEA gate。
    - 外部编排器可显式传入 `ownership=bmad-gh|caller` 与 `stop_after=claim|worktree|build`；未传参数时保持完整默认流程。停止点输出结构化副作用、branch 与 head，不使用持久化 marker。
    - 需要底层 issue/PR 动作时统一调用 `bmad-gh-github-ops` 的 5 个 JSON 动作，不在调用方复制 `gh` 或 CI 评估逻辑。
 4. **合并与同步**：Autopilot 自动合并的受信任 PR 会在同一 plan 显式关闭关联 issue 并回写 `done`；人工或外部合并后由本地 `bmad-gh-story-sync` 回写 `done` 并清理已合并 PR 的 worktree/分支；Story Sync CI 只回写工单状态，不清理开发机 worktree。同步报告会指出已完成的 Epic。
@@ -72,6 +84,7 @@ BMAD v7 通过 skill 名称调用能力；不同宿主可使用 `/skill`、`$ski
 - **就绪前提**：`refined=true`，验收条件可验证且无阻塞开放问题，`after`/blocked-by 已满足，`tickets.py next --synced` 可识别为 `ready_to_start`；默认 `hitl=false`，`hitl=true` 工单需授权 `/bmad run` 或人工处理；无租约冲突、暂停/排除标签与未批准人工 assignee。
 - **Autopilot 策略**：一仓一策位于 `_bmad/custom/gh-autopilot.toml`；先用 `--check` 与 `plan --dry-run` 审阅。`observe` 只计划不消费，`assist` 仅消费授权 `/bmad run` 的 issue，`auto` 在时间窗、并发、租约、模型与 guardrails 内消费。安装模板保持保守默认，显式配置后才进入受控无人值守。
 - **无人交付与人工闸门**：受控路径为 issue → consume → build → review → PR → CI 绿灯 → auto_merge → 关闭关联 issue 并回写 `done`；`hitl=true`、高风险/安全/迁移/共享契约未获放行、未细化、guardrail 或 CI 失败无法恢复、冲突、head 变化后仍不能通过、超过重试、`mode="assist"`、`autopilot:paused` 或策略排除标签会阻断或转人工。详细字段与引擎边界见 `bmad-gh-autopilot` skill 的发行参考。
+- **Autopilot 的 TEA 固定路径**：implement prompt 必须在实现前执行 `bmad-tea-test-design`，并使用 `bmad-tea-automate` red/expand 或等价 TDD RED→GREEN；review prompt 必须先完成 `bmad-code-review` 高等级独立多代理评审，再以 `headless: true`、明确 `review_files` 运行 `bmad-tea-test-review` 与 `bmad-tea-trace`、修复 CONFIRMED 并重跑。引擎在 Codex 前校验 TEA 4.10.3、`[modules.tea].test_artifacts` 的规范化工作树边界与四个必需 skill，并把 TEA 模块复制到隔离临时 `CODEX_HOME`；implement 后按内容哈希确认官方最终 `test-design/` 产物，再建立新的 review 基线；review 后校验两处一致的 Recommendation、同一 story/run 的矩阵、summary 与 `gate-decision-*.json`、`gate_status=PASS`、`collection_status=COLLECTED`、`source_sha=HEAD`、零 blockers 与产物密钥扫描。任一缺失、失败、目标不符或 symlink 逃逸都以 `tea_unavailable`/`tea_gate_failed` fail-closed，不自动 waiver，也不推送或打开 PR。
 
 ### 现有代码库
 
@@ -92,6 +105,7 @@ BMAD v7 通过 skill 名称调用能力；不同宿主可使用 `/skill`、`$ski
 ### PR 与代码评审
 
 - **内置评审**：开发过程中的内置评审沿用对应入口的 review 默认；高风险变更使用 `review=high`，`bmad-build` 路径使用 `thorough`。
+- **固定 TEA gate**：PR 评审前必须已经完成 `bmad-tea-test-review` 与 `bmad-tea-trace`；追加 `bmad-code-review` 后修改代码/测试时，先修复 CONFIRMED 缺口并重跑到 `gate-decision` 为 `PASS`，再刷新 story result 与 PR 正文的 `## TEA Gate`。
 - **开放 PR 额外评审**：需要第二轮意见时使用 `bmad-gh-story-review`，或直接调用 `bmad-code-review` 审 PR/分支；确认的问题应修复、验证并推送。高风险 PR 必须显式使用 high 或对应的 thorough 级评审，不能只依赖默认 `medium`。
 - **走查**：需要人机逐步理解代码或变更时使用 `bmad-walkthrough`。
 - **多视角审视**：文档、规划产物或共享规范需要多个 lens 时使用 `bmad-review`，按任务选择 lenses。
@@ -110,6 +124,7 @@ BMAD v7 通过 skill 名称调用能力；不同宿主可使用 `/skill`、`$ski
 - BMAD v7.2.1 与当前 Story Build/Autopilot 的 `bmad-build` 路径只接受 `none|quick|thorough|auto`；不要向 `bmad-build` 传 `medium`/`high`，按风险选用 `quick` 或 `thorough`。
 - `bmad-gh-story-review` 调用 `bmad-code-review` 时不会自动提高 review depth；高风险 PR 必须使用 `review=high` 或等价的 thorough 配置。
 - `gh-autopilot.toml` 不设置 review depth。Autopilot 的 implement 阶段只计划、实现、验证并跳过 `bmad-build` 的完整评审；专门的 review 阶段使用 `bmad-code-review` high/thorough 执行一次独立多代理评审，策略只通过 `models.roles`/`models.profiles` 选择模型 profile。两阶段都不得关闭 Codex subagent 或多代理能力。
+- TEA 门禁是独立于 review depth 的固定门槛：无论 review 深度如何，都不得跳过 `bmad-tea-test-design`、`bmad-tea-automate`/TDD、`bmad-tea-test-review` 与 `bmad-tea-trace`；gate 未通过时使用 fail-closed/blocked，而不是用更高 review depth 替代。
 - `bmad-agent-dev auto` 正常停在 `built`；端到端无人交付由 Autopilot 的 `auto_merge`、同运行关闭关联 issue 与 `done` 回写完成，人工或外部关闭仍由 Story Sync 同步，自主执行前提与人工闸门遵循其发行参考。
 
 ## 工单、Issue 与 PR 跟踪
@@ -128,6 +143,7 @@ BMAD v7 通过 skill 名称调用能力；不同宿主可使用 `/skill`、`$ski
 - 标量由高优先级覆盖；表按 key 递归合并；带 `code`/`id` 的数组表按 key 替换或追加；`persistent_facts`、`activation_steps_*`、`principles` 等数组按优先级追加。
 - 跨 skill 规则只能使用目标 skill 实际暴露的字段；`--check` 会报告不匹配或类型不兼容的键。
 - 团队规则写入 `_bmad/custom/rules.toml`，个人规则写入 `rules.user.toml`；个人 `*.user.toml`、`bmad-state.user.toml` 与 `_bmad/render/` 不提交。
+- TEA 固定门禁读取 `[modules.tea].test_artifacts`（默认 `{project-root}/_bmad-output/test-artifacts`）；缺少或解析到 worktree 外时，Story Build/Review/Open PR 与 Autopilot consume 必须 fail-closed，产物不得写入源码目录。
 
 校验命令：
 

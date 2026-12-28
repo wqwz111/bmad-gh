@@ -2,11 +2,11 @@
 
 bmad-gh 把 BMAD v7 的工单规划、GitHub Issues、独立 worktree、Pull Request 和状态回写串成一个可重复执行的交付流程，并提供可选的 **BMAD Autopilot** 扩展来按仓库策略自动消费就绪 issue。同一套 `skills/` 同时服务 Codex CLI、OpenCode v2 和 BMAD v7 模块三种入口。
 
-> **支持边界：仅支持 BMAD v7。** 需要 BMAD v7.2.1+、Method 模块和 v7 工单树；不支持 BMAD v6。
+> **支持边界：仅支持 BMAD v7。** 需要 BMAD v7.2.1+、Method 模块、TEA 4.10.3 固定测试门禁和 v7 工单树；不支持 BMAD v6。
 
 ## 快速开始
 
-前置条件：一个带 `origin` 远程的 Git 项目、[`gh` CLI](https://cli.github.com/) **2.94+**（已执行 `gh auth login`）、[Node.js](https://nodejs.org/) v22+、[`uv`](https://docs.astral.sh/uv/)、**BMAD v7.2.1+**（含 Method 模块与 v7 工单树），以及 Codex CLI 或 OpenCode v2。使用可选 BMAD Autopilot 时还需要 Codex CLI 与对应模型 profile 的 API 密钥。
+前置条件：一个带 `origin` 远程的 Git 项目、[`gh` CLI](https://cli.github.com/) **2.94+**（已执行 `gh auth login`）、[Node.js](https://nodejs.org/) v22+、[`uv`](https://docs.astral.sh/uv/)、**BMAD v7.2.1+**（含 Method 模块与 v7 工单树）、**TEA 4.10.3**（配置 `[modules.tea].test_artifacts`），以及 Codex CLI 或 OpenCode v2。使用可选 BMAD Autopilot 时还需要 Codex CLI 与对应模型 profile 的 API 密钥。
 
 ### 安装
 
@@ -68,7 +68,7 @@ Codex CLI 和 OpenCode v2 都会把已安装的 skill 暴露为可按名称调�
 | Skill | 运行位置 | 作用 |
 |---|---|---|
 | `bmad-gh-story-init` | 主检出、`main` | 把 v7 工单树连接到 GitHub：配置 Sofia 的 GitHub Issues store、按需接管旧 issue map，并由 Sofia 发布尚未发布的工单；可重复执行。 |
-| `bmad-gh-story-build` | 主检出或 `story/<ticket_key>` worktree | 先同步，再选择指定工单或下一个就绪工单；领取 issue、准备 worktree、调用 `bmad-build`，最后推送并打开关闭该 issue 的 PR。 |
+| `bmad-gh-story-build` | 主检出或 `story/<ticket_key>` worktree | 先同步，再选择指定工单或下一个就绪工单；领取 issue、准备 worktree、执行固定 TEA 测试设计/自动化/评审/追踪门禁并调用 `bmad-build`，最后推送并打开关闭该 issue 的 PR。 |
 | `bmad-gh-story-open-pr` | `story/<ticket_key>` worktree | 推送分支，创建或更新 PR，写入 `Closes #N`、共享标签和 `review` 标签。Story Build 会自动调用，也可手工执行。 |
 | `bmad-gh-story-review` | `story/<ticket_key>` worktree | 在 PR 已打开且工作区干净时，额外调用 `bmad-code-review`，提交修复并推送。 |
 | `bmad-gh-story-pr-check` | `story/<ticket_key>` worktree | 只读查询当前 PR 的 CI 状态，输出 `green\|pending\|failed\|timeout\|no-checks` 与安全失败摘要；默认不阻塞。 |

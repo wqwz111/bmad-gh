@@ -11,7 +11,7 @@ npm test
 ```
 
 - `npm run check` 运行 Biome 检查根目录 `host-adapter-contract.mjs`、`.opencode/**/*.js`、`scripts/**/*.mjs`、`skills/**/*.mjs` 与 `tests/**/*.mjs`。
-- `npm test` 运行 Vitest 全部 12 个测试文件；测试不访问真实 GitHub，也不写入工单树。
+- `npm test` 运行 Vitest 全部 13 个测试文件；测试不访问真实 GitHub，也不写入工单树。
 - `npm run test:opencode-v2` 在隔离 `HOME`/XDG/npm 缓存中驱动真实 OpenCode v2 宿主门禁；缺少宿主或主版本不是 2 时以 `blocked` 非零退出。
 - `npm ci` 按 `package-lock.json` 安装锁定依赖，适用于本地干净复现和 CI。
 - 发布前在干净的发布提交上运行 `npm run release:check`（可追加 `-- --version <version>`）或 `node scripts/release-check.mjs --version <version>`；未指定版本时取 `package.json` 版本。四项必跑命令的单项超时默认 `300000ms`，可用 `--timeout-ms <ms>` 或 `RELEASE_CHECK_TIMEOUT_MS` 覆盖（CLI 优先，非法值非零退出）；低算力环境可运行 `npm run release:check -- --version 0.2.0 --timeout-ms 900000`。检查器只读汇总版本、工作树、目标 tag 与四项必跑命令并输出单个 JSON，任一阻断非零退出，不修改版本、提交、push、创建 tag 或 GitHub Release。
@@ -20,17 +20,18 @@ npm test
 
 | 文件 | 覆盖范围 |
 |---|---|
-| `tests/packaging.test.mjs` | Codex 清单与 marketplace、OpenCode v2 插件与包入口、YAML frontmatter 解析、npm 打包文件集合、共享场景与 Autopilot 自主执行参考分发、场景规则模板 TOML 解析、版本一致性、宿主边界、禁用标记、上游引用隔离与中文文档约束。 |
-| `tests/bmad-gh/skills.test.mjs` | skill 目录与 `bmod.toml`、布局与去重、共享 reference 与 SKILL 指针、自主执行/人工闸门语义、模块记录和路由、workflow action 固定 SHA、Autopilot `pull_request.opened`/显式 `workflow_run`/无 `check_suite`/触发器真值表、plan job 仓库级 concurrency 与 consume 按 issue concurrency、`ci.yml` push/pull_request 的 `branches: ['**']` 斜杠分支过滤、可选 `TICKET_SYNC_DEPLOY_KEY` 的 SSH/HTTPS 认证选择、模板逐字节一致与密钥隔离、Autopilot consume 依赖安装与 preflight 恢复步骤顺序、npm/pnpm/Yarn/Corepack 路径、无锁文件跳过与失败路径、Story Sync 已安装文件字节一致、权限与 completed 守卫、setup-uv pin 一致、版本一致性。 |
+| `tests/packaging.test.mjs` | Codex 清单与 marketplace、OpenCode v2 插件与包入口、YAML frontmatter 解析、npm 打包文件集合、共享场景与 Autopilot 自主执行参考分发、场景规则模板 TOML 解析、固定 TEA 规则/场景文档契约、版本一致性、宿主边界、禁用标记、上游引用隔离与中文文档约束。 |
+| `tests/bmad-gh/skills.test.mjs` | skill 目录与 `bmod.toml`、布局与去重、共享 reference 与 SKILL 指针、固定 TEA 在 Story Build/Open PR/Review/Autopilot 中的命令与产物契约、自主执行/人工闸门语义、模块记录和路由、workflow action 固定 SHA、Autopilot 固定安装 `bmad-tea@bmad` 4.10.3、`pull_request.opened`/显式 `workflow_run`/无 `check_suite`/触发器真值表、plan job 仓库级 concurrency 与 consume 按 issue concurrency、`ci.yml` push/pull_request 的 `branches: ['**']` 斜杠分支过滤、可选 `TICKET_SYNC_DEPLOY_KEY` 的 SSH/HTTPS 认证选择、模板逐字节一致与密钥隔离、Autopilot consume 依赖安装与 preflight 恢复步骤顺序、npm/pnpm/Yarn/Corepack 路径、无锁文件跳过与失败路径、Story Sync 已安装文件字节一致、权限与 completed 守卫、setup-uv pin 一致、版本一致性。 |
 | `tests/bmad-gh/sync-github-status.test.mjs` | `sync-github-status.mjs` 的 store 配置解析、状态映射、标签清理、分支匹配、同步计划、旧 issue map 接管与 CLI 模式；CLI 测试通过隔离 PATH 上的 fake `uv`/`gh` 驱动真实 `.github/scripts/bmad-story-sync.mjs`，fake `uv` 实际改写工单 frontmatter 字节、fake `gh` 持久化标签变更并支持故障注入，覆盖跨容器写回失败回滚（恢复原字节/权限与删除 pulled 文件）、标签清理失败回滚、幂等重跑、dry-run 与写回计划等价及 JSON 报告契约，不访问网络。 |
 | `tests/bmad-gh/github-ops.test.mjs` | 共享 `github-core.mjs` 的 repo/remote 解析、五态 CI 分类、失败摘要截断/转义、BOM frontmatter 与安全链接；5 个原子 CLI 的 JSON、dry-run 与写回计划一致、外部 issue store repo、严格 PR head 校验、真实 missing-PR 文案、GraphQL CheckRun 摘要补全、`no-checks` 非绿灯、短等待超时，以及手动 `story-pr-check` 入口。 |
 | `tests/bmad-gh/sync-issue-content.test.mjs` | C1 内容同步的计划状态机与 CLI：使用 `tickets.py body`、记录哈希基线、dry-run/check、外部 issue repo、远端编辑/双改/缺失基线冲突和源码边界；不修改状态标签或正文格式。 |
 | `tests/bmad-gh/story-handoff.test.mjs` | C2 Story Build 显式 `ownership`/`stop_after`、默认行为不变、结构化已执行/未执行副作用、真实临时 Git branch/head 校验，以及不创建持久 marker 文件。 |
 | `tests/bmad-gh/autopilot-policy.test.mjs` | Autopilot TOML 解析、完整 schema 校验、缺失/非法字段、`intake.type_labels` 与 `intake.triage` 校验、`story`/`spike`/`bug` 类型映射与 `epic` 容器策略、opt-in 分诊规则与作者关联白名单、`implement_timeout_minutes`/`review_timeout_minutes` 独立预算与旧 `execution_timeout_minutes` 回退的正整数、严格小于租约 TTL 校验、本仓与模板 180/90/60 预算与代码默认 60/45/45、`24:00` 全天窗口、`dates` 日期窗口、跨年、跨午夜、DST、多时区、窗口外 `pause|fallback|run`、DeepSeek 峰谷/节假日规则、本仓 `auto`/`auto_merge = true` 与模板 `observe`/`auto_merge = false` 和 Codex CLI/profile 构造。 |
-| `tests/bmad-gh/autopilot-engine.test.mjs` | 队列优先级、blocked/after、hitl、assignee、`story`/`spike`/`bug` 类型映射、`epic` 容器跳过、授权 opt-in 缺标签分诊与幂等、无规则/未授权/类型冲突 fail-closed、`observe`/`assist`/`auto` 差异、无 scope 标签消费、并发/真实每日尝试上限（排除 `pr-*` 合成失败 marker）、租约 TTL、重试退避、`max_attempts`、自然中文评论与 marker 解析、PR #9 形状及部分/类型推断历史 failed marker 的 `previous_failure` 恢复/转义/截断、worktree 依赖对账与 workspace 重映射、Yarn PnP fail-closed、dependency preflight lease 恢复与 `.gitignore` 边界、meta 静默去重、marker 防伪/字符串 comment ID、命令授权、全部 issue/PR 生命周期、PR opened pending、CI `workflow_run`/schedule 自动合并、合并后显式关闭 issue 与同运行 done 回写、已合并 PR 幂等恢复、重开/活动租约/非默认分支/dropped/重复 ref 边界、策略 hash 变化后的所有权/分支匹配、auto_merge ownership/head pin、路径重命名 guardrails、workspace/schedule tick、独立阶段预算与租约剩余时间上限、直接 consume 创建租约后的阶段上限、阶段超时消息/报告耗时字段、成功 marker 与 `succeeded_at` 真实完成时间、失败现场保存到独立恢复分支并由下一 attempt 继续、禁用路径/已知密钥排除、恢复改动数超限、metadata 缺字段、可信 PR 分支恢复冲突、策略收紧后恢复 guardrail 重验与恢复推送失败 fail-closed、implement 跳过重复完整评审而 review 保留独立多代理评审、fake Codex 超时进程组终止与 fake `gh`/`uv`/`codex` 端到端。 |
+| `tests/bmad-gh/autopilot-engine.test.mjs` | 队列优先级、blocked/after、hitl、assignee、`story`/`spike`/`bug` 类型映射、`epic` 容器跳过、授权 opt-in 缺标签分诊与幂等、无规则/未授权/类型冲突 fail-closed、`observe`/`assist`/`auto` 差异、无 scope 标签消费、并发/真实每日尝试上限（排除 `pr-*` 合成失败 marker）、租约 TTL、重试退避、`max_attempts`、自然中文评论与 marker 解析、PR #9 形状及部分/类型推断历史 failed marker 的 `previous_failure` 恢复/转义/截断、worktree 依赖对账与 workspace 重映射、Yarn PnP fail-closed、dependency preflight lease 恢复与 `.gitignore` 边界、固定 TEA 预检（`modules.tea.test_artifacts`/四个必需 skill 缺失、implement 缺测试设计、test-review `Request Changes`、trace `CONCERNS`/`FAIL`/无人值守 `WAIVED`/缺 matrix 时 fail-closed）、TEA 证据进入 PR 正文、meta 静默去重、marker 防伪/字符串 comment ID、命令授权、全部 issue/PR 生命周期、PR opened pending、CI `workflow_run`/schedule 自动合并、合并后显式关闭 issue 与同运行 done 回写、已合并 PR 幂等恢复、重开/活动租约/非默认分支/dropped/重复 ref 边界、策略 hash 变化后的所有权/分支匹配、auto_merge ownership/head pin、路径重命名 guardrails、workspace/schedule tick、独立阶段预算与租约剩余时间上限、直接 consume 创建租约后的阶段上限、阶段超时消息/报告耗时字段、成功 marker 与 `succeeded_at` 真实完成时间、失败现场保存到独立恢复分支并由下一 attempt 继续、禁用路径/已知密钥排除、恢复改动数超限、metadata 缺字段、可信 PR 分支恢复冲突、策略收紧后恢复 guardrail 重验与恢复推送失败 fail-closed、implement 跳过重复完整评审而 review 保留独立多代理评审、fake Codex 超时进程组终止与 fake `gh`/`uv`/`codex` 端到端。 |
 | `tests/bmad-gh/opencode-v2-host.test.mjs` | OpenCode v2 隔离宿主门禁：从 npm pack 产物构造临时 Git 仓库并只接受 `git+file://` 安装、真实 `/openapi.json` 与 `/api/session`→`/api/plugin`→`/api/skill` 契约、session 后物化轮询、内置 `/builtin/` 与 v2.6.7 `skill://<id>/SKILL.md` 技能过滤、全部 `skills/*/SKILL.md` 载荷校验、负向坏 skill 隔离、宿主缺失/v1/v3/server 阻断、插件逐条解析/注册失败隔离，以及 workflow/package/Biome 静态契约。fake fixture 只验证门禁分支，不进入发布包，也不作为真实宿主证据。 |
 | `tests/bmad-gh/host-adapter.test.mjs` | `host-adapter-contract.mjs` 的统一发现、frontmatter 解析、注册转换与失败隔离，以及参考适配器在隔离 npm 包中注册全部 skill、不复制/修改文件、坏 skill 与宿主拒绝条目隔离、打包边界与生产清单不变。 |
 | `tests/bmad-gh/host-compat-gate.test.mjs` | `scripts/host-compat-gate.mjs` 的两宿主结果合并、通过/失败/阻断状态与退出码、报告 schema、错误聚合与 CLI 参数解析。 |
+| `tests/bmad-gh/tea-gate-validator.test.mjs` | 手工 Story Build/Open PR/Review 使用的确定性 TEA gate CLI：`targetId`/`story_key`/`runKey` 契约、worktree 规范化边界与 symlink 逃逸、TEA 4.10.3 版本、两处 Recommendation 一致、`source_sha` 与 HEAD、未提交代码检测、结构化人工 waiver 字段与显式 `--allow-manual-waiver` 门禁。 |
 | `tests/bmad-gh/release-check.test.mjs` | 只读 `scripts/release-check.mjs` 的临时 Git 仓库真实 CLI 契约：一致/不一致版本、五处声明与 `package-lock.json` 两处字段、脏工作树/已存在 tag/四项必跑命令失败聚合、默认与覆盖超时（CLI/环境变量/非法值）、JSON 参数错误、人工发布清单与授权边界，以及 fake `npm`/`uv`/`gh` 和 HEAD/refs/tags/工作树快照。 |
 
 运行单个文件：
@@ -47,8 +48,18 @@ npx vitest run tests/bmad-gh/autopilot-engine.test.mjs
 npx vitest run tests/bmad-gh/opencode-v2-host.test.mjs
 npx vitest run tests/bmad-gh/host-adapter.test.mjs
 npx vitest run tests/bmad-gh/host-compat-gate.test.mjs
+npx vitest run tests/bmad-gh/tea-gate-validator.test.mjs
 npx vitest run tests/bmad-gh/release-check.test.mjs
 ```
+
+### 固定 TEA 门禁验证
+
+- `tests/bmad-gh/autopilot-engine.test.mjs` 为每个 fixture 创建隔离的 `CODEX_HOME` 和模拟 TEA skill（含 `bmod-tea/bmod.toml` 版本 4.10.3 与 `knowledge/tea-index.csv`），不读取本机 `~/.codex` 私有插件缓存，因此无本地 TEA 插件的 CI runner 也能执行 `npm test`。
+- 行为测试覆盖：未配置 `[modules.tea].test_artifacts`、目录通过 symlink 逃逸 worktree、runner 缺必需 TEA skill 或版本不是 4.10.3、plugin-cache-only 安装、临时 `CODEX_HOME` 中缺少/成功复制 TEA skill、implement 仅产出 progress 检查点或未产出官方最终测试设计、review 删除测试设计或未重跑 implement 预写证据、两处 `Recommendation` 不一致、trace `gate_status` 为 `CONCERNS`/`FAIL`/无人值守 `WAIVED`、summary 缺 `gate_status` 或 `collection_status=PARTIAL`、目标不是当前 story、`source_sha` 与 HEAD 不一致、缺少 traceability matrix 或 TEA 产物含已知密钥时均以 `tea_unavailable`/`tea_gate_failed` fail-closed，不调用后续阶段、不推送分支、不创建 PR。
+- `tea_unavailable` 验证 `will_retry=false` 且立即添加 `autopilot:failed`；`tea_gate_failed` 按现有退避策略重试，达到 `max_attempts` 后转人工。
+- 正常路径验证 implement prompt 固定要求 `bmad-tea-test-design` 与 `bmad-tea-automate` red/expand 或等价 TDD RED→GREEN，review prompt 在 `bmad-code-review` 后固定要求 `headless: true`、明确 `review_files` 的 `bmad-tea-test-review` 与 `bmad-tea-trace`，并验证 PR 正文包含简洁中文 `## TEA Gate`、test-review Recommendation 与 trace `gate-decision-*.json` 证据。
+- 真实 consume 仍需项目配置 `[modules.tea].test_artifacts`、运行环境安装 `bmad-tea@bmad` 4.10.3；Autopilot workflow 模板固定安装 TEA marketplace commit，但不会替消费仓库伪造配置或自动接受 waiver。
+- 手工 Story Build/Story Review/Story Open PR 在交付前统一调用 `skills/bmad-gh-story-context/scripts/validate-tea-gate.mjs`；该 CLI 按同一契约校验 worktree 边界、TEA 4.10.3、story ID/run key、两处 Recommendation、trace `PASS`/`COLLECTED`/`source_sha`、未提交代码与结构化人工 waiver，避免仅凭 plan 文本自声明通过。
 
 ## BMAD v7 validators
 

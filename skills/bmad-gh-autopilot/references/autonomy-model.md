@@ -13,21 +13,33 @@
 - 命中策略允许的调度时间窗，并且未超过 `consume.max_parallel`、`consume.max_daily_runs` 与 `consume.max_attempts`。
 - 路径与规模 guardrails 已明确：`allowed_paths`、`forbid_paths`、`max_changed_files` 允许本次改动；默认禁止修改 Autopilot 控制面、CI、个人配置密钥等受保护路径。
 - 执行边界已配置：`lease_ttl_minutes`、`implement_timeout_minutes`、`review_timeout_minutes`（或旧策略回退 `execution_timeout_minutes`）、`max_parallel`、`max_daily_runs`、`retry_backoff_minutes` 与 `models.roles`/`models.profiles` 完整有效，且每个阶段预算严格小于租约 TTL；阶段实际可用时间受当前租约剩余时间约束，并为恢复与释租预留 2 秒至 2 分钟清理余量（租约预算的 10%）。
+- 仓库必须安装并配置固定 TEA 门禁：`_bmad/config.toml` 含有效的 `[modules.tea].test_artifacts`（解析到工作树内），runner 的 `CODEX_HOME` 或仓库 skills 目录具备 `bmad-tea-test-design`、`bmad-tea-automate`、`bmad-tea-test-review` 与 `bmad-tea-trace`。消费仓库未安装/未配置 TEA 时，Autopilot 以 `tea_unavailable` fail-closed，不静默跳过。
 - 工单风险为低或中。高风险、安全、迁移、共享契约等变更不得默认视为可自主执行；维护者必须用 `hitl=true`、排除标签、暂停策略或明确的人工批准把它编码为人工闸门。当前策略 schema 没有独立 `risk` 放行字段，引擎本身不读取工单 `risk` 字段，因此仅写风险说明不会自动阻断消费。
 
 ## 受控无人值守交付路径
 
 在 `mode = "auto"`、工单 `hitl=false`、风险为低或中、依赖与 guardrails 全部满足、`auto_merge = true` 且 `require_ci_green = true` 时，受控无人值守的正常路径为：
 
-`issue → consume → build → review → PR → CI 绿灯 → auto_merge → 关闭关联 issue 并回写 done`
+`issue → consume → TEA test-design → implement (TEA automate/TDD) → code review → TEA test-review + trace → PR → CI 绿灯 → auto_merge → 关闭关联 issue 并回写 done`
 
 1. `plan` 从 `tickets.py next --synced` 就绪队列选择 issue，并领取租约。
-2. `consume` 在独立 worktree 中运行 implement 与 review 阶段，完成构建、验证和独立评审。
+2. `consume` 在独立 worktree 中运行 implement 与 review 阶段：implement 先按 `modules.tea.test_artifacts` 调用 `bmad-tea-test-design`，再按测试设计使用 `bmad-tea-automate` red/expand 或等价 TDD RED→GREEN 实现；review 先执行 `bmad-code-review` 高等级独立多代理评审，再执行 `bmad-tea-test-review` 与 `bmad-tea-trace`，修复 CONFIRMED 缺口并重跑验证。
 3. 父进程校验路径与规模 guardrails 后推送分支，创建带 `Closes #N` 的 PR。
 4. PR 打开和显式 PR CI 工作流完成后，`workflow_run` 触发短暂 `plan`；CI 绿灯且自动合并 guardrails 通过时，Autopilot 在重新确认 head commit 未变化后执行 `auto_merge`。
 5. 自动合并后，同一 plan 使用现有 `GITHUB_TOKEN` 显式关闭关联 issue、移除状态标签并按与 Story Sync 相同字段把本地工单回写为 `done`；中断时后续 plan 会依据已合并 PR 幂等补齐。Story Sync 继续负责人工或外部关闭的同步。
 
 满足上述条件时，这条正常路径无需人工闸门。`auto_merge = false` 时路径停在 PR 与 CI 之后，等待人工合并；`require_ci_green = false` 不属于受控无人值守的保守默认，模板保持 `true`。
+
+## 固定 TEA 门禁
+
+TEA 4.10.3 在 Autopilot 中是固定门禁，不是可跳过的建议：
+
+- **预检**：引擎在领取/执行前校验安装版本必须为 `bmad-tea@bmad` 4.10.3，读取 `modules.tea.test_artifacts` 并使用规范化真实路径确认其严格位于当前 worktree 内的独立产物根下（`_bmad-output` 或 `artifacts`/`test-artifacts`/`qa-artifacts` 等；拒绝 symlink 逃逸、worktree 根、工单树与源码/测试/控制目录），再检查 `bmad-tea-test-design`、`bmad-tea-automate`、`bmad-tea-test-review`、`bmad-tea-trace` 与 `bmod-tea`。缺失、版本不符或配置无效时以不可重试的 `tea_unavailable` fail-closed；workflow 模板固定安装 `bmad-tea@bmad` 4.10.3，消费仓库仍需提供 `[modules.tea]`。
+- **隔离执行**：每次 Codex 阶段创建临时 `CODEX_HOME` 时，引擎会把选中的 TEA 模块 skills（含 `bmod-tea` 知识目录）复制到临时 `CODEX_HOME/skills` 并重新核查版本；复制或校验失败即 fail-closed，避免出现“预检通过但子进程看不到 TEA skill”。
+- **implement 后检查**：按内容哈希确认 `bmad-tea-test-design` 在配置的 `{test_artifacts}/test-design/` 下新写入/更新官方最终设计（`test-design-epic-*.md`、`test-design-architecture.md` 或 `test-design-qa.md`）；progress/checkpoint 不能替代最终产物。缺失时以 `tea_gate_failed` 停止，不进入 review 或 PR，并在进入 review 前建立新的产物基线。
+- **review 后检查**：只接受 review 基线之后写入/更新的产物，并要求 review 的代码/测试改动已经本地提交（`_bmad-output` 下的故事结果记录除外），否则 fail-closed，避免 `source_sha` 指向提交前的树。`bmad-tea-test-review` 必须在 Executive Summary 与 `## Decision` 给出相同且允许的 `Recommendation`（`Approve` 或 `Approve with Comments`），`runKey` 匹配当前 `story-<story_key>`；`bmad-tea-trace` 必须为当前 story/run 写入非空 `traceability-matrix-*.md`、`e2e-trace-summary-*.json` 与 `gate-decision-*.json`，满足 `target.id` 等于 TEA `story_id`、runKey 等于 `story-<story_key>`、`gate_status=PASS`、`collection_status=COLLECTED`、`gate_basis=priority_thresholds`、全 `MET` gate criteria、`critical_open=0`、零 blockers、summary `source_sha` 等于当前代码/测试 HEAD、矩阵报告 `Gate Decision: PASS`。还须重新确认 implement 的最终测试设计仍存在且非空，并扫描产物路径与内容不含已知密钥。任何缺失、不一致、解析失败、`CONCERNS`/`FAIL` 或无人值守 `WAIVED` 都以 `tea_gate_failed` fail-closed，不推送 story 分支、不发布恢复分支、不创建 PR。
+- **无自动 waiver**：Autopilot 不自动接受 waiver，也不把缺失/失败当成通过。人工流程统一运行 `skills/bmad-gh-story-context/scripts/validate-tea-gate.mjs`；只有维护者在当前人工会话中显式批准，并将原因、批准人、日期、范围和证据写入 story result 与 PR 正文后，才可带 `--allow-manual-waiver` 校验通过。
+- **TEA 路由**：NFR 证据、测试框架/CI、行为评估工作分别按测试设计与风险使用 `bmad-tea-nfr`、`bmad-tea-framework` 或 `bmad-tea-evaluate`，不能用普通测试替代。
 
 ## 自动重试、排队与人工闸门
 
@@ -48,6 +60,7 @@
 - 高风险、安全、迁移或共享契约变更未编码为 `hitl=true`、排除标签或明确的人工批准；策略与维护者未放行时不得按普通自动任务处理。
 - 工单未细化、仍有阻塞开放问题，或 `after`/blocked-by 未满足。
 - guardrail 违反或 CI 失败/超时在无法自动恢复、超过重试次数或达到 `max_attempts` 后；PR 冲突未解除、合并前 head 变化后仍无法通过校验，或 lease 恢复出现 `recovery_skipped` 时。
+- `tea_unavailable`（TEA 未安装、版本不符、未配置或测试产物目录无效）不可自动重试，立即标记人工处理；`tea_gate_failed`（测试设计/评审/追踪 gate 未通过）按退避重试，达到 `max_attempts` 后转人工。不得静默跳过或伪造 gate。
 - 策略处于 `mode = "assist"`，只能消费已获授权 `/bmad run` 的 issue。
 - issue 带内部 `autopilot:paused`，或带 `consume.exclude_labels` 中的标签（安装模板包含 `needs-human`）；此外存在未获批准的人工 assignee 也会阻断。
 - 达到重试上限后引擎添加 `autopilot:failed` 并暂停；需要人工检查后使用 `/bmad retry` 恢复。
@@ -59,6 +72,8 @@
 ## Review 与人工参与解耦
 
 代码评审由代理独立执行，不依赖人工参与才能完成。BMAD v7.3+ 的 `bmad-agent-dev`/`bmad-code-review` 默认 `review=medium`，高风险、安全、迁移、共享契约或治理变更使用 `review=high`；BMAD v7.2.1 与当前 Story Build/Autopilot 的 `bmad-build` 路径接受 `none|quick|thorough|auto`，常规评审按风险使用 `quick` 或 `thorough`，不直接传 `medium`/`high`。`gh-autopilot.toml` 不设置 review depth。Autopilot 的 implement 阶段只执行计划、实现、验证和本地提交，明确不运行完整评审；专门的 review 阶段使用 `bmad-code-review` 的 high/thorough 多代理独立评审并修复确认问题。两阶段都不得关闭 subagent 或 collaboration 能力，只有宿主确实不提供 subagent 工具时才按 BMAD 规则记录 fallback；不要为了缩短时间而重复执行两轮完整评审或降低评审独立性。
+
+TEA 门禁独立于 review depth：即使代码评审使用 high/thorough，也必须在实现前执行 `bmad-tea-test-design`、按测试设计使用 `bmad-tea-automate` red/expand 或等价 TDD RED→GREEN，并在 PR 前完成 `bmad-tea-test-review` 与 `bmad-tea-trace`。review 阶段修改代码或测试后必须重新运行两个 TEA gate，不能沿用过期报告。
 
 `bmad-gh-story-review` 调用 `bmad-code-review`；追加一轮 Story Review 不会自动把默认 `medium` 提升为 `high`，高风险变更必须确保使用 high 或对应的 thorough 级评审。
 

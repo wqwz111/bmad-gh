@@ -15,7 +15,7 @@ create a worktree, push, or open a PR. This skill adds exactly those parts:
 4. Check it is ready and published
 5. Claim its GitHub issue (`in-progress` acts as the cross-agent lock)
 6. Create or reuse the ticket's git worktree
-7. Invoke `bmad-build` on the ticket
+7. 围绕 `bmad-build` 执行固定 TEA gate（实现前测试设计、实现时 TEA 自动化/TDD、交接/PR 前 test review 与 AC/REQ trace）
 8. Push the branch, open the PR (`Closes #N`), and move the issue to `review`
 
 This skill is safe to run from the main checkout **or** from inside a `story/<ref>-<slug>` worktree, so it composes with
@@ -44,7 +44,7 @@ BMad recommends a **fresh chat** for each `bmad-build` run. Start this skill in 
   ```
 
   输出 JSON 包含 `ownership`、`stop_after`、`ticket`、`worktree`、`branch`、`head`、`side_effects.executed`、`side_effects.unexecuted`、`caller_actions` 与 `next_owner`。`branch` 与 `head` 由真实 Git 状态校验；不得伪造。
-- **停止点：** `stop_after=claim` 在 Phase 5 领取后停止；`stop_after=worktree` 在 Phase 6 准备 worktree 后停止；`stop_after=build` 在 Phase 7 构建并确认 plan `built` 后停止。停止时输出结构化 JSON 并 HALT，不执行 Phase 8 的 push/PR/review 状态写入。
+- **停止点：** `stop_after=claim` 在 Phase 5 领取后停止；`stop_after=worktree` 在 Phase 6 准备 worktree 后停止；`stop_after=build` 在 Phase 7 完成构建、固定 TEA gate 并把 plan/story result 记录为 `built` 后停止。停止时输出结构化 JSON 并 HALT，不执行 Phase 8 的 push/PR/review 状态写入；外部调用方接手 PR 前仍必须保留该 TEA gate 证据。
 - **默认行为不变：** 未传参数时继续完整流程；结束时仍输出结构化 JSON，其中 `ci-check`、`merge-pr`、`sync-status` 由维护者或 Autopilot 负责。
 
 ---
@@ -218,30 +218,55 @@ Issue:            #{issue_number} — {status-in-progress}
 
 ---
 
-## Phase 7: Build the Ticket with `bmad-build`
+## Phase 7：固定 TEA 门禁与 `bmad-build`
 
-Invoke the `bmad-build` skill with the ticket ref:
+### 7.1 TEA 预检（fail-closed）
+
+在任何实现改动前，使用 Story Context 返回的 `{tea_status}` 与 `{test_artifacts}`：
+
+- `{tea_status}` 必须为 `configured`，且 `{test_artifacts}` 的规范化真实路径必须严格位于当前 worktree 内；TEA 产物只能写入配置的 `{test_artifacts}`（例如 `test-design/`、`atdd/`、`automate/`、`test-review/`、`trace/`），不得混入源码目录。
+- 确认本 story 需要的 TEA skill 已安装：`bmad-tea-test-design`、`bmad-tea-automate`、`bmad-tea-test-review`、`bmad-tea-trace`；需要时还包括 `bmad-tea-nfr`、`bmad-tea-framework` 与 `bmad-tea-evaluate`，并确认模块版本为 4.10.3。
+- 如果 TEA 缺失、未配置或必需 skill 无法运行，必须在修改生产代码前 HALT：
+  ```
+  === TEA Gate Blocked ===
+
+  Ticket:  {ref} - {title}
+  原因：  <缺少 modules.tea / 缺少必需 skill / 版本不符 / skill 执行失败>
+
+  请安装或修复 bmad-tea@bmad 4.10.3 并配置 [modules.tea]，或向维护者申请人工流程显式 waiver。
+  ```
+  不得静默跳过 TEA。只有维护者在当前人工会话中明确 waiver，才可在 `{plan_file}`（story result/plan）记录 `## TEA Gate` 的 `WAIVED` 状态、原因、批准人、日期、范围与受影响证据，并在 PR 正文保留同样的简洁记录；不得自行编造 waiver。
+
+### 7.2 实现前测试设计
+
+在调用 `bmad-build` 之前调用 `bmad-tea-test-design`，以 story/所属 epic 的验收条件、需求、约束、风险与测试范围为输入，创建或更新官方测试设计。产物必须放在 `{test_artifacts}/test-design/`：编号 epic 中的 story 更新 `test-design-epic-{epic_num}.md`；standalone story 按 TEA 路由使用系统级官方产物。如果 skill 缺失、执行失败或没有产出/更新最终设计，按上面的 `TEA Gate Blocked` 记录 HALT。
+
+### 7.3 按 TEA 自动化/TDD 构建工单
+
+调用 `bmad-build` 并传入工单 ref：
 
 ```
 Build ticket {ref}.
+
+固定 TEA 测试设计：{test_artifacts}/test-design/<official-design-file>
+按该测试设计执行 bmad-tea-automate 的 red 模式（实现前）或 expand 模式（实现后），
+或执行等价的 TDD RED→GREEN 流程补齐验收测试；不得跳过、禁用或弱化断言。
+需要 NFR 证据、测试框架/CI 或行为评估时，按测试设计与风险调用 bmad-tea-nfr、
+bmad-tea-framework 或 bmad-tea-evaluate。保持 subagent/多代理评审启用。
 ```
 
-If the user's request carries its own intent for this ticket (for example review findings to address), pass that
-intent, followed by `{plan_file}` as context. If `bmad-build` is not installed, HALT and offer to install it the way
-`{skill-root}/bmod.toml` says this skill was installed (the BMad Method module).
+如果用户请求自带本工单的意图（例如要处理 review findings），先传该意图，再传 `{plan_file}` 上下文。如果 `bmad-build` 未安装，按 `{skill-root}/bmod.toml` 记录的安装方式提示安装（BMad Method 模块），并 HALT。
 
-While `bmad-build` runs:
-- Its questions and checkpoints belong to the user. Relay them; never answer them on the user's behalf.
-- It checks that the tree is clean and the branch fits the ticket: the `story/{ticket_key}` branch carries the ref.
-- It commits locally and does not push. Leave its commits as they are.
-- When it finishes, it offers next actions such as creating a pull request. Do not take that offer: Phase 8 opens the PR
-  with the issue link.
+`bmad-build` 运行期间：
+- 它的问题与 checkpoint 属于用户，必须转达，不能代替用户回答。
+- 它检查工作树干净且分支匹配工单：`story/{ticket_key}` 分支携带该 ref。
+- 它本地提交且不 push；保留其提交。
+- 它结束后可能建议创建 PR；不要接受该建议，PR 由 Phase 8 打开并关联 issue。
 
-After `bmad-build` exits, read the frontmatter `status` of `{plan_file}`:
+`bmad-build` 退出后，读取 `{plan_file}` 的 frontmatter `status`：
 
-- **`built`** (or `done`) → continue to Phase 8.
-- **Anything else** (the user approved the plan and stopped, or `bmad-build` halted for an intent gap or a failure) → do
-  not push. Print and stop:
+- **`built`**（或 `done`）→ 继续 7.4 的 PR 前 TEA gate。
+- **其他值**（用户批准计划后停止，或 `bmad-build` 因意图缺口/失败 HALT）→ 不 push，打印并停止：
   ```
   === Story Build Paused ===
 
@@ -253,18 +278,51 @@ After `bmad-build` exits, read the frontmatter `status` of `{plan_file}`:
   Resume with Story Build (`bmad-gh-story-build`) from this worktree; bmad-build picks the plan up where it stopped.
   ```
 
-Then check `git status --porcelain`. If `bmad-build` left files uncommitted, show them and ask the user whether to commit
-them, discard them, or leave them out of the PR. HALT and wait for the answer.
+随后检查 `git status --porcelain`。如果 `bmad-build` 留下未提交文件，展示它们并询问用户提交、丢弃还是排除在 PR 外；HALT 等待回答。
 
-**Stop after build:** if `stop_after=build` (including `ownership=caller` with no explicit stop point), confirm the plan is `built`, run `{skill-root}/scripts/story-handoff.mjs` with `--completed claim-issue,prepare-worktree,build`, the actual branch and head, print its JSON and HALT. Do not push, open a PR, or move the issue to review.
+### 7.4 PR 前的测试评审与追踪门禁
+
+在 Phase 8 之前，以及在 `stop_after=build` 交接之前，必须在工单 worktree 中运行两个最终 TEA gate：
+
+1. `bmad-tea-test-review`：以 story、plan 与测试设计为上下文，评审新增/修改的测试。
+2. `bmad-tea-trace`：以 story/epic 验收条件与需求为覆盖 oracle，对当前 story 范围执行追踪。
+
+确认 test-review 报告中的 `Recommendation` 为 `Approve` 或 `Approve with Comments`，且 trace 的 `gate-decision-*.json` 为 `PASS`，同时 `{test_artifacts}/trace/` 下存在同一 run 的非空矩阵与 `e2e-trace-summary-*.json`。如果 test-review 返回 `Request Changes`/`Block`，或 trace 报告 `CONCERNS`/`FAIL`/缺少证据，必须修复所有 `CONFIRMED` 缺口，重跑相关测试，并重跑两个 gate 直到通过。不得伪造 `PASS`、跳过 gate、跳过/弱化断言，或把未运行当作通过。
+
+如果 TEA 仍然不可用、执行失败或无法通过 gate，打印 `=== TEA Gate Blocked ===` 并 HALT，不得 push 或打开 PR。只有当前人工会话中的维护者显式 waiver 才可解除阻塞；在 `{plan_file}` 与 PR 正文记录 `TEA Gate: WAIVED`，包含原因、批准人、日期、范围与证据。Autopilot 无人值守路径始终拒绝 waiver。
+
+在 `{plan_file}`（story result/plan）中记录简洁的简体中文 `## TEA Gate` 段落，包含：
+
+- 状态（`PASS`，或人工流程中维护者显式 `WAIVED` 及其批准人/日期/原因/范围）；
+- 配置的 `{test_artifacts}` 下测试设计路径；
+- test-review 的 Recommendation、报告路径与两处一致结果；
+- trace gate 状态、`gate-decision-*.json` 路径、当前 story/run 与 AC/REQ 覆盖结论；
+- 已修复的 `CONFIRMED` 缺口及修复后重跑的验证命令与 gate 结果。
+
+把 gate 驱动的测试/代码修复与更新后的 `{plan_file}` 提交到 story 分支，保持工作树干净后进入 Phase 8。不得在 result 或 PR 正文写入密钥或原始环境值。
+
+在 `stop_after=build` 交接或 Phase 8 之前，运行确定性 TEA gate 校验：
+
+```bash
+node "{skill-root}/../bmad-gh-story-context/scripts/validate-tea-gate.mjs" \
+  --project-root "{project-root}" \
+  --worktree "$(pwd)" \
+  --plan-file "{plan_file}" \
+  --ticket-ref "{ref}" \
+  [--allow-manual-waiver]
+```
+
+仅当维护者在当前人工会话中明确批准 waiver、且 `{plan_file}` 已写入结构化原因/批准人/日期/范围时才传 `--allow-manual-waiver`。脚本必须以 0 退出并返回 `status=pass` 或 `status=waived`；否则 HALT，不得 push 或打开 PR。
+
+**`stop_after=build`：**（包括未显式设置停止点的 `ownership=caller`）确认 plan 为 `built` 且存在 TEA gate 记录（`PASS` 或人工流程显式 waiver）后，运行 `{skill-root}/scripts/story-handoff.mjs`，传入 `--completed claim-issue,prepare-worktree,build`、真实 branch 与 head，打印 JSON 并 HALT。不得 push、打开 PR 或把 issue 移到 review。
+
 
 ---
 
 ## Phase 8: Push and Open the PR
 
 Invoke the `bmad-gh-story-open-pr` skill with `{ref}`, `{type}`, `{title}`, `{ticket_key}`, `{issue_number}`, and
-`{plan_file}`. It pushes the branch, opens the PR (or comments on the existing one), syncs labels, and moves the issue to
-`{status-review}`.
+`{plan_file}`。它会校验已记录的 TEA gate、把 `## TEA Gate` 写入 PR 正文、push 分支、打开 PR（或在已有 PR 上评论）、同步标签，并把 issue 移到 `{status-review}`。
 
 ---
 

@@ -12,13 +12,13 @@
 
 - [快速开始与安装](guides/getting-started.md)：前置条件、Codex CLI/OpenCode v2/BMAD v7 模块安装、可选 Autopilot 安装、首个验证命令与故障排查。
 - [仓库架构](architecture.md)：单一事实源 `skills/`、宿主适配层、BMAD 配置、测试架构与 GitHub Actions 分工。
-- [术语表](glossary.md)：BMAD v7 工单、GitHub Issues store、worktree、Story 系列 skill 与 Autopilot 术语。
+- [术语表](glossary.md)：BMAD v7 工单、GitHub Issues store、TEA 固定测试门禁、worktree、Story 系列 skill 与 Autopilot 术语。
 - [BMAD 场景使用指南](guides/bmad-scenarios.md)：按场景名称组织的入口，指向可随 `bmad-gh` 分发的共享场景规范与 Autopilot 自主执行参考，并概述 review 默认、跟踪与配置分层。
 - [本地工单树与 GitHub Issues](guides/ticket-tree.md)：说明 `_bmad-output/initiative-*` 作为本地工作副本与事实源、GitHub Issues 作为镜像的关系，以及 GitHub 布局、标签、状态生命周期、阶段职责、并行 worktree 与完成后归档到 `_bmad-output/.archive/` 的最佳实践。
 
 ## 参考
 
-- [BMAD Autopilot 参考](reference/autopilot.md)：一仓一策、DeepSeek 峰谷时段、运行模式、自主执行与人工闸门、命令权限、安全边界、排障与本地验证。
+- [BMAD Autopilot 参考](reference/autopilot.md)：一仓一策、固定 TEA 门禁、DeepSeek 峰谷时段、运行模式、自主执行与人工闸门、命令权限、安全边界、排障与本地验证。
 - [配置参考](reference/configuration.md)：工作树目录、Sofia GitHub Issues store、旧 issue map 接管与 Story Sync 脚本参数。
 
 ## 开发与验证

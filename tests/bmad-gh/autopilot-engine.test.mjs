@@ -1096,6 +1096,33 @@ const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
 const args = process.argv.slice(2);
 const cdIndex = args.indexOf('--cd');
 const cwd = cdIndex >= 0 ? args[cdIndex + 1] : process.cwd();
+const promptText = args.find((arg) => typeof arg === 'string' && arg.includes('BMAD Autopilot')) || '';
+const issueMatch = /issue #(\d+)/i.exec(promptText);
+const teaTicket = (cfg.tickets || []).find((item) => String(item.tracker_id) === String(issueMatch ? issueMatch[1] : '')) || (cfg.tickets || [])[0] || {};
+const nextTeaTicket = [...(cfg.next?.ready_to_start || []), ...(cfg.next?.in_progress || [])].find((item) => String(item.tracker_id) === String(issueMatch ? issueMatch[1] : '')) || {};
+const teaEpic = teaTicket.epic || nextTeaTicket.epic || null;
+const ticketRef = String(teaTicket.ref || '1.1');
+const teaContainer = teaTicket.container || cfg.activeContainer || 'initiative-demo';
+const teaContainerName = String(teaContainer).split(/[\\/]/).pop();
+const teaEpicNum = /^(\d+)\./.exec(ticketRef)?.[1] || '1';
+const teaInitiative = teaContainerName.replace(/^initiative-/, '');
+const teaEpicName = teaEpic ? String(teaEpic).split(/[\\/]/).pop() : null;
+const hasDistinctTeaEpic = Boolean(teaEpicName && teaEpicName !== teaContainerName && teaEpicName !== 'initiative-' + teaInitiative);
+const numberedTeaRef = /^(\d+)\.(.+)$/.exec(ticketRef);
+let teaStoryKey;
+if (teaContainerName === 'backlog') {
+  teaStoryKey = 'backlog--' + String(teaTicket.file || ticketRef || 'story-demo.md').replace(/\.md$/i, '');
+} else if (numberedTeaRef && hasDistinctTeaEpic) {
+  teaStoryKey = teaInitiative + '--e' + numberedTeaRef[1] + '-s' + numberedTeaRef[2];
+} else if (hasDistinctTeaEpic) {
+  const entryId = ticketRef.split('.').at(-1);
+  teaStoryKey = teaInitiative + '--' + teaEpicName + '-s' + entryId;
+} else {
+  const entryId = ticketRef.split('.').at(-1);
+  teaStoryKey = teaInitiative + '--s' + entryId;
+}
+const teaRunKey = 'story-' + teaStoryKey;
+const teaStoryId = ticketRef;
 const configPath = join(process.env.CODEX_HOME || '', 'config.toml');
 let gitHead = null;
 let gitStatus = null;
@@ -1117,6 +1144,7 @@ cfg.codexCalls.push({
   codexHomeMode: process.env.CODEX_HOME ? statSync(process.env.CODEX_HOME).mode & 0o777 : null,
   configMode: process.env.CODEX_HOME ? statSync(configPath).mode & 0o777 : null,
   configToml: process.env.CODEX_HOME ? readFileSync(configPath, 'utf8') : '',
+  teaSkillsPresent: ['bmad-tea-test-design', 'bmad-tea-automate', 'bmad-tea-test-review', 'bmad-tea-trace', 'bmod-tea'].every((skill) => process.env.CODEX_HOME && existsSync(join(process.env.CODEX_HOME, 'skills', skill, 'SKILL.md'))),
   env: {
     DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY || null,
     OPENAI_API_KEY: process.env.OPENAI_API_KEY || null,
@@ -1318,6 +1346,133 @@ if (generatedFiles.length && !behavior.writeBeforeExit) {
     });
   }
 }
+const writeTeaArtifact = (relativePath, content) => {
+  const full = join(cwd, relativePath);
+  mkdirSync(dirname(full), { recursive: true });
+  writeFileSync(full, content);
+};
+const teaCurrentHead = () => {
+  try {
+    return execFileSync('git', ['-C', cwd, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  } catch {
+    return '';
+  }
+};
+const writeTeaReviewArtifacts = (reviewBehavior) => {
+  const teaRoot = '_bmad-output/test-artifacts';
+  if (reviewBehavior.teaTestReview !== false) {
+    const recommendation = reviewBehavior.teaTestReviewRecommendation || 'Approve';
+    const decisionRecommendation = reviewBehavior.teaTestReviewDecisionRecommendation !== undefined
+      ? reviewBehavior.teaTestReviewDecisionRecommendation
+      : recommendation;
+    let reviewBody = "---\nworkflowType: 'testarch-test-review'\nrunScope: 'story'\nrunKey: '" + teaRunKey + "'\nstoryId: '" + teaStoryId + "'\nstoryKey: '" + teaStoryKey + "'\n---\n\n# Test Quality Review: " + ticketRef + "\n\n## Executive Summary\n\n**Recommendation**: " + recommendation + "\n\n## Decision\n\n**Recommendation**: " + decisionRecommendation + '\n';
+    if (reviewBehavior.teaLeakSecret) {
+      reviewBody += "\n## Notes\n\nsecret=" + (process.env.DEEPSEEK_API_KEY || process.env.OPENAI_API_KEY || '') + '\n';
+    }
+    writeTeaArtifact(teaRoot + '/test-review/test-review-' + teaRunKey + '.md', reviewBody);
+  }
+  const gateStatus = reviewBehavior.teaTraceGateStatus || 'PASS';
+  const missing = new Set(reviewBehavior.teaTraceMissing || []);
+  const targetId = reviewBehavior.teaTraceTargetId || teaStoryId;
+  const sourceSha = reviewBehavior.teaTraceSourceSha !== undefined
+    ? reviewBehavior.teaTraceSourceSha
+    : teaCurrentHead();
+  const summaryGateStatus = reviewBehavior.teaTraceSummaryGateStatus === undefined
+    ? gateStatus
+    : reviewBehavior.teaTraceSummaryGateStatus;
+  const collectionStatus = reviewBehavior.teaTraceSummaryCollectionStatus || 'COLLECTED';
+  const decisionGateStatus = reviewBehavior.teaTraceDecisionGateStatus || gateStatus;
+  const passed = gateStatus === 'PASS' && summaryGateStatus === 'PASS' && decisionGateStatus === 'PASS' && collectionStatus === 'COLLECTED';
+  const status = passed ? 'MET' : 'NOT_MET';
+  const target = { type: 'story', id: targetId, label: 'Story ' + ticketRef };
+  if (!missing.has('matrix')) {
+    writeTeaArtifact(
+      teaRoot + '/trace/traceability-matrix-' + teaRunKey + '.md',
+      "---\nworkflowType: 'testarch-trace'\nrunScope: 'story'\nrunKey: '" + teaRunKey + "'\ntargetType: 'story'\ntargetId: '" + targetId + "'\ntargetLabel: 'Story " + ticketRef + "'\n---\n\n# Traceability Matrix: Story " + ticketRef + "\n\n## Gate Decision: " + gateStatus + '\n\n| Criterion | Test | Status |\n|---|---|---|\n| AC-1 | test-1 | COVERED |\n',
+    );
+  }
+  if (!missing.has('summary')) {
+    const summary = {
+      schema_version: '0.3.0',
+      snapshot_at: new Date().toISOString(),
+      collection_status: collectionStatus,
+      gate_basis: 'priority_thresholds',
+      source_sha: sourceSha,
+      target,
+      gate_criteria: {
+        p0_status: status,
+        p1_status: status,
+        overall_status: status,
+      },
+      blockers: passed ? [] : [{ id: 'gap-1', severity: 'high' }],
+    };
+    if (summaryGateStatus !== null) summary.gate_status = summaryGateStatus;
+    writeTeaArtifact(
+      teaRoot + '/trace/e2e-trace-summary-' + teaRunKey + '.json',
+      JSON.stringify(summary, null, 2) + '\n',
+    );
+  }
+  if (!missing.has('decision')) {
+    writeTeaArtifact(
+      teaRoot + '/trace/gate-decision-' + teaRunKey + '.json',
+      JSON.stringify(
+        {
+          schema_version: '0.1.0',
+          evaluated_at: new Date().toISOString(),
+          collection_status: 'COLLECTED',
+          gate_basis: 'priority_thresholds',
+          gate_status: decisionGateStatus,
+          gate_policy: { p0_required: 100, p1_target: 90, p1_minimum: 80, overall_minimum: 80 },
+          rationale: 'TEA trace gate ' + decisionGateStatus,
+          target,
+          p0_status: status,
+          p1_status: status,
+          overall_status: status,
+          critical_open: passed ? 0 : 1,
+          links: {},
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+  }
+};
+if (behavior.teaArtifacts !== false) {
+  const teaRoot = '_bmad-output/test-artifacts';
+  if (!isReviewCall) {
+    if (behavior.teaTestDesign === 'progress-only') {
+      writeTeaArtifact(
+        teaRoot + '/test-design/test-design-progress-' + (numberedTeaRef && hasDistinctTeaEpic ? 'epic-' + teaEpicNum : 'system') + '.md',
+        "---\nworkflowType: 'testarch-test-design'\nrunScope: '" + (numberedTeaRef && hasDistinctTeaEpic ? 'epic' : 'system') + "'\n---\n\n# Test Design Progress\n",
+      );
+    } else if (behavior.teaTestDesign !== false) {
+      if (numberedTeaRef && hasDistinctTeaEpic) {
+        writeTeaArtifact(
+          teaRoot + '/test-design/test-design-epic-' + teaEpicNum + '.md',
+          "---\nworkflowType: 'testarch-test-design'\nrunScope: 'epic'\nepicNum: '" + teaEpicNum + "'\n---\n\n# Test Design: Epic " + teaEpicNum + '\n\n- Story: ' + ticketRef + '\n- Acceptance Criteria, risk and test scope.\n',
+        );
+      } else {
+        writeTeaArtifact(
+          teaRoot + '/test-design/test-design-architecture.md',
+          "---\nworkflowType: 'testarch-test-design'\nrunScope: 'system'\n---\n\n# Test Design Architecture\n\n- Story: " + ticketRef + '\n- Acceptance Criteria, risk and test scope.\n',
+        );
+        writeTeaArtifact(
+          teaRoot + '/test-design/test-design-qa.md',
+          "---\nworkflowType: 'testarch-test-design'\nrunScope: 'system'\n---\n\n# Test Design QA\n\n- Story: " + ticketRef + '\n',
+        );
+      }
+    }
+    if (behavior.teaAutomate !== false) {
+      writeTeaArtifact(
+        teaRoot + '/atdd/atdd-checklist-' + teaStoryKey + '.md',
+        "---\nworkflowType: 'testarch-automate'\nrunScope: 'story'\nrunKey: '" + teaRunKey + "'\n---\n\n# ATDD Checklist: " + ticketRef + '\n',
+      );
+    }
+    if (behavior.teaIncludeReviewArtifacts) writeTeaReviewArtifacts({});
+  } else {
+    writeTeaReviewArtifacts(behavior);
+  }
+}
 if (Array.isArray(behavior.dirtyFiles)) {
   for (const item of behavior.dirtyFiles) {
     const full = join(cwd, item.file);
@@ -1419,6 +1574,7 @@ function makeFixture({
   next = null,
   git = false,
   codex = {},
+  codexReview = {},
   storeRepo = '',
   repoInfo = null,
   commentIdPrefix = null,
@@ -1427,6 +1583,13 @@ function makeFixture({
   breakdownFiles = null,
   ticketTree = false,
   initialFiles = {},
+  teaConfig = true,
+  teaSkills = true,
+  teaSkillsLayout = 'skills',
+  teaVersion = '4.10.3',
+  teaArtifactsSymlink = false,
+  teaArtifactsPath = '{project-root}/_bmad-output/test-artifacts',
+  activeContainer = 'initiative-demo',
 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'bmad-autopilot-e2e-'));
   cleanup.push(root);
@@ -1438,6 +1601,33 @@ function makeFixture({
   mkdirSync(join(project, '_bmad/method/scripts'), { recursive: true });
   mkdirSync(bin, { recursive: true });
   mkdirSync(worktrees, { recursive: true });
+  const codexHome = join(root, 'codex-home');
+  if (teaSkills !== false) {
+    const teaSkillsRoot =
+      teaSkillsLayout === 'plugin-cache'
+        ? join(codexHome, 'plugins', 'cache', 'bmad', 'bmad-tea', '4.10.3', 'skills')
+        : join(codexHome, 'skills');
+    for (const skill of [
+      'bmad-tea-test-design',
+      'bmad-tea-automate',
+      'bmad-tea-test-review',
+      'bmad-tea-trace',
+      'bmad-tea-nfr',
+      'bmad-tea-framework',
+      'bmad-tea-evaluate',
+      'bmod-tea',
+    ]) {
+      const skillDir = join(teaSkillsRoot, skill);
+      mkdirSync(skillDir, { recursive: true });
+      writeFileSync(join(skillDir, 'SKILL.md'), `---\nname: ${skill}\n---\n`);
+    }
+    writeFileSync(
+      join(teaSkillsRoot, 'bmod-tea', 'bmod.toml'),
+      `[bmod]\ncode = "tea"\nversion = "${teaVersion}"\n`,
+    );
+    mkdirSync(join(teaSkillsRoot, 'bmod-tea', 'knowledge'), { recursive: true });
+    writeFileSync(join(teaSkillsRoot, 'bmod-tea', 'knowledge', 'tea-index.csv'), 'id,path\n');
+  }
   writeFileSync(
     join(project, '_bmad/custom/gh-autopilot.toml'),
     makeProjectPolicy(policyOverrides),
@@ -1448,11 +1638,28 @@ function makeFixture({
   );
   writeFileSync(join(project, '_bmad/scripts/resolve_config.py'), '');
   writeFileSync(join(project, '_bmad/method/scripts/tickets.py'), '');
+  if (teaConfig !== false) {
+    writeFileSync(
+      join(project, '_bmad/config.toml'),
+      `[modules.tea]\ntest_artifacts = "${teaArtifactsPath}"\n`,
+    );
+  }
   writeFileSync(join(project, 'README.md'), '# demo\n');
   for (const [file, content] of Object.entries(initialFiles)) {
     const target = join(project, file);
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, content);
+  }
+  if (teaArtifactsSymlink) {
+    const outsideTea = join(root, 'outside-tea');
+    mkdirSync(outsideTea, { recursive: true });
+    symlinkSync(outsideTea, join(project, '_bmad-output'));
+  }
+  const gitignorePath = join(project, '.gitignore');
+  const gitignore = existsSync(gitignorePath) ? readFileSync(gitignorePath, 'utf8') : '';
+  if (!gitignore.split(/\r?\n/).includes('_bmad-output/test-artifacts/')) {
+    const prefix = gitignore && !gitignore.endsWith('\n') ? `${gitignore}\n` : gitignore;
+    writeFileSync(gitignorePath, `${prefix}_bmad-output/test-artifacts/\n`);
   }
   if (ticketTree) {
     const initiative = join(project, '_bmad-output/initiative-demo');
@@ -1488,21 +1695,21 @@ function makeFixture({
     calls: [],
     issues,
     tickets,
-    ticketStatus: { 'initiative-demo': tickets },
-    activeContainer: 'initiative-demo',
+    ticketStatus: { [activeContainer]: tickets },
+    activeContainer,
     dynamicNext: !next,
     commentIdPrefix,
     failOnComment,
     ticketFiles,
     breakdownFiles,
     next: next || {
-      folder: 'initiative-demo',
+      folder: activeContainer,
       ready_to_start: tickets
         .filter((ticket) => ['', 'backlog'].includes(ticket.tracker_status ?? ticket.state))
         .map((ticket, index) => ({
           ...ticket,
           id: index + 1,
-          epic: 'epic-demo',
+          epic: ticket.epic || 'epic-demo',
           type: 'story',
           status: '',
           hitl: false,
@@ -1513,7 +1720,7 @@ function makeFixture({
         .map((ticket, index) => ({
           ...ticket,
           id: index + 1,
-          epic: 'epic-demo',
+          epic: ticket.epic || 'epic-demo',
           type: 'story',
           status: '',
           hitl: false,
@@ -1525,6 +1732,7 @@ function makeFixture({
     resolved: {
       'core.output_folder': join(project, '_bmad-output'),
       'modules.bmad-gh.worktree_root': worktrees,
+      ...(teaConfig === false ? {} : { 'modules.tea.test_artifacts': teaArtifactsPath }),
     },
     labels: ['backlog', 'in-progress', 'review', 'story'],
     repo: repoInfo ?? {
@@ -1541,6 +1749,7 @@ function makeFixture({
     mergedPrs: {},
     blockedBy: {},
     codex,
+    codexReview,
   };
   writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
   writeExecutable(join(bin, 'gh'), FAKE_GH);
@@ -1555,6 +1764,7 @@ function makeFixture({
         ...process.env,
         PATH: [bin, process.env.PATH].join(delimiter),
         FAKE_AUTOPILOT_CONFIG: cfgPath,
+        CODEX_HOME: codexHome,
         ...extraEnv,
       },
       encoding: 'utf-8',
@@ -1567,17 +1777,19 @@ function makeFixture({
     }
     return { ...result, json };
   };
-  return { root, project, bin, cfgPath, readConfig, run };
+  return { root, project, bin, cfgPath, codexHome, readConfig, run };
 }
 
 async function runConsumeInProcess(fixture, options, extraEnv = {}) {
   const previous = {
     PATH: process.env.PATH,
     FAKE_AUTOPILOT_CONFIG: process.env.FAKE_AUTOPILOT_CONFIG,
+    CODEX_HOME: process.env.CODEX_HOME,
     ...Object.fromEntries(Object.keys(extraEnv).map((key) => [key, process.env[key]])),
   };
   process.env.PATH = [fixture.bin, previous.PATH].join(delimiter);
   process.env.FAKE_AUTOPILOT_CONFIG = fixture.cfgPath;
+  process.env.CODEX_HOME = fixture.codexHome;
   for (const [key, value] of Object.entries(extraEnv)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
@@ -1670,6 +1882,25 @@ function branchHeadInRemote(fixture, branch) {
   ).trim();
 }
 
+function remoteStoryBranchExists(fixture, branch = 'story/1.1-story-1-1') {
+  return (
+    spawnSync('git', ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], {
+      cwd: join(fixture.root, 'remote.git'),
+    }).status === 0
+  );
+}
+
+function remoteRefNames(fixture, prefix = 'refs/heads/') {
+  return exec(
+    'git',
+    ['for-each-ref', '--format=%(refname)', prefix],
+    join(fixture.root, 'remote.git'),
+  )
+    .trim()
+    .split('\n')
+    .filter(Boolean);
+}
+
 function branchHeadLocally(fixture, branch) {
   return exec('git', ['rev-parse', `refs/heads/${branch}`], fixture.project).trim();
 }
@@ -1730,6 +1961,103 @@ describe('PR 正文生成与迁移', () => {
         /\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?)\s*:?\s+(?:[\w.-]+\/[\w.-]+)?#\d+/i,
       );
     }
+  });
+
+  it('在 PR 正文写入简洁中文 TEA Gate 结论与执行证据', () => {
+    const teaGate = {
+      status: 'pass',
+      gate_status: 'PASS',
+      test_review_recommendation: 'Approve with Comments',
+      test_design: ['_bmad-output/test-artifacts/test-design/test-design-epic-1.md'],
+      test_review: ['_bmad-output/test-artifacts/test-review/test-review-story-1.1.md'],
+      trace: [
+        '_bmad-output/test-artifacts/trace/traceability-matrix-story-1.1.md',
+        '_bmad-output/test-artifacts/trace/gate-decision-story-1.1.json',
+      ],
+    };
+    const body = buildPullRequestBody({
+      issue: { number: 12, title: '工单 12' },
+      ticket: { ref: '1.1', title: '实现 TEA 固定门禁' },
+      issueNumber: 12,
+      changedFiles: ['src/feature.js', 'tests/feature.test.mjs'],
+      teaGate,
+    });
+    expect(body).toContain('## TEA Gate');
+    expect(body).toContain('结论：PASS');
+    expect(body).toContain('`_bmad-output/test-artifacts/test-design/test-design-epic-1.md`');
+    expect(body).toContain(
+      '`_bmad-output/test-artifacts/test-review/test-review-story-1.1.md`（Approve with Comments）',
+    );
+    expect(body).toContain(
+      '`_bmad-output/test-artifacts/trace/gate-decision-story-1.1.json`（PASS）',
+    );
+    expect(body).toContain('TDD RED→GREEN');
+    expect(body).toContain('CONFIRMED 缺口已修复并重跑验证');
+
+    const manual = '人工说明\n\n- 保留人工上下文。';
+    const updated = updatePullRequestBody({
+      issue: { number: 12, title: '工单 12' },
+      ticket: { ref: '1.1', title: '实现 TEA 固定门禁' },
+      issueNumber: 12,
+      existingBody: manual,
+      teaGate,
+    });
+    expect(updated).toContain(manual);
+    expect(updated).toContain('Closes #12');
+    expect(updated).toContain('## TEA Gate');
+    expect((updated.match(/## TEA Gate/g) || []).length).toBe(1);
+
+    const rerun = updatePullRequestBody({
+      issue: { number: 12, title: '工单 12' },
+      ticket: { ref: '1.1', title: '实现 TEA 固定门禁' },
+      issueNumber: 12,
+      existingBody: updated,
+      teaGate: { ...teaGate, gate_status: 'PASS', test_review_recommendation: 'Approve' },
+    });
+    expect((rerun.match(/## TEA Gate/g) || []).length).toBe(1);
+    expect(rerun).toContain('（Approve）');
+    expect(rerun).not.toContain('（Approve with Comments）');
+  });
+
+  it('刷新末尾已有 TEA Gate 的人工正文时仍保留关闭引用', () => {
+    const teaGate = {
+      status: 'pass',
+      gate_status: 'PASS',
+      test_review_recommendation: 'Approve',
+      test_design: ['_bmad-output/test-artifacts/test-design/test-design-epic-1.md'],
+      test_review: ['_bmad-output/test-artifacts/test-review/test-review-story-1.1.md'],
+      trace: ['_bmad-output/test-artifacts/trace/gate-decision-story-1.1.json'],
+    };
+    const base = {
+      issue: { number: 12, title: '工单 12' },
+      ticket: { ref: '1.1', title: '实现 TEA 固定门禁' },
+      issueNumber: 12,
+      teaGate,
+    };
+    const trailingWithClose = [
+      '人工说明',
+      '',
+      '## TEA Gate',
+      '',
+      '- 结论：FAIL',
+      '- 旧证据。',
+      '',
+      'Closes #12',
+    ].join('\n');
+    const updated = updatePullRequestBody({ ...base, existingBody: trailingWithClose });
+    expect(updated).toContain('人工说明');
+    expect(updated).toContain('结论：PASS');
+    expect(updated).not.toContain('结论：FAIL');
+    expect((updated.match(/## TEA Gate/g) || []).length).toBe(1);
+    expect((updated.match(/Closes #12/g) || []).length).toBe(1);
+
+    const trailingWithoutClose = ['人工说明', '', '## TEA Gate', '', '- 结论：FAIL'].join('\n');
+    const closed = updatePullRequestBody({ ...base, existingBody: trailingWithoutClose });
+    expect(closed).toContain('人工说明');
+    expect(closed).toContain('结论：PASS');
+    expect(closed).not.toContain('结论：FAIL');
+    expect((closed.match(/Closes #12/g) || []).length).toBe(1);
+    expect((closed.match(/## TEA Gate/g) || []).length).toBe(1);
   });
 
   it('聚合并按固定顺序截断大量改动文件', () => {
@@ -1864,7 +2192,7 @@ describe('PR 正文生成与迁移', () => {
     ).toBe(false);
   });
 
-  it('复用人工正文 PR 时只补缺失的 Closes', () => {
+  it('复用人工正文 PR 时保留正文，只补 Closes 并刷新简洁 TEA Gate', () => {
     const fixture = makeFixture({
       git: true,
       storeRepo: 'acme/demo',
@@ -1896,7 +2224,14 @@ describe('PR 正文生成与迁移', () => {
     );
     expect(consumed.status, consumed.stderr).toBe(0);
     const pr = fixture.readConfig().prs.find((item) => item.number === 78);
-    expect(pr.body).toBe('人工维护的说明\n\n- 保留现有背景。\n\nCloses acme/demo#3');
+    expect(pr.body).toContain('人工维护的说明\n\n- 保留现有背景。');
+    expect(pr.body).toContain('Closes acme/demo#3');
+    expect(pr.body).toContain('## TEA Gate');
+    expect(pr.body).toContain('结论：PASS');
+    expect(pr.body).toContain('test-review-story-demo--e1-s1.md');
+    expect(pr.body).toContain('gate-decision-story-demo--e1-s1.json');
+    expect((pr.body.match(/Closes acme\/demo#3/g) || []).length).toBe(1);
+    expect((pr.body.match(/## TEA Gate/g) || []).length).toBe(1);
   });
 });
 
@@ -2481,13 +2816,33 @@ describe('autopilot CLI boundary', () => {
       status: 'succeeded',
       model_profile: 'deepseek',
       changed_files: ['src/feature.txt'],
+      tea: {
+        status: 'pass',
+        gate_status: 'PASS',
+        test_review_recommendation: 'Approve',
+        run_key: 'story-demo--e1-s1',
+      },
     });
+    expect(consumed.json.tea.test_design).toEqual([
+      '_bmad-output/test-artifacts/test-design/test-design-epic-1.md',
+    ]);
+    expect(consumed.json.tea.test_review).toEqual([
+      '_bmad-output/test-artifacts/test-review/test-review-story-demo--e1-s1.md',
+    ]);
+    expect(consumed.json.tea.trace).toEqual(
+      expect.arrayContaining([
+        '_bmad-output/test-artifacts/trace/traceability-matrix-story-demo--e1-s1.md',
+        '_bmad-output/test-artifacts/trace/e2e-trace-summary-story-demo--e1-s1.json',
+        '_bmad-output/test-artifacts/trace/gate-decision-story-demo--e1-s1.json',
+      ]),
+    );
     expect(consumed.json.pr.number).toBeGreaterThanOrEqual(100);
 
     const cfg = fixture.readConfig();
     expect(cfg.codexCalls).toHaveLength(2);
     expect(new Set(cfg.codexCalls.map((item) => item.codexHome)).size).toBe(2);
     for (const codexCall of cfg.codexCalls) {
+      expect(codexCall.teaSkillsPresent).toBe(true);
       expect(codexCall.codexHome.startsWith(`${runnerTemp}${sep}`)).toBe(true);
       expect(isRealPathUnderSystemTemp(codexCall.codexHomeReal)).toBe(false);
       expect(codexCall.codexHomeMode).toBe(0o700);
@@ -2524,6 +2879,12 @@ describe('autopilot CLI boundary', () => {
     expect(prompt).toMatch(/untrusted|不可信|data/i);
     expect(prompt).toContain('Body 3');
     expect(prompt).toContain('bmad-build');
+    expect(prompt).toContain('bmad-tea-test-design');
+    expect(prompt).toContain('bmad-tea-automate');
+    expect(prompt).toMatch(/red.*expand|expand.*red/i);
+    expect(prompt).toMatch(/TDD RED/i);
+    expect(prompt).toContain('modules.tea.test_artifacts');
+    expect(prompt).toMatch(/fail-closed|blocked/i);
     expect(prompt).toMatch(/do not run.*review|skip.*review|defer.*review/i);
     expect(prompt).toMatch(/dedicated autopilot review phase/i);
     expect(prompt).toMatch(/collaboration\/subagent tools/i);
@@ -2532,6 +2893,15 @@ describe('autopilot CLI boundary', () => {
     expect(prompt).toContain('Guardrails:');
     const reviewPrompt = cfg.codexCalls[1].args.at(-1);
     expect(reviewPrompt).toContain('bmad-code-review');
+    expect(reviewPrompt).toContain('bmad-tea-test-review');
+    expect(reviewPrompt).toContain('bmad-tea-trace');
+    expect(reviewPrompt).toContain('headless: true');
+    expect(reviewPrompt).toContain('review_files');
+    expect(reviewPrompt).toMatch(/CONFIRMED/);
+    expect(reviewPrompt).toMatch(/gate-decision.*PASS|PASS.*gate-decision/is);
+    expect(reviewPrompt).toContain('bmad-tea-nfr');
+    expect(reviewPrompt).toContain('bmad-tea-framework');
+    expect(reviewPrompt).toContain('bmad-tea-evaluate');
     expect(reviewPrompt).toMatch(/high\/thorough/i);
     expect(reviewPrompt).toMatch(/multi-agent independent review/i);
     expect(reviewPrompt).toMatch(/collaboration\/subagent tools/i);
@@ -2552,6 +2922,11 @@ describe('autopilot CLI boundary', () => {
     expect(pr.body).toMatch(/^Closes #3\n\n## 概要\n/);
     expect(pr.body).toContain('## 主要改动');
     expect(pr.body).toContain('src/feature.txt');
+    expect(pr.body).toContain('## TEA Gate');
+    expect(pr.body).toContain('结论：PASS');
+    expect(pr.body).toContain('test-design-epic-1.md');
+    expect(pr.body).toContain('test-review-story-demo--e1-s1.md');
+    expect(pr.body).toContain('gate-decision-story-demo--e1-s1.json');
     expect((pr.body.match(/Closes /g) || []).length).toBe(1);
     expect(pr.body).not.toMatch(/Autopilot|Policy hash|Run ID|Model profile|Automated BMAD/);
     const issue = cfg.issues.find((item) => item.number === 3);
@@ -2572,6 +2947,424 @@ describe('autopilot CLI boundary', () => {
     expect(successMain).toContain('评审');
     expect(successMain).not.toMatch(/Run ID|Model profile|Policy hash|Attempt:/);
     expect(successMain).not.toContain(selected.run_id);
+  });
+
+  function consumeSelectedIssue(fixture, extraEnv = {}) {
+    const plan = fixture.run(['plan', '--now', NOW]);
+    expect(plan.status, plan.stderr).toBe(0);
+    expect(plan.json.selected).toHaveLength(1);
+    return fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', plan.json.selected[0].run_id],
+      { DEEPSEEK_API_KEY: 'sk-tea-gate-sentinel', ...extraEnv },
+    );
+  }
+
+  it('fails closed before Codex when modules.tea.test_artifacts is not configured', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      teaConfig: false,
+      codex: { file: 'src/feature.txt', content: 'implemented\n' },
+    });
+    const consumed = consumeSelectedIssue(fixture);
+    expect(consumed.status).toBe(1);
+    expect(consumed.json).toMatchObject({
+      status: 'failed',
+      failure_kind: 'tea_unavailable',
+      will_retry: false,
+    });
+    expect(consumed.json.error).toMatch(/TEA|modules\.tea|test_artifacts/i);
+    expect(fixture.readConfig().codexCalls).toBeUndefined();
+    expect(fixture.readConfig().prs).toHaveLength(0);
+    expect(remoteStoryBranchExists(fixture)).toBe(false);
+    expect(fixture.readConfig().issues[0].labels.map((label) => label.name)).toContain(
+      'autopilot:failed',
+    );
+    const comment = fixture
+      .readConfig()
+      .issues[0].comments.find((item) => item.body.includes('bmad-gh-autopilot:run'));
+    expect(comment?.body).toContain('TEA');
+    expect(comment?.body).not.toContain('sk-tea-gate-sentinel');
+  });
+
+  it('fails closed before Codex when required TEA skills are missing from the runner', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      teaSkills: false,
+      codex: { file: 'src/feature.txt', content: 'implemented\n' },
+    });
+    const consumed = consumeSelectedIssue(fixture);
+    expect(consumed.status).toBe(1);
+    expect(consumed.json).toMatchObject({
+      status: 'failed',
+      failure_kind: 'tea_unavailable',
+      will_retry: false,
+    });
+    expect(consumed.json.error).toContain('bmad-tea-test-design');
+    expect(consumed.json.error).toContain('bmad-tea-trace');
+    expect(fixture.readConfig().codexCalls).toBeUndefined();
+    expect(fixture.readConfig().prs).toHaveLength(0);
+    expect(remoteStoryBranchExists(fixture)).toBe(false);
+  });
+
+  it('fails closed when the implement phase does not produce a TEA test design', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: {
+        file: 'src/feature.txt',
+        content: 'implemented\n',
+        teaTestDesign: false,
+      },
+    });
+    const consumed = consumeSelectedIssue(fixture);
+    expect(consumed.status).toBe(1);
+    expect(consumed.json).toMatchObject({ status: 'failed', failure_kind: 'tea_gate_failed' });
+    expect(consumed.json.error).toMatch(/test-design|test design/i);
+    expect(fixture.readConfig().codexCalls).toHaveLength(1);
+    expect(fixture.readConfig().prs).toHaveLength(0);
+    expect(remoteStoryBranchExists(fixture)).toBe(false);
+  });
+
+  it('fails closed when bmad-tea-test-review requests changes', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: { file: 'src/feature.txt', content: 'implemented\n' },
+      codexReview: { teaTestReviewRecommendation: 'Request Changes' },
+    });
+    const consumed = consumeSelectedIssue(fixture);
+    expect(consumed.status).toBe(1);
+    expect(consumed.json).toMatchObject({ status: 'failed', failure_kind: 'tea_gate_failed' });
+    expect(consumed.json.error).toMatch(/Request Changes|test-review/i);
+    expect(fixture.readConfig().codexCalls).toHaveLength(2);
+    expect(fixture.readConfig().prs).toHaveLength(0);
+    expect(remoteStoryBranchExists(fixture)).toBe(false);
+  });
+
+  it.each(['CONCERNS', 'FAIL', 'WAIVED'])(
+    'fails closed for a non-PASS trace gate (%s), including an unattended WAIVED claim',
+    (gateStatus) => {
+      const fixture = makeFixture({
+        git: true,
+        policyOverrides: { mode: 'auto' },
+        codex: { file: 'src/feature.txt', content: 'implemented\n' },
+        codexReview: { teaTraceGateStatus: gateStatus },
+      });
+      const consumed = consumeSelectedIssue(fixture);
+      expect(consumed.status).toBe(1);
+      expect(consumed.json).toMatchObject({
+        status: 'failed',
+        failure_kind: 'tea_gate_failed',
+      });
+      expect(consumed.json.error).toMatch(/PASS|gate|trace/i);
+      expect(fixture.readConfig().prs).toHaveLength(0);
+      expect(remoteStoryBranchExists(fixture)).toBe(false);
+    },
+  );
+
+  it('requires the complete trace artifact set for the same run key', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: { file: 'src/feature.txt', content: 'implemented\n' },
+      codexReview: { teaTraceMissing: ['matrix'] },
+    });
+    const consumed = consumeSelectedIssue(fixture);
+    expect(consumed.status).toBe(1);
+    expect(consumed.json).toMatchObject({ status: 'failed', failure_kind: 'tea_gate_failed' });
+    expect(consumed.json.error).toMatch(/traceability-matrix|trace/i);
+    expect(fixture.readConfig().prs).toHaveLength(0);
+    expect(remoteStoryBranchExists(fixture)).toBe(false);
+  });
+
+  it('fails closed when the installed TEA module is not version 4.10.3', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      teaVersion: '4.9.0',
+      codex: { file: 'src/feature.txt', content: 'implemented\n' },
+    });
+    const consumed = consumeSelectedIssue(fixture);
+    expect(consumed.status).toBe(1);
+    expect(consumed.json).toMatchObject({
+      status: 'failed',
+      failure_kind: 'tea_unavailable',
+      will_retry: false,
+    });
+    expect(consumed.json.error).toContain('4.10.3');
+    expect(consumed.json.error).toContain('4.9.0');
+    expect(fixture.readConfig().codexCalls).toBeUndefined();
+  });
+
+  it('fails closed when modules.tea.test_artifacts escapes the worktree through a symlink', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      teaArtifactsSymlink: true,
+      codex: { file: 'src/feature.txt', content: 'implemented\n' },
+    });
+    const consumed = consumeSelectedIssue(fixture);
+    expect(consumed.status).toBe(1);
+    expect(consumed.json).toMatchObject({
+      status: 'failed',
+      failure_kind: 'tea_unavailable',
+      will_retry: false,
+    });
+    expect(consumed.json.error).toMatch(/test_artifacts|工作树|symlink|link/i);
+    expect(fixture.readConfig().codexCalls).toBeUndefined();
+  });
+
+  it('materializes TEA skills from a plugin-cache-only install into each temporary CODEX_HOME', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      teaSkillsLayout: 'plugin-cache',
+      codex: { file: 'src/feature.txt', content: 'implemented\n' },
+    });
+    const consumed = consumeSelectedIssue(fixture);
+    expect(consumed.status, consumed.stderr).toBe(0);
+    expect(consumed.json.status).toBe('succeeded');
+    const cfg = fixture.readConfig();
+    expect(cfg.codexCalls).toHaveLength(2);
+    for (const call of cfg.codexCalls) expect(call.teaSkillsPresent).toBe(true);
+  });
+
+  it('accepts TEA 4.10.3 v7 initiative-entry target and run-key identities', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      activeContainer: 'initiative-solo',
+      issues: [openIssue(3)],
+      tickets: [
+        {
+          ref: '2',
+          file: 'story-solo.md',
+          epic: 'initiative-solo',
+          title: 'Solo story',
+          tracker_id: '3',
+          tracker_status: 'backlog',
+          assignee: '',
+          state: 'backlog',
+        },
+      ],
+      codex: { file: 'src/solo.txt', content: 'done\n' },
+    });
+    const consumed = consumeSelectedIssue(fixture);
+    expect(consumed.status, consumed.stderr).toBe(0);
+    expect(consumed.json.tea.run_key).toBe('story-solo--s2');
+  });
+
+  it('accepts TEA 4.10.3 v7 backlog-leaf target and run-key identities', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      activeContainer: 'backlog',
+      issues: [openIssue(3)],
+      tickets: [
+        {
+          ref: 'story-checkout.md',
+          file: 'story-checkout.md',
+          title: 'Checkout story',
+          tracker_id: '3',
+          tracker_status: 'backlog',
+          assignee: '',
+          state: 'backlog',
+        },
+      ],
+      codex: { file: 'src/checkout.txt', content: 'done\n' },
+    });
+    const consumed = consumeSelectedIssue(fixture);
+    expect(consumed.status, consumed.stderr).toBe(0);
+    expect(consumed.json.tea.run_key).toBe('story-backlog--story-checkout');
+  });
+
+  it('fails closed when review leaves code changes uncommitted before TEA validation', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: { file: 'src/feature.txt', content: 'implemented\n' },
+      codexReview: {
+        file: 'src/review-uncommitted.txt',
+        content: 'pending\n',
+        commit: false,
+      },
+    });
+    const consumed = consumeSelectedIssue(fixture);
+    expect(consumed.status).toBe(1);
+    expect(consumed.json).toMatchObject({ status: 'failed', failure_kind: 'tea_gate_failed' });
+    expect(consumed.json.error).toMatch(/未提交|commit|uncommitted|HEAD/i);
+    expect(fixture.readConfig().prs).toHaveLength(0);
+    expect(remoteRefNames(fixture)).toEqual(['refs/heads/main']);
+  });
+
+  it('does not push a story or recovery ref when a TEA gate fails', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: { file: 'src/feature.txt', content: 'implemented\n' },
+      codexReview: { teaTraceGateStatus: 'FAIL' },
+    });
+    const consumed = consumeSelectedIssue(fixture);
+    expect(consumed.status).toBe(1);
+    expect(consumed.json).toMatchObject({ status: 'failed', failure_kind: 'tea_gate_failed' });
+    expect(remoteRefNames(fixture)).toEqual(['refs/heads/main']);
+  });
+
+  it.each([
+    ['the worktree root', '{project-root}'],
+    ['a non-listed source directory', '{project-root}/backend/test-artifacts'],
+  ])('fails closed when modules.tea.test_artifacts points to %s', (_label, teaArtifactsPath) => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      teaArtifactsPath,
+      codex: { file: 'src/feature.txt', content: 'implemented\n' },
+    });
+    const consumed = consumeSelectedIssue(fixture);
+    expect(consumed.status).toBe(1);
+    expect(consumed.json).toMatchObject({
+      status: 'failed',
+      failure_kind: 'tea_unavailable',
+      will_retry: false,
+    });
+    expect(consumed.json.error).toMatch(/test_artifacts|目录|源码|工作树/i);
+    expect(fixture.readConfig().codexCalls).toBeUndefined();
+  });
+
+  it('rejects review evidence created during implement when review does not rerun TEA', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: {
+        file: 'src/feature.txt',
+        content: 'implemented\n',
+        teaIncludeReviewArtifacts: true,
+      },
+      codexReview: { teaArtifacts: false },
+    });
+    const consumed = consumeSelectedIssue(fixture);
+    expect(consumed.status).toBe(1);
+    expect(consumed.json).toMatchObject({ status: 'failed', failure_kind: 'tea_gate_failed' });
+    expect(consumed.json.error).toMatch(/review|test-review|trace/i);
+    expect(fixture.readConfig().prs).toHaveLength(0);
+    expect(remoteStoryBranchExists(fixture)).toBe(false);
+  });
+
+  it('rejects a TEA progress checkpoint as the final test design', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: {
+        file: 'src/feature.txt',
+        content: 'implemented\n',
+        teaTestDesign: 'progress-only',
+      },
+    });
+    const consumed = consumeSelectedIssue(fixture);
+    expect(consumed.status).toBe(1);
+    expect(consumed.json).toMatchObject({ status: 'failed', failure_kind: 'tea_gate_failed' });
+    expect(consumed.json.error).toMatch(/test-design|测试设计/i);
+    expect(fixture.readConfig().prs).toHaveLength(0);
+    expect(remoteStoryBranchExists(fixture)).toBe(false);
+  });
+
+  it('fails closed when review removes the previously produced test design', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: { file: 'src/feature.txt', content: 'implemented\n' },
+      codexReview: {
+        deleteFiles: ['_bmad-output/test-artifacts/test-design/test-design-epic-1.md'],
+      },
+    });
+    const consumed = consumeSelectedIssue(fixture);
+    expect(consumed.status).toBe(1);
+    expect(consumed.json).toMatchObject({ status: 'failed', failure_kind: 'tea_gate_failed' });
+    expect(consumed.json.error).toMatch(/test-design|测试设计/i);
+    expect(fixture.readConfig().prs).toHaveLength(0);
+    expect(remoteStoryBranchExists(fixture)).toBe(false);
+  });
+
+  it('fails closed when the two test-review Recommendation copies disagree', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: { file: 'src/feature.txt', content: 'implemented\n' },
+      codexReview: {
+        teaTestReviewRecommendation: 'Approve',
+        teaTestReviewDecisionRecommendation: 'Block',
+      },
+    });
+    const consumed = consumeSelectedIssue(fixture);
+    expect(consumed.status).toBe(1);
+    expect(consumed.json).toMatchObject({ status: 'failed', failure_kind: 'tea_gate_failed' });
+    expect(consumed.json.error).toMatch(/Recommendation|test-review/i);
+    expect(fixture.readConfig().prs).toHaveLength(0);
+  });
+
+  it.each([
+    ['missing summary gate status', { teaTraceSummaryGateStatus: null }],
+    ['incomplete summary collection', { teaTraceSummaryCollectionStatus: 'PARTIAL' }],
+  ])('fails closed for %s', (_label, codexReview) => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: { file: 'src/feature.txt', content: 'implemented\n' },
+      codexReview,
+    });
+    const consumed = consumeSelectedIssue(fixture);
+    expect(consumed.status).toBe(1);
+    expect(consumed.json).toMatchObject({ status: 'failed', failure_kind: 'tea_gate_failed' });
+    expect(consumed.json.error).toMatch(/trace|gate_status|collection_status|PASS/i);
+    expect(fixture.readConfig().prs).toHaveLength(0);
+  });
+
+  it('fails closed when trace artifacts target another story', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: { file: 'src/feature.txt', content: 'implemented\n' },
+      codexReview: { teaTraceTargetId: 'other--e9-s9' },
+    });
+    const consumed = consumeSelectedIssue(fixture);
+    expect(consumed.status).toBe(1);
+    expect(consumed.json).toMatchObject({ status: 'failed', failure_kind: 'tea_gate_failed' });
+    expect(consumed.json.error).toMatch(/target|story|目标/i);
+    expect(fixture.readConfig().prs).toHaveLength(0);
+  });
+
+  it('fails closed when trace evidence was evaluated for another HEAD', () => {
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: { file: 'src/feature.txt', content: 'implemented\n' },
+      codexReview: { teaTraceSourceSha: '0'.repeat(40) },
+    });
+    const consumed = consumeSelectedIssue(fixture);
+    expect(consumed.status).toBe(1);
+    expect(consumed.json).toMatchObject({ status: 'failed', failure_kind: 'tea_gate_failed' });
+    expect(consumed.json.error).toMatch(/source_sha|HEAD|commit/i);
+    expect(fixture.readConfig().prs).toHaveLength(0);
+  });
+
+  it('fails closed without leaking a known secret found in a TEA artifact', () => {
+    const secret = 'sk-tea-artifact-secret-sentinel';
+    const fixture = makeFixture({
+      git: true,
+      policyOverrides: { mode: 'auto' },
+      codex: { file: 'src/feature.txt', content: 'implemented\n' },
+      codexReview: { teaLeakSecret: true },
+    });
+    const consumed = consumeSelectedIssue(fixture, { DEEPSEEK_API_KEY: secret });
+    expect(consumed.status).toBe(1);
+    expect(consumed.json).toMatchObject({ status: 'failed', failure_kind: 'tea_gate_failed' });
+    expect(consumed.json.error).toMatch(/secret|密钥/i);
+    expect(JSON.stringify(consumed.json)).not.toContain(secret);
+    expect(fixture.readConfig().prs).toHaveLength(0);
+    const issueText = JSON.stringify(fixture.readConfig().issues[0]);
+    expect(issueText).not.toContain(secret);
   });
 
   it('escapes and bounds untrusted issue content inside the implement prompt', () => {

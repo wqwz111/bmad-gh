@@ -589,6 +589,7 @@ describe('OpenCode package packaging', () => {
     expect(packaged.has('skills/bmad-gh-autopilot/references/autonomy-model.md')).toBe(true);
     expect(packaged.has('skills/bmad-gh-story-context/references/bmad-scenarios.md')).toBe(true);
     expect(packaged.has('skills/bmad-gh-story-context/references/rules-template.toml')).toBe(true);
+    expect(packaged.has('skills/bmad-gh-story-context/scripts/validate-tea-gate.mjs')).toBe(true);
     expect(packaged.has('skills/bmod-bmad-gh/help/routing.toml')).toBe(true);
     expect(packaged.has('package.json')).toBe(true);
     expect(packaged.has('README.md')).toBe(true);
@@ -1106,6 +1107,14 @@ describe('repository-native documentation', () => {
       'bmad-deep-recon',
       'bmad-distill',
       'bmad-code-review',
+      'bmad-tea-test-design',
+      'bmad-tea-automate',
+      'bmad-tea-test-review',
+      'bmad-tea-trace',
+      '{test_artifacts}',
+      'CONFIRMED',
+      'fail-closed',
+      'waiver',
       'bmad-review',
       'lenses',
       'bmad-customize',
@@ -1158,6 +1167,8 @@ describe('repository-native documentation', () => {
       'review=medium',
       'review=high',
       'quick`/`thorough`/`auto',
+      'TEA',
+      'bmad-tea-test-design',
       'hitl',
       'auto_merge',
     ]) {
@@ -1178,6 +1189,7 @@ describe('repository-native documentation', () => {
       '配置与文档小改不走 BMAD；直接修改并运行相关检查，不创建 ticket/issue。',
       '单次小改默认 review=medium（BMAD v7.3+ `bmad-agent-dev`/`bmad-code-review`）；BMAD v7.2.1 与当前 Story Build/Autopilot 的 `bmad-build` 路径使用 `quick`/`thorough`/`auto`，不要直接传 `medium`/`high`。高风险、共享契约或仓库治理要求可提高到 review=high。',
       '完整场景遵循 skills/bmad-gh-story-context/references/bmad-scenarios.md 的场景判定与最小够用路径；Autopilot 自主执行与人工闸门遵循 skills/bmad-gh-autopilot/references/autonomy-model.md。',
+      'Story 实现与 PR 交付固定执行 TEA gate：先使用 bmad-tea-test-design 在 {test_artifacts}/test-design/ 产出或更新测试设计，再按 bmad-tea-automate red/expand 或等价 TDD RED→GREEN 补齐验收测试；打开 PR 前运行 bmad-tea-test-review 与 bmad-tea-trace，修复 CONFIRMED 缺口并重跑验证，在 story result/plan 与 PR 正文记录结论；TEA 缺失、未配置、失败或 gate 未通过必须 fail-closed/blocked，只有维护者在人工流程中显式 waiver 并记录后才可在人工路径继续，Autopilot 不得自动接受 WAIVED。',
     ];
     const parsed = parseTomlSource(rules);
     expect(parsed.rules).toHaveLength(2);
@@ -1204,6 +1216,7 @@ describe('repository-native documentation', () => {
       '配置与文档小改不走 BMAD：不改变行为、契约、权限、调度或自动化策略时，直接编辑并运行相关检查，不创建 ticket/Issue。',
       '单次小改直接使用 bmad-agent-dev 的 BUILD，默认 review=medium（BMAD v7.3+；BMAD v7.2.1 与当前 Story Build 的 bmad-build 路径使用 quick/thorough/auto，不直接传 medium/high）；不创建 ticket/Issue，仅本地分支提交。',
       '独立 ticket、Epic/Initiative、现有代码库、澄清/原型、PR/代码评审、团队治理与定制等完整场景遵循 `bmad-gh-story-context` skill 的 `references/bmad-scenarios.md`。',
+      'Story 实现与 PR 交付固定执行 TEA gate：使用 bmad-tea-test-design 产出或更新 {test_artifacts}/test-design/ 测试设计，按 bmad-tea-automate red/expand 或等价 TDD RED→GREEN 补齐验收测试，打开 PR 前运行 bmad-tea-test-review 与 bmad-tea-trace 并修复 CONFIRMED 缺口、记录结果；TEA 缺失、失败或 gate 未通过必须阻塞，只有维护者在人工流程中显式 waiver 记录在 result/PR 后才可在人工路径继续，Autopilot 不得自动接受 WAIVED。',
     ];
     for (const surface of ['workflow', 'agent']) {
       const rule = parsed.rules.find((item) => item.surface === surface);

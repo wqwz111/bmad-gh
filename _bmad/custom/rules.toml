@@ -34,6 +34,7 @@ persistent_facts = [
   "配置与文档小改不走 BMAD；直接修改并运行相关检查，不创建 ticket/issue。",
   "单次小改默认 review=medium（BMAD v7.3+ `bmad-agent-dev`/`bmad-code-review`）；BMAD v7.2.1 与当前 Story Build/Autopilot 的 `bmad-build` 路径使用 `quick`/`thorough`/`auto`，不要直接传 `medium`/`high`。高风险、共享契约或仓库治理要求可提高到 review=high。",
   "完整场景遵循 skills/bmad-gh-story-context/references/bmad-scenarios.md 的场景判定与最小够用路径；Autopilot 自主执行与人工闸门遵循 skills/bmad-gh-autopilot/references/autonomy-model.md。",
+  "Story 实现与 PR 交付固定执行 TEA gate：先使用 bmad-tea-test-design 在 {test_artifacts}/test-design/ 产出或更新测试设计，再按 bmad-tea-automate red/expand 或等价 TDD RED→GREEN 补齐验收测试；打开 PR 前运行 bmad-tea-test-review 与 bmad-tea-trace，修复 CONFIRMED 缺口并重跑验证，在 story result/plan 与 PR 正文记录结论；TEA 缺失、未配置、失败或 gate 未通过必须 fail-closed/blocked，只有维护者在人工流程中显式 waiver 并记录后才可在人工路径继续，Autopilot 不得自动接受 WAIVED。",
 ]
 
 [[rules]]
@@ -59,4 +60,5 @@ persistent_facts = [
   "配置与文档小改不走 BMAD；直接修改并运行相关检查，不创建 ticket/issue。",
   "单次小改默认 review=medium（BMAD v7.3+ `bmad-agent-dev`/`bmad-code-review`）；BMAD v7.2.1 与当前 Story Build/Autopilot 的 `bmad-build` 路径使用 `quick`/`thorough`/`auto`，不要直接传 `medium`/`high`。高风险、共享契约或仓库治理要求可提高到 review=high。",
   "完整场景遵循 skills/bmad-gh-story-context/references/bmad-scenarios.md 的场景判定与最小够用路径；Autopilot 自主执行与人工闸门遵循 skills/bmad-gh-autopilot/references/autonomy-model.md。",
+  "Story 实现与 PR 交付固定执行 TEA gate：先使用 bmad-tea-test-design 在 {test_artifacts}/test-design/ 产出或更新测试设计，再按 bmad-tea-automate red/expand 或等价 TDD RED→GREEN 补齐验收测试；打开 PR 前运行 bmad-tea-test-review 与 bmad-tea-trace，修复 CONFIRMED 缺口并重跑验证，在 story result/plan 与 PR 正文记录结论；TEA 缺失、未配置、失败或 gate 未通过必须 fail-closed/blocked，只有维护者在人工流程中显式 waiver 并记录后才可在人工路径继续，Autopilot 不得自动接受 WAIVED。",
 ]

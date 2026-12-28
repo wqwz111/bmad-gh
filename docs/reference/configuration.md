@@ -19,6 +19,10 @@ worktree_root = "../my-project-worktrees"
 
 只安装 Codex 或 OpenCode 插件时没有模块问题，直接使用默认值。
 
+## TEA 测试产物
+
+固定 TEA 门禁读取 `[modules.tea].test_artifacts`（默认 `{project-root}/_bmad-output/test-artifacts`）。`bmad-tea-test-design`、`bmad-tea-automate`、`bmad-tea-test-review` 与 `bmad-tea-trace` 的产物必须写入该目录下的 `test-design/`、`atdd/`、`automate/`、`test-review/`、`trace/` 等官方子目录，不得混入源码目录。需要调整目录位置时，在 `_bmad/custom/config.toml` 的 `[modules.tea]` 中设置团队共享值；路径必须按规范化真实路径严格位于当前 worktree 内的独立产物根下（顶层段为 `_bmad-output` 或 `artifacts`/`test-artifacts`/`qa-artifacts` 等），不能通过 symlink 逃逸或指向工单树、源码、测试、Git/BMAD 控制目录，否则 Autopilot consume 与手工校验都会以 `tea_unavailable` fail-closed。TEA 未安装、版本不是 4.10.3 或未配置时同样不得静默跳过；人工流程统一运行 `skills/bmad-gh-story-context/scripts/validate-tea-gate.mjs`，只有维护者显式 waiver 并以结构化字段记录在 story result 与 PR 正文后才可带 `--allow-manual-waiver` 继续，Autopilot 始终拒绝 `WAIVED`。
+
 ## Sofia GitHub Issues store
 
 bmad-gh 复用 Sofia 的 GitHub Issues store，不另外维护 issue 映射表。store 配置来自 `_bmad/custom/ticketing-store-config.toml`。如果存在共享 workspace，会先读取 workspace 配置，再用当前项目文件逐键覆盖。
