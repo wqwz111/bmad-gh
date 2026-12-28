@@ -72,10 +72,10 @@ why = "Runs policy checks, dry-run plans, lifecycle handlers, and summaries with
 
 [[routes]]
 kind = "intent"
-when = "启用或审计外部反馈 Issue Forms、可信来源判定、feedback:* 状态标签与未接纳隔离"
+when = "启用或审计外部反馈 Issue Forms、可信来源判定、feedback:* 状态标签、未接纳隔离或模型提案共享契约"
 recommend = "bmad-gh-feedback-intake"
 alt = ["bmad-gh-autopilot"]
-why = "提供四类 Issue Forms、共享反馈核心与 fail-closed 隔离；不实现模型语义分析或接纳。"
+why = "提供四类 Issue Forms、共享反馈核心、模型提案共享契约与 fail-closed 隔离；隔离模型运行时与显式接纳属于后续 story。"
 
 [[slots]]
 module = "method"
