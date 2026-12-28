@@ -32,6 +32,7 @@
 - 权限、CI/workflow、发布或删除/清理逻辑发生变化。
 - 同时修改多个宿主入口、共享 skill、安装副本或跨目录契约。
 - 修改 Autopilot 策略 schema、调度/时区、租约、命令授权、密钥注入、路径 guardrails、自动合并、PR 生命周期或 GitHub Actions 权限。
+- 修改外部反馈 Issue Forms、`[external_feedback]`、`feedback-core.mjs`、来源/权限判定、不可信内容信封、限额或未接纳隔离；此类变更必须核对 `feedback-core.mjs` 安装副本、单一 `feedback:new`/`feedback:proposed`/`feedback:needs-clarification` 状态族、恶意内容/查询失败 fail-closed、未接纳隔离和旧 intake/triage 兼容。
 - 涉及版本发布、版本一致性、BMAD 配置、工单树或持久化状态。
 - 改动跨 3 个以上文件，或用户/工单明确要求高等级评审。
 

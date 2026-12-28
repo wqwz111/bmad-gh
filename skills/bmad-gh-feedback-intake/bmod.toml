@@ -1,0 +1,9 @@
+[skill]
+bmod = "bmod-bmad-gh"
+source = "github:wqwz111/bmad-gh/skills"
+
+[skill.help]
+phase = "anytime"
+when = "启用或审计外部反馈 Issue Forms、可信来源判定、feedback:* 状态标签与未接纳隔离"
+not_when = "需要模型语义分析、提案生成或维护者显式接纳"
+writes = ".github/ISSUE_TEMPLATE/*.yml、GitHub feedback:* 状态标签与可信 feedback marker"

@@ -24,6 +24,7 @@ const RECORD = 'bmod-bmad-gh';
 const RECORD_DESCRIPTION = 'Required bmod metadata. Never invoke this skill.';
 const EXPECTED_MEMBERS = [
   'bmad-gh-autopilot',
+  'bmad-gh-feedback-intake',
   'bmad-gh-github-ops',
   'bmad-gh-story-init',
   'bmad-gh-story-build',
@@ -319,7 +320,7 @@ function tomlStringList(content, table, key) {
 }
 
 describe('skills are self-contained (BMad v7 skill layout)', () => {
-  it('finds the module record and exactly the twelve member skills', () => {
+  it('finds the module record and exactly the thirteen member skills', () => {
     expect(skillDirs).toEqual([...EXPECTED_MEMBERS, RECORD].sort());
     expect(memberDirs).toEqual([...EXPECTED_MEMBERS].sort());
   });
@@ -1293,6 +1294,17 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     );
     expect(retryable.result.status, retryable.result.stderr).toBe(0);
     expect(retryable.calls).toEqual([]);
+
+    const blocked = runConsumeFailureStep(
+      template,
+      JSON.stringify({
+        command: 'consume',
+        status: 'blocked',
+        blocked_reason: 'unaccepted_external_feedback',
+      }),
+    );
+    expect(blocked.result.status, blocked.result.stderr).toBe(0);
+    expect(blocked.calls).toEqual([]);
   });
 
   it('keeps runner context at step scope and avoids dynamic max-parallel expressions', () => {
@@ -1533,6 +1545,80 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
   it('does not mutate issues from the observe-mode plan failure handler', () => {
     expect(template).toContain('if [ "$MODE" = "observe" ]');
     expect(template).toContain('Plan failed in observe or invalid policy mode');
+  });
+});
+
+describe('external feedback intake skill contracts', () => {
+  const feedbackRoot = join(SKILLS_ROOT, 'bmad-gh-feedback-intake');
+  const formsRoot = join(feedbackRoot, 'assets/issue-templates');
+
+  it('ships four structured Issue Forms and a shared installed feedback core', () => {
+    const forms = {
+      bug: ['复现步骤', '预期行为', '实际行为', '环境 / 版本', '日志 / 堆栈', '严重程度提示'],
+      feature: ['问题', '建议方案', '预期价值', '替代方案'],
+      spike: ['问题', '目标', '时间盒', '决策问题'],
+      other: ['问题', '补充信息'],
+    };
+    for (const [id, headings] of Object.entries(forms)) {
+      const file = join(formsRoot, `${id}.yml`);
+      expect(existsSync(file), file).toBe(true);
+      const text = readFileSync(file, 'utf-8');
+      for (const heading of headings) expect(text, `${id}.yml`).toContain(`label: ${heading}`);
+      expect(text).not.toMatch(/^labels:|^type:/m);
+    }
+    expect(
+      Buffer.compare(
+        readFileSync(join(REPO_ROOT, '.github/scripts/feedback-core.mjs')),
+        readFileSync(join(feedbackRoot, 'scripts/feedback-core.mjs')),
+      ),
+    ).toBe(0);
+  });
+
+  it('documents conservative opt-in, untrusted data boundaries and no semantic implementation', () => {
+    const feedbackSkill = readFileSync(join(feedbackRoot, 'SKILL.md'), 'utf-8');
+    const autopilotSkill = readFileSync(join(SKILLS_ROOT, 'bmad-gh-autopilot/SKILL.md'), 'utf-8');
+    const setupSkill = readFileSync(
+      join(SKILLS_ROOT, 'bmad-gh-story-setup-autopilot/SKILL.md'),
+      'utf-8',
+    );
+    const storyBuildSkill = readFileSync(
+      join(SKILLS_ROOT, 'bmad-gh-story-build/SKILL.md'),
+      'utf-8',
+    );
+    for (const token of [
+      '.github/ISSUE_TEMPLATE/',
+      'feedback:new',
+      'feedback:proposed',
+      'feedback:needs-clarification',
+      'enabled = false',
+      'author_association',
+      '不可信',
+      'fail-closed',
+      '不实现模型语义分析',
+    ]) {
+      expect(feedbackSkill, token).toContain(token);
+    }
+    for (const token of ['external_feedback', 'feedback:new', 'feedback-core.mjs', '不可信']) {
+      expect(autopilotSkill, token).toContain(token);
+    }
+    for (const token of [
+      'feedback-core.mjs',
+      '.github/ISSUE_TEMPLATE/',
+      'feedback:new',
+      'external_feedback',
+    ]) {
+      expect(setupSkill, token).toContain(token);
+    }
+    expect(storyBuildSkill).toContain('feedback-guard.mjs');
+    expect(storyBuildSkill).toContain('unaccepted_external_feedback');
+    expect(existsSync(join(SKILLS_ROOT, 'bmad-gh-story-build/scripts/feedback-guard.mjs'))).toBe(
+      true,
+    );
+  });
+
+  it('routes external feedback setup through bmod help', () => {
+    const routing = readFileSync(join(SKILLS_ROOT, RECORD, 'help/routing.toml'), 'utf-8');
+    expect(routing).toContain('recommend = "bmad-gh-feedback-intake"');
   });
 });
 
