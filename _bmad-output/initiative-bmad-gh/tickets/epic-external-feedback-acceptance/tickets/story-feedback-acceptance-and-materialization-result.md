@@ -50,3 +50,11 @@ review_source: direct-self-review
 
 - 全仓库 `npm test` 未在本次最终 HEAD 上重跑；当前仅依赖相关定向套件与既有全量通过基线，极端跨模块回归风险保留为未验证项。
 - 真实 GitHub 远端边界演练未在本地执行（使用 fake GitHub + 真实临时 `tickets.py` 树验证同一协议），合并后需由维护者按仓库流程确认。
+
+## Delivery
+
+- Branch：`story/8.1-显式接纳闸门与分类型事务性落地`
+- Implementation commit：`e3cb5320dcd74cd674565da4916d19896cfe1b66`
+- Result commit：`b5cf5ba`
+- PR：[#59 — feat(feedback): 实现显式接纳闸门与分类型事务性落地](https://github.com/wqwz111/bmad-gh/pull/59)
+- Issue #47：已移至 `review`，PR 正文包含 `Closes #47`；按指令未合并 PR、未创建 tag/release、未修改版本号。
