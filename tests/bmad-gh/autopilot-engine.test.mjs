@@ -104,7 +104,13 @@ function policy(overrides = {}) {
       ci_timeout_minutes: 60,
     },
     models: {
-      roles: { triage: 'deepseek', plan: 'deepseek', implement: 'deepseek', review: 'deepseek' },
+      roles: {
+        triage: 'deepseek',
+        plan: 'deepseek',
+        implement: 'deepseek',
+        review: 'deepseek',
+        feedback_analysis: 'feedback',
+      },
       profiles: {
         deepseek: {
           provider: 'deepseek',
@@ -112,6 +118,14 @@ function policy(overrides = {}) {
           review_model: 'deepseek-flash',
           base_url: 'https://api.deepseek.com/',
           api_key_env: 'DEEPSEEK_API_KEY',
+          reasoning_effort: 'high',
+          wire_api: 'responses',
+        },
+        feedback: {
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          base_url: 'https://api.deepseek.com/',
+          api_key_env: 'FEEDBACK_ANALYSIS_API_KEY',
           reasoning_effort: 'high',
           wire_api: 'responses',
         },
@@ -210,6 +224,12 @@ function typedIntake(overrides = {}) {
 function feedbackPolicy(overrides = {}) {
   return {
     enabled: true,
+    analysis: {
+      model_profile: 'feedback',
+      max_attempts: 2,
+      timeout_seconds: 30,
+      max_output_chars: 20000,
+    },
     author_associations: ['NONE', 'CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER'],
     max_body_chars: 12000,
     max_comments: 50,
@@ -1605,6 +1625,14 @@ function makeProjectPolicy(overrides = {}) {
       `max_comments = ${p.external_feedback.max_comments}`,
       `max_per_run = ${p.external_feedback.max_per_run}`,
       `max_per_author_open = ${p.external_feedback.max_per_author_open}`,
+      '',
+      '[external_feedback.analysis]',
+      ...(typeof p.external_feedback.analysis?.model_profile === 'string'
+        ? [`model_profile = ${JSON.stringify(p.external_feedback.analysis.model_profile)}`]
+        : []),
+      `max_attempts = ${p.external_feedback.analysis.max_attempts}`,
+      `timeout_seconds = ${p.external_feedback.analysis.timeout_seconds}`,
+      `max_output_chars = ${p.external_feedback.analysis.max_output_chars}`,
       '',
       '[external_feedback.status_labels]',
       `new = ${JSON.stringify(p.external_feedback.status_labels.new)}`,
@@ -5909,6 +5937,9 @@ describe('autopilot CLI boundary', () => {
             deepseek: {
               ...basePolicy.models.profiles.deepseek,
               api_key_env: 'MODEL_AUTH',
+            },
+            feedback: {
+              ...basePolicy.models.profiles.feedback,
             },
           },
         },

@@ -103,6 +103,11 @@ function rawPolicy(externalFeedback = { enabled: true }) {
           model: 'gpt-fast',
           api_key_env: 'OPENAI_API_KEY',
         },
+        feedback: {
+          provider: 'openai',
+          model: 'gpt-feedback',
+          api_key_env: 'FEEDBACK_ANALYSIS_API_KEY',
+        },
       },
     },
     schedule: {
@@ -112,7 +117,14 @@ function rawPolicy(externalFeedback = { enabled: true }) {
       allow_inflight_finish: true,
       windows: [],
     },
-    ...(externalFeedback === undefined ? {} : { external_feedback: externalFeedback }),
+    ...(externalFeedback === undefined
+      ? {}
+      : {
+          external_feedback:
+            externalFeedback.enabled === true && externalFeedback.analysis === undefined
+              ? { ...externalFeedback, analysis: { model_profile: 'feedback' } }
+              : externalFeedback,
+        }),
   };
 }
 
@@ -249,7 +261,10 @@ describe('external feedback Issue Forms', () => {
       'author_association',
       '不可信',
       'fail-closed',
-      '不实现模型语义分析',
+      '不实现规则式语义分析',
+      'feedback-analysis.mjs',
+      'feedback-pipeline.mjs',
+      'EXTERNAL_FEEDBACK_API_KEY',
     ]) {
       expect(skill, token).toContain(token);
     }
@@ -877,6 +892,22 @@ describe('Autopilot isolation and real ticket tree compatibility', () => {
     expect(report.external_feedback?.isolated).toEqual(
       expect.arrayContaining([expect.objectContaining({ issue: 61 })]),
     );
+    expect(report.external_feedback?.analysis_candidates).toContain(61);
+    expect(report.external_feedback?.analysis).toMatchObject({
+      configured: true,
+      model_profile: 'feedback',
+      model_role: 'feedback_analysis',
+    });
+    expect(report.external_feedback?.metrics).toMatchObject({
+      proposals: 0,
+      classifications: {},
+      skipped: 0,
+      model_retries: 0,
+      schema_rejections: 0,
+      model_profile: 'feedback',
+      model_role: 'feedback_analysis',
+    });
+    expect(JSON.stringify(report)).not.toMatch(/rule_fallback|fallback_classification/);
     expect(calls).toEqual([]);
     const nextOutput = execFileSync(
       'uv',

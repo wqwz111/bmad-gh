@@ -85,11 +85,14 @@ npx skills add "$OLDPWD/skills" --skill '*'
 - `.github/scripts/bmad-gh-autopilot.mjs`
 - `.github/scripts/github-core.mjs`
 - `.github/scripts/feedback-core.mjs`
+- `.github/scripts/feedback-proposal.mjs`
+- `.github/scripts/feedback-analysis.mjs`
+- `.github/scripts/feedback-pipeline.mjs`
 - `_bmad/custom/gh-autopilot.toml`
 
-安装模板默认策略为 `enabled = true`、`mode = "observe"`、`auto_merge = false`，不会自动修改 GitHub issue，也不会执行 consume；本仓库自己的 `_bmad/custom/gh-autopilot.toml` 当前使用 `mode = "auto"` 且 `auto_merge = true`。`auto_merge` 只会在 [BMAD Autopilot 参考](../reference/autopilot.md) 规定的 CI、所有权、目标默认分支、分支匹配、draft、冲突、路径 guardrails 与 head commit 校验全部满足时执行，`gh pr merge` 使用 `--match-head-commit`；合入默认分支后由同一 plan 显式关闭关联 issue 并回写 `done`，Story Sync 继续处理人工/外部关闭与清理。每次 consume 的 implement 与 review 分别使用 `implement_timeout_minutes` 与 `review_timeout_minutes`，实际预算受当前租约剩余时间约束；失败或超时前允许路径内的现场会保存到独立 `autopilot-recovery/` 分支并在下一轮恢复，具体限制见参考文档。维护者在仓库 Actions secrets 中配置 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`、策略 `api_key_env` 指定的其他密钥，以及可选的 `AUTOPILOT_GITHUB_TOKEN`（用于让 Autopilot 的 push/PR 能触发其他 workflow 并避免 `GITHUB_TOKEN` 触发的审批限制），并确认 workflow 具备 `contents: write`、`issues: write`、`pull-requests: write` 权限后，再按需切换为 `assist` 或 `auto`。
+安装模板默认策略为 `enabled = true`、`mode = "observe"`、`auto_merge = false`，不会自动修改 GitHub issue，也不会执行 consume；本仓库自己的 `_bmad/custom/gh-autopilot.toml` 当前使用 `mode = "auto"` 且 `auto_merge = true`。`auto_merge` 只会在 [BMAD Autopilot 参考](../reference/autopilot.md) 规定的 CI、所有权、目标默认分支、分支匹配、draft、冲突、路径 guardrails 与 head commit 校验全部满足时执行，`gh pr merge` 使用 `--match-head-commit`；合入默认分支后由同一 plan 显式关闭关联 issue 并回写 `done`，Story Sync 继续处理人工/外部关闭与清理。每次 consume 的 implement 与 review 分别使用 `implement_timeout_minutes` 与 `review_timeout_minutes`，实际预算受当前租约剩余时间约束；失败或超时前允许路径内的现场会保存到独立 `autopilot-recovery/` 分支并在下一轮恢复，具体限制见参考文档。维护者在仓库 Actions secrets 中配置 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`、策略 `api_key_env` 指定的其他密钥、启用外部反馈时的专用 `EXTERNAL_FEEDBACK_API_KEY`（或与 consume 分离的 feedback profile 密钥），以及可选的 `AUTOPILOT_GITHUB_TOKEN`（用于让 Autopilot 的 push/PR 能触发其他 workflow 并避免 `GITHUB_TOKEN` 触发的审批限制），并确认 workflow 具备顶层 `contents: write`、`issues: write`、`pull-requests: write` 权限且外部反馈 job 分别收紧为只读/空权限/最小 `issues: write` 后，再按需切换为 `assist` 或 `auto`。
 
-外部反馈入口默认 `external_feedback.enabled = false`。需要启用时，维护者审阅来源作者关联、限额与模板结构，将 `skills/bmad-gh-feedback-intake/assets/issue-templates/*.yml` 复制到 `.github/ISSUE_TEMPLATE/`，创建 `feedback:new`、`feedback:proposed`、`feedback:needs-clarification` 状态标签后再显式打开；未接纳外部反馈不会创建或消费工单，intake 与反馈核心边界不实现模型语义分析，模型驱动的提案共享契约由 `skills/bmad-gh-feedback-intake/scripts/feedback-proposal.mjs` 提供，隔离运行时与写回交接属于后续 story。
+外部反馈入口默认 `external_feedback.enabled = false`。需要启用时，维护者审阅来源作者关联、限额与模板结构，将 `skills/bmad-gh-feedback-intake/assets/issue-templates/*.yml` 复制到 `.github/ISSUE_TEMPLATE/`，创建 `feedback:new`、`feedback:proposed`、`feedback:needs-clarification` 状态标签，并在 `[external_feedback.analysis]` 配置有效 profile 与独立于 consume 的模型密钥后再显式打开；未接纳外部反馈不会创建或消费工单，语义分析由隔离只读模型运行完成，人工 BMAD 与 Autopilot 复用 `skills/bmad-gh-feedback-intake/scripts/feedback-proposal.mjs` 的同一提案契约、状态机与渲染器，写回阶段不持有模型密钥。
 
 完整策略字段、运行模式、命令权限与安全边界见 [BMAD Autopilot 参考](../reference/autopilot.md)；受控无人值守的自动执行前提与人工闸门见 [自主执行与人工闸门参考](../../skills/bmad-gh-autopilot/references/autonomy-model.md)。
 

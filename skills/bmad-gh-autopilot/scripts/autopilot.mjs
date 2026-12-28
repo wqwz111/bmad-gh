@@ -75,6 +75,8 @@ const sharedFeedback = await loadSharedFeedbackCore();
 const DEFAULT_POLICY_PATH = '_bmad/custom/gh-autopilot.toml';
 const DEFAULT_STATUS_LABELS = sharedGithub.DEFAULT_STATUS_LABELS;
 const ROLES = ['triage', 'plan', 'implement', 'review'];
+const OPTIONAL_MODEL_ROLES = ['feedback_analysis'];
+const ALL_MODEL_ROLES = [...ROLES, ...OPTIONAL_MODEL_ROLES];
 const CONSUMABLE_STATUSES = new Set([
   'backlog',
   'ready',
@@ -983,7 +985,7 @@ function validatePolicy(raw) {
   }
 
   const feedbackResult = sharedFeedback.normalizeExternalFeedbackPolicy(raw.external_feedback);
-  const externalFeedback = feedbackResult.policy;
+  let externalFeedback = feedbackResult.policy;
   for (const error of feedbackResult.errors) {
     const separator = error.indexOf(': ');
     if (separator > 0) {
@@ -1195,9 +1197,18 @@ function validatePolicy(raw) {
     if (!isObject(modelsRaw.roles)) {
       add('models.roles', 'is required and must be a table');
     } else {
-      checkKeys(modelsRaw.roles, ROLES, 'models.roles');
+      checkKeys(modelsRaw.roles, ALL_MODEL_ROLES, 'models.roles');
       for (const role of ROLES) {
         const value = modelsRaw.roles[role];
+        if (typeof value !== 'string' || !value.trim()) {
+          add(`models.roles.${role}`, 'must name a model profile');
+        } else {
+          roles[role] = value.trim();
+        }
+      }
+      for (const role of OPTIONAL_MODEL_ROLES) {
+        const value = modelsRaw.roles[role];
+        if (value === undefined) continue;
         if (typeof value !== 'string' || !value.trim()) {
           add(`models.roles.${role}`, 'must name a model profile');
         } else {
@@ -1309,10 +1320,66 @@ function validatePolicy(raw) {
       }
     }
   }
-  for (const role of ROLES) {
+  for (const role of ALL_MODEL_ROLES) {
     const name = roles[role];
     if (name && !Object.hasOwn(profiles, name)) {
       add(`models.roles.${role}`, `references missing profile ${JSON.stringify(name)}`);
+    }
+  }
+
+  if (externalFeedback.enabled) {
+    const analysis = externalFeedback.analysis ?? {};
+    const selectedProfile = analysis.model_profile ?? roles.feedback_analysis ?? null;
+    const selectedBy = analysis.model_profile
+      ? 'model_profile'
+      : roles.feedback_analysis
+        ? 'role'
+        : null;
+    if (!selectedProfile) {
+      add(
+        'external_feedback.analysis.model_profile',
+        'enabled external feedback requires model_profile or models.roles.feedback_analysis',
+      );
+    } else if (!Object.hasOwn(profiles, selectedProfile)) {
+      add(
+        'external_feedback.analysis.model_profile',
+        `references missing profile ${JSON.stringify(selectedProfile)}`,
+      );
+    } else {
+      const selected = profiles[selectedProfile];
+      const apiKeyEnv =
+        selected.api_key_env ?? (selected.provider === 'openai' ? 'OPENAI_API_KEY' : null);
+      if (!apiKeyEnv) {
+        add(
+          'external_feedback.analysis.model_profile',
+          'selected feedback model profile must define api_key_env',
+        );
+      } else {
+        const usedByNonFeedback = new Map();
+        for (const role of ROLES) {
+          const profile = profiles[roles[role]];
+          const env =
+            profile?.api_key_env ?? (profile?.provider === 'openai' ? 'OPENAI_API_KEY' : null);
+          if (env && !usedByNonFeedback.has(env)) usedByNonFeedback.set(env, role);
+        }
+        if (usedByNonFeedback.has(apiKeyEnv)) {
+          add(
+            'external_feedback.analysis.model_profile',
+            `api_key_env ${apiKeyEnv} must be separate from non-feedback model role ${usedByNonFeedback.get(apiKeyEnv)}`,
+          );
+        } else {
+          externalFeedback = {
+            ...externalFeedback,
+            analysis: {
+              ...analysis,
+              model_profile: selectedProfile,
+              model_role: 'feedback_analysis',
+              api_key_env: apiKeyEnv,
+              selected_by: selectedBy,
+            },
+          };
+        }
+      }
     }
   }
 
@@ -5361,6 +5428,37 @@ function mirrorTicketItems({
   return result;
 }
 
+function externalFeedbackReportBase(policy, externalFeedbackEnabled) {
+  const feedback = policy.external_feedback ?? {};
+  const analysis = feedback.analysis ?? {};
+  return {
+    enabled: Boolean(externalFeedbackEnabled),
+    analysis: {
+      configured: Boolean(externalFeedbackEnabled && analysis.model_profile && analysis.model_role),
+      model_profile: externalFeedbackEnabled ? (analysis.model_profile ?? null) : null,
+      model_role: externalFeedbackEnabled ? (analysis.model_role ?? null) : null,
+      max_attempts: analysis.max_attempts ?? null,
+      timeout_seconds: analysis.timeout_seconds ?? null,
+      max_output_chars: analysis.max_output_chars ?? null,
+    },
+    processed: 0,
+    labeled: [],
+    marked: [],
+    isolated: [],
+    skipped: [],
+    analysis_candidates: [],
+    metrics: {
+      proposals: 0,
+      classifications: {},
+      skipped: 0,
+      model_retries: 0,
+      schema_rejections: 0,
+      model_profile: externalFeedbackEnabled ? (analysis.model_profile ?? null) : null,
+      model_role: externalFeedbackEnabled ? (analysis.model_role ?? null) : null,
+    },
+  };
+}
+
 function executePlan(options = {}) {
   const projectRoot = resolve(options.projectRoot ?? process.cwd());
   const policyPath = options.policyPath ?? DEFAULT_POLICY_PATH;
@@ -5404,14 +5502,10 @@ function executePlan(options = {}) {
     epics_complete: [],
     cleanup_suggestions: [],
     warnings: [],
-    external_feedback: {
-      enabled: Boolean(policy.external_feedback?.enabled),
-      processed: 0,
-      labeled: [],
-      marked: [],
-      isolated: [],
-      skipped: [],
-    },
+    external_feedback: externalFeedbackReportBase(
+      policy,
+      Boolean(policy.external_feedback?.enabled),
+    ),
   };
 
   if (!policy.enabled) {
@@ -5497,6 +5591,7 @@ function executePlan(options = {}) {
       reason,
       applied: false,
     });
+    report.external_feedback.metrics.skipped = report.external_feedback.skipped.length;
     return report;
   }
   for (const issue of issues) {
@@ -5514,6 +5609,7 @@ function executePlan(options = {}) {
         reason: 'comment_metadata_unavailable',
         applied: false,
       });
+      report.external_feedback.metrics.skipped = report.external_feedback.skipped.length;
       return report;
     }
   }
@@ -5526,6 +5622,7 @@ function executePlan(options = {}) {
   const externalFeedbackNumbers = new Set();
   if (externalFeedbackEnabled) {
     const feedbackPolicy = policy.external_feedback;
+    const analysisCandidates = [];
     const openAuthorCounts = new Map();
     const countedFeedbackIssues = new Set();
     for (const issue of issues) {
@@ -5755,8 +5852,25 @@ function executePlan(options = {}) {
           applied: false,
         });
       }
+      if (
+        evaluation.external &&
+        evaluation.isolated &&
+        ['none', 'label_and_mark', 'mark'].includes(evaluation.action) &&
+        !analysisCandidates.includes(number)
+      ) {
+        analysisCandidates.push(number);
+      }
     }
     report.external_feedback.processed = processedFeedback;
+    report.external_feedback.analysis_candidates = analysisCandidates.slice(
+      0,
+      feedbackPolicy.max_per_run,
+    );
+    report.external_feedback.metrics = {
+      ...report.external_feedback.metrics,
+      skipped: report.external_feedback.skipped.length,
+      analysis_candidates: report.external_feedback.analysis_candidates.length,
+    };
   }
   const mergedPrIsCurrentForIssue = ({ issueNumber, mergedAt }) => {
     const issue = issuesByNumber.get(Number(issueNumber));
@@ -11210,6 +11324,16 @@ function renderSummary(report) {
   if (report.external_feedback?.enabled) {
     const feedback = report.external_feedback;
     lines.push('## 外部反馈边界', '', `- 已处理: ${feedback.processed ?? 0}`);
+    if (feedback.analysis?.model_profile) {
+      lines.push(
+        `- 分析模型: \`${feedback.analysis.model_profile}\` / \`${feedback.analysis.model_role ?? 'feedback_analysis'}\``,
+      );
+    }
+    if (feedback.metrics) {
+      lines.push(
+        `- OKR-7 统计: 提案 ${feedback.metrics.proposals ?? 0}，模型重试 ${feedback.metrics.model_retries ?? 0}，schema 拒绝 ${feedback.metrics.schema_rejections ?? 0}，跳过 ${feedback.metrics.skipped ?? 0}`,
+      );
+    }
     if ((feedback.labeled ?? []).length > 0) {
       lines.push(
         `- 标记外部反馈状态: ${feedback.labeled

@@ -1,13 +1,13 @@
 ---
 name: bmad-gh-feedback-intake
-description: 'Use when enabling, auditing, or installing external feedback intake boundaries, shared model proposal contracts, and GitHub Issue Forms.'
+description: 'Use when enabling, auditing, or installing external feedback Issue Forms, isolated read-only model analysis, deterministic writeback, and shared proposal contracts.'
 ---
 
 # 外部反馈入口与非语义隔离边界
 
-本 skill 为没有仓库写权限的外部用户提供受控 GitHub Issue Forms 入口，并实现来源判定、单一 `feedback:*` 状态标签族、限额、不可信内容封装和未接纳隔离。它的 intake 入口与反馈核心是非语义硬边界：不分类、不摘要、不去重、不生成验收条件或归属建议，也不实现模型语义分析；这些语义能力只由下文共享提案契约调用配置模型提供。
+本 skill 为没有仓库写权限的外部用户提供受控 GitHub Issue Forms 入口，并实现来源判定、单一 `feedback:*` 状态标签族、限额、不可信内容封装和未接纳隔离。它的 intake 入口与反馈核心是非语义硬边界：不分类、不摘要、不去重、不生成验收条件或归属建议，也不实现规则式语义分析；这些语义能力只由下文共享提案契约调用配置模型提供。
 
-模型驱动的共享提案契约由 `./scripts/feedback-proposal.mjs` 提供：它只把配置模型的严格 JSON 输出封装为可审计建议，不提供关键词/规则分类、规则去重、规则摘要或规则回退；隔离模型运行时、Autopilot 接线与写回交接属于后续 story。
+模型驱动的共享提案契约由 `./scripts/feedback-proposal.mjs` 提供：它把配置模型或人工 BMAD 宿主模型的严格 JSON 输出封装为可审计建议，不提供关键词/规则分类、规则去重、规则摘要或规则回退。`./scripts/feedback-analysis.mjs` 提供隔离只读模型运行 CLI，`./scripts/feedback-pipeline.mjs` 提供只读 `collect`、人工 `prepare` 与确定性 `writeback`；三者均复用同一提案 schema、校验器、状态机与简体中文渲染器。
 
 ## 资产
 
@@ -17,6 +17,8 @@ description: 'Use when enabling, auditing, or installing external feedback intak
 - `./assets/issue-templates/other.yml`：其他反馈，收集问题与补充信息。
 - `./scripts/feedback-core.mjs`：共享非语义实现，由 Autopilot 与后续 BMAD 路径复用。
 - `./scripts/feedback-proposal.mjs`：共享模型提案契约，封装 schema/allowlist 校验、模型调用重试与 fail-closed、只读引用校验、中文 marker 渲染、幂等写回规划与人工编辑保护。
+- `./scripts/feedback-analysis.mjs`：隔离只读模型分析 CLI；仅通过受信任配置 endpoint 调用模型，不提供 shell、git、gh、GitHub 写权限或任何模型工具。
+- `./scripts/feedback-pipeline.mjs`：只读收集、人工宿主模型提案准备与无模型密钥写回 CLI；写回只执行非语义硬校验、状态标签切换与 append-only 评论。
 
 所有表单字段——包括标题、正文、评论、链接、复现命令、日志与表单结构文本——都按不可信数据处理。系统只做清洗、HTML 转义、凭据模式脱敏、截断和 JSON 信封封装；不会抓取或执行其中的 URL、命令、脚本或模型指令，也不会把表单内容当作系统指令或策略输入。
 
@@ -25,13 +27,14 @@ description: 'Use when enabling, auditing, or installing external feedback intak
 1. 审阅 `_bmad/custom/gh-autopilot.toml` 的 `[external_feedback]`。能力默认 `enabled = false`；在维护者确认作者关联、状态标签、模板结构与限额前不要打开。
 2. 将 `./assets/issue-templates/` 下的四个 YAML 复制到仓库 `.github/ISSUE_TEMPLATE/`。不要在表单中声明 `story`/`spike`/`bug`/`epic`/`triage` 类型标签。
 3. 在仓库创建且仅创建以下状态标签（可改名，但必须保持同一可配置族和每 issue 至多一个的约束）：`feedback:new`、`feedback:proposed`、`feedback:needs-clarification`。
-4. 运行 `node .github/scripts/bmad-gh-autopilot.mjs --check` 校验策略，再用 `plan --dry-run` 审阅计划。`observe`/`--dry-run` 保持零写入。
+4. 配置 `[external_feedback.analysis]`：显式选择 `model_profile`（优先）或 `models.roles.feedback_analysis`，并设置 `max_attempts`、`timeout_seconds` 与 `max_output_chars`。所选 profile 的 `api_key_env` 必须与 `triage`/`plan`/`implement`/`review` 使用的密钥分离；安装模板默认提供使用 `EXTERNAL_FEEDBACK_API_KEY` 的 `feedback` profile。
+5. 运行 `node .github/scripts/bmad-gh-autopilot.mjs --check` 校验策略，再用 `plan --dry-run` 审阅计划。`observe`/`--dry-run` 保持零 GitHub/工单树写入。
 
 ## 来源、状态与隔离
 
 - 来源判定优先使用 GitHub 可信元数据：issue 的 `author_association`、作者仓库 collaborator 权限、仓库/issue 元数据，以及策略中配置的 Issue Form 结构特征。固定字段结构只是不可信来源提示，必须与可信作者元数据结合；仅有一个标签或作者字段不能绕过校验。
 - 默认外部作者关联为 `NONE`、`CONTRIBUTOR`、`FIRST_TIME_CONTRIBUTOR`、`FIRST_TIMER`；`COLLABORATOR` 需显式配置。拥有 `admin`、`maintain`、`write` 或 `triage` 权限的作者不会被视为外部反馈来源。
-- 状态标签只表达提案生命周期：首次确认的外部反馈只添加 `feedback:new`；`feedback:proposed` 与 `feedback:needs-clarification` 由共享提案写回规划在后续 story 的隔离运行与写回交接中切换，本 skill 的 intake 入口不会自动切换。不得在接纳前自动添加 `story`/`spike`/`bug`/`epic`/`triage` 或重复类型标签。
+- 状态标签只表达提案生命周期：首次确认的外部反馈只添加 `feedback:new`；`feedback:proposed` 与 `feedback:needs-clarification` 由隔离分析后的共享提案写回阶段切换，intake 入口本身不会自动切换。不得在接纳前自动添加 `story`/`spike`/`bug`/`epic`/`triage` 或重复类型标签。
 - 首次写入包含固定安全元数据的可信 `bmad-gh-autopilot:feedback` marker，且先写状态标签再写 marker；标签失败不会留下孤立 marker，marker 失败会在下一轮幂等重试。marker 不含标题、正文、评论、链接或凭据；之后即使维护者移除 `feedback:new` 或人工添加类型标签，未接纳反馈仍保持隔离。未来显式接纳写入的可信 `accepted: true` marker 不会再被隔离。
 - 正文长度、评论数、单作者未接纳数量和 `max_per_run` 写入预算超过限额，或 GitHub 查询、限流、author association / collaborator permission 查询失败时，反馈核心 fail-closed、记录结构化跳过原因且不修改标签、评论或工单树。`max_per_run` 限制每轮新增/登记反馈状态标签或 marker 的写入量，其他限额跳过项不占写入预算。
 - 未接纳外部反馈不会被旧 `intake`、`triage`、Autopilot 选择与命令/镜像路径消费；Story Build 在 claim 前运行 `feedback-guard.mjs`，对未接纳 marker、`feedback:*` 标签或表单+外部作者直接阻断。只有未来显式接纳路径建立有效映射后才进入本地工单树。禁用 `[external_feedback]` 或非外部 issue 保持原有行为。
@@ -46,8 +49,16 @@ description: 'Use when enabling, auditing, or installing external feedback intak
 - **幂等写回与回滚：** 写回规划要求当前策略或策略哈希并校验来源/策略/模型/版本上下文，缺失或不匹配即 fail-closed；写回先互斥切换 `feedback:*` 状态标签，再 append-only 追加中文提案评论；评论写入失败时只回滚本次 feedback 标签。`observe` 与 dry-run 零写入。来源、策略或模型变化时不改写旧评论，只由模型重跑后追加新提案；模型重跑失败时旧提案标记过期且不发布规则结果。
 - **来源哈希契约：** 去重与写回使用 `computeFeedbackSourceHash`，仅排除可信作者发布的机器提案评论与可信 `bmad-gh-autopilot:*` marker；外部作者伪造的提案 marker 仍作为不可信评论进入来源哈希与模型输入。调用方应先通过 `filterFeedbackSourceComments` 过滤评论，再用同一评论集合构造不可信数据信封，使 `envelope.content_sha256` 与提案 `source_hash` 一致；写回规划阶段传入完整原始评论，让规划器在按同一规则计算来源哈希的同时解析既有可信提案 marker。
 
+## 隔离运行、写回交接与 OKR-7
+
+- **只读收集：** `node .github/scripts/feedback-pipeline.mjs collect` 使用只读 GitHub 访问获取反馈与只读候选上下文，在临时输出目录生成 `bmad-gh-feedback-analysis-manifest/v1` 与每 issue 的不可信信封 artifact；正文、评论和引用均清洗、截断、脱敏，不写 issue 或工单树。
+- **隔离分析：** `node feedback-analysis.mjs analyze` 只读取收集 artifact，在无 checkout、无 GitHub token、无 shell/git/gh/仓库写挂载的 job 中运行，并只接收选中的外部分析模型密钥。CLI 在调用模型前检查环境；出现 `GITHUB_TOKEN`、`GH_TOKEN`、`AUTOPILOT_GITHUB_TOKEN`、Deploy Key、consume 模型密钥或其他 secret 时直接 `isolation_failed`/fail-closed，不调用模型。模型通过无工具 HTTP 请求调用策略配置的 provider endpoint，请求不包含 `tools`，不访问反馈中的 URL，输出严格 JSON 提案 artifact。
+- **确定性写回：** `node .github/scripts/feedback-pipeline.mjs writeback` 不接收模型密钥，重新读取新鲜 issue/comments 与工单树，使用共享 planner 复核 schema、allowlist、来源哈希、策略哈希、模型身份、版本、目标引用与状态标签 allowlist；执行前再次读取状态，标签切换与 append-only 评论失败时只回滚本次 feedback 标签。写回 job 仅授予 `contents: read` 与 `issues: write`，不授予 `contents: write` 或模型密钥。
+- **人工 BMAD 双路径：** 人工路径使用宿主模型生成相同语义 JSON，通过 `feedback-pipeline.mjs prepare` 或 `prepareManualFeedbackProposal` 走同一校验与渲染器，再以 `writeback --manual-host` 落盘；人工修订后重新生成 `proposal_hash`，旧评论永不覆盖。
+- **测量与零写入：** plan、collect、analyze 与 writeback 报告均输出 `proposals`、`classifications`、`skipped`、`model_retries`、`schema_rejections`、`model_profile`、`model_role`。模型失败、超时、非 JSON、未知/控制字段、越界或引用失败只重试模型，耗尽后结构化为 `skipped`，不产生规则回退或部分写入；`enabled = false`、`observe` 与 `--dry-run` 保持零 GitHub/工单树写入。
+
 ## 配置边界
 
 策略模板 `[external_feedback]` 默认 `enabled = false`，并定义 `status_labels`、`author_associations`、`max_body_chars`、`max_comments`、`max_per_run`、`max_per_author_open` 与 `[[external_feedback.templates]]`。状态标签不得与已有类型标签、工单状态标签、triage opt-in 或 Autopilot 内部标签重叠；模板只声明来源结构，不包含分类或目标字段。
 
-本 skill 不实现隔离模型运行时、Autopilot 接线或写回交接（story 7.3），也不实现 `/bmad accept-feedback`、接纳映射或工单落地（Epic 8）；共享提案契约只覆盖 7.2 的校验、渲染与幂等写回规划。
+本 skill 已提供 story 7.3 的隔离模型运行时、Autopilot 接线、写回交接与 OKR-7 指标，但不实现 `/bmad accept-feedback`、接纳映射或工单落地（Epic 8）。

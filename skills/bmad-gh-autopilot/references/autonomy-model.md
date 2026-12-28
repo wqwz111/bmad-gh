@@ -14,6 +14,7 @@
 - 路径与规模 guardrails 已明确：`allowed_paths`、`forbid_paths`、`max_changed_files` 允许本次改动；默认禁止修改 Autopilot 控制面、CI、个人配置密钥等受保护路径。
 - 执行边界已配置：`lease_ttl_minutes`、`implement_timeout_minutes`、`review_timeout_minutes`（或旧策略回退 `execution_timeout_minutes`）、`max_parallel`、`max_daily_runs`、`retry_backoff_minutes` 与 `models.roles`/`models.profiles` 完整有效，且每个阶段预算严格小于租约 TTL；阶段实际可用时间受当前租约剩余时间约束，并为恢复与释租预留 2 秒至 2 分钟清理余量（租约预算的 10%）。
 - 仓库必须安装并配置固定 TEA 门禁：`_bmad/config.toml` 含有效的 `[modules.tea].test_artifacts`（解析到工作树内），runner 的 `CODEX_HOME` 或仓库 skills 目录具备 `bmad-tea-test-design`、`bmad-tea-automate`、`bmad-tea-test-review` 与 `bmad-tea-trace`。消费仓库未安装/未配置 TEA 时，Autopilot 以 `tea_unavailable` fail-closed，不静默跳过。
+- 若启用 `[external_feedback]`，`[external_feedback.analysis]` 必须显式解析到有效 `model_profile`（优先）或 `models.roles.feedback_analysis`，且其 `api_key_env` 与 `triage`/`plan`/`implement`/`review` 使用的密钥分离；外部反馈分析固定走无工具、无 GitHub 写权限、无仓库写 token 的隔离 job，不向 plan、写回或 consume 注入该模型密钥。
 - 工单风险为低或中。高风险、安全、迁移、共享契约等变更不得默认视为可自主执行；维护者必须用 `hitl=true`、排除标签、暂停策略或明确的人工批准把它编码为人工闸门。当前策略 schema 没有独立 `risk` 放行字段，引擎本身不读取工单 `risk` 字段，因此仅写风险说明不会自动阻断消费。
 
 ## 受控无人值守交付路径
@@ -42,6 +43,8 @@ TEA 4.10.3 在 Autopilot 中是固定门禁，不是可跳过的建议：
 - **TEA 路由**：NFR 证据、测试框架/CI、行为评估工作分别按测试设计与风险使用 `bmad-tea-nfr`、`bmad-tea-framework` 或 `bmad-tea-evaluate`，不能用普通测试替代。
 
 ## 自动重试、排队与人工闸门
+
+外部反馈模型分析是独立于 issue consume 的路径：collect 只读生成不可信输入信封，analyze 在权限 `{}`、无 checkout 的隔离上下文中只持有外部分析密钥，writeback 在无模型密钥的最小 `issues: write` 权限下重新校验并落盘提案。模型失败、schema/allowlist/哈希/引用/隔离校验失败时直接 skip 或 fail-closed，不回退规则、不产生部分写入；`observe`/dry-run 保持零 GitHub/工单树写入。详细字段与 CLI 见 `docs/reference/autopilot.md` 与 `skills/bmad-gh-feedback-intake/SKILL.md`。
 
 ### 自动重试与排队边界
 
@@ -90,9 +93,10 @@ TEA 门禁独立于 review depth：即使代码评审使用 `medium`（v7.3+）�
 | `consume.allowed_paths`、`forbid_paths`、`max_changed_files` | 限制可自动修改的范围与规模；违反时本次交付失败并进入失败恢复，无法自动重试时转人工。 |
 | `consume.max_parallel`、`max_daily_runs`、`max_attempts`、`lease_ttl_minutes`、`implement_timeout_minutes`、`review_timeout_minutes`、`execution_timeout_minutes` | 限制并发、每日真实 consume 尝试（lease/run 按 `run_id` 去重，排除 `pr-*` 合成失败 marker）、重试、租约与独立阶段预算。各阶段有效预算取配置与“当前租约剩余时间减清理余量”的较小值（清理余量为租约预算 10%，限制在 2 秒至 2 分钟）；旧 `execution_timeout_minutes` 仅作为未显式配置阶段字段时的回退。恢复现场只进入独立 `autopilot-recovery/` 分支，不进入 PR/main。 |
 | `consume.exclude_labels` | 命中列表中的标签时阻断自动消费；安装模板包含 `needs-human`，但该阻断依赖于它仍在策略列表中。 |
-| `models.roles`、`models.profiles` | 指定 triage/plan/implement/review 使用的 profile；确定性分诊不调用 `models.roles.triage`，模型密钥只注入 consume，review 阶段使用对应 `review_model`（本仓与模板 `deepseek` profile 的 `model`/`review_model` 均为 `deepseek-flash`）；`gh`、`uv` 与普通本地 `git` 子进程使用清理后的环境，不继承模型或 GitHub 密钥。 |
+| `models.roles`、`models.profiles` | 指定 triage/plan/implement/review 与可选 `feedback_analysis` 使用的 profile；确定性分诊不调用 `models.roles.triage`，consume 模型密钥只注入 consume，review 阶段使用对应 `review_model`（本仓与模板 `deepseek` profile 的 `model`/`review_model` 均为 `deepseek-flash`）；外部反馈专用 profile 的 `api_key_env` 必须与非 feedback 角色分离，且只注入 analyze job；`gh`、`uv` 与普通本地 `git` 子进程使用清理后的环境，不继承模型或 GitHub 密钥。 |
+| `external_feedback`、`external_feedback.analysis` | 默认 `enabled = false`；启用时配置状态族、来源/限额、Issue Form 结构与模型分析 `model_profile`（优先）或 `models.roles.feedback_analysis`、`max_attempts`/`timeout_seconds`/`max_output_chars`。非法或密钥重叠配置在 `--check`/运行前 fail-closed；模型失败只重试模型，不提供规则回退，observe/dry-run 零写入。 |
 | `schedule` | 限制自动执行的时间窗、周期与窗口外动作；高峰或窗口外按策略暂停。 |
 | `hitl`（工单属性，不在 `gh-autopilot.toml`） | 为 `true` 时该 issue 需要授权 `/bmad run` 才能消费；不是全局模式开关。 |
 | `risk`（工单属性，不在 `gh-autopilot.toml`） | 引擎本身不读取工单 `risk` 字段；高风险人工闸门必须通过 `hitl=true`、排除标签、暂停策略或人工批准执行。 |
 
-安装模板保持保守默认：`mode = "observe"`、`auto_merge = false`、`require_ci_green = true`，分诊采用显式 `opt_in` 标签与 `OWNER`/`MEMBER` 作者白名单，且不调用模型。维护者必须先审阅 `--check` 与 `plan --dry-run`、配置模型密钥和 guardrails，再显式调整 `mode` 与 `auto_merge`，才会进入受控无人值守交付。
+安装模板保持保守默认：`mode = "observe"`、`auto_merge = false`、`require_ci_green = true`、`external_feedback.enabled = false`，分诊采用显式 `opt_in` 标签与 `OWNER`/`MEMBER` 作者白名单，且不调用模型。维护者必须先审阅 `--check` 与 `plan --dry-run`、配置模型密钥和 guardrails，再显式调整 `mode` 与 `auto_merge`，才会进入受控无人值守交付。
