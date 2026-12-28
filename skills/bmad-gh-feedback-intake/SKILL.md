@@ -5,7 +5,7 @@ description: 'Use when enabling, auditing, or installing external feedback intak
 
 # 外部反馈入口与非语义隔离边界
 
-本 skill 为没有仓库写权限的外部用户提供受控 GitHub Issue Forms 入口，并实现来源判定、单一 `feedback:*` 状态标签族、限额、不可信内容封装和未接纳隔离。它是非语义硬边界：不分类、不摘要、不去重、不生成验收条件或归属建议，也不实现模型语义分析。
+本 skill 为没有仓库写权限的外部用户提供受控 GitHub Issue Forms 入口，并实现来源判定、单一 `feedback:*` 状态标签族、限额、不可信内容封装和未接纳隔离。它的 intake 入口与反馈核心是非语义硬边界：不分类、不摘要、不去重、不生成验收条件或归属建议，也不实现模型语义分析；这些语义能力只由下文共享提案契约调用配置模型提供。
 
 模型驱动的共享提案契约由 `./scripts/feedback-proposal.mjs` 提供：它只把配置模型的严格 JSON 输出封装为可审计建议，不提供关键词/规则分类、规则去重、规则摘要或规则回退；隔离模型运行时、Autopilot 接线与写回交接属于后续 story。
 

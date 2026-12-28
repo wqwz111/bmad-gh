@@ -271,6 +271,10 @@ describe('model-only proposal schema and security boundary', () => {
       summary: '模型原始摘要：包含 `代码`、<标签> 与英文 words。',
       scope: ['模型范围一', '模型范围二'],
       non_goals: ['模型非目标'],
+      duplicate_candidates: [
+        { kind: 'issue', ref: '#100', reason: '模型重复理由', confidence: 0.91 },
+      ],
+      dependencies: [{ kind: 'issue', ref: '#101', reason: '模型依赖理由' }],
     });
     const built = proposalApi.buildFeedbackProposal({
       semantic: semanticOutput,
@@ -295,6 +299,8 @@ describe('model-only proposal schema and security boundary', () => {
     expect(built.proposal.scope).toEqual(semanticOutput.scope);
     expect(built.proposal.non_goals).toEqual(semanticOutput.non_goals);
     expect(built.proposal.acceptance_criteria).toEqual(semanticOutput.acceptance_criteria);
+    expect(built.proposal.duplicate_candidates).toEqual(semanticOutput.duplicate_candidates);
+    expect(built.proposal.dependencies).toEqual(semanticOutput.dependencies);
     expect(built.proposal.bug).toEqual(semanticOutput.bug);
     expect(built.proposal.risk).toEqual(semanticOutput.risk);
     expect(built.proposal.hitl).toBe(true);
@@ -546,6 +552,9 @@ describe('model-only proposal schema and security boundary', () => {
     expect(proposalApi.parseFeedbackProposalJson('```json\n{}\n```').error.code).toBe(
       'model_output_not_json',
     );
+    expect(proposalApi.parseFeedbackProposalJson('').error.code).toBe('model_output_empty');
+    expect(proposalApi.parseFeedbackProposalJson(null).error.code).toBe('model_output_not_text');
+    expect(proposalApi.parseFeedbackProposalJson({}).error.code).toBe('model_output_not_text');
     expect(proposalApi.parseFeedbackProposalJson('[]').error.code).toBe('model_output_not_object');
     expect(
       proposalApi.parseFeedbackProposalJson(JSON.stringify(semantic()), { maxOutputChars: 20 })
@@ -564,8 +573,14 @@ describe('model-only proposal schema and security boundary', () => {
 
   it('contains no executable command or network client and never applies keyword classification', () => {
     const source = readFileSync(PROPOSAL_PATH, 'utf-8');
-    expect(source).not.toContain('node:child_process');
+    expect(source).not.toMatch(/(?:^|[\s'"(])child_process/);
+    expect(source).not.toMatch(/\bworker_threads\b/);
+    expect(source).not.toMatch(/\bglobalThis\s*\.\s*fetch\b/);
     expect(source).not.toMatch(/\bfetch\s*\(/);
+    expect(source).not.toMatch(/\bWebSocket\b/);
+    expect(source).not.toMatch(/\bprocess\.binding\s*\(\s*['"]spawn_sync/);
+    expect(source).not.toMatch(/\bnew\s+Function\s*\(/);
+    expect(source).not.toMatch(/\bimport\s*\(\s*['"]node:/);
     const feedbackIssue = issue(44, 'bug', { title: '崩溃 报错 stack trace [bug]' });
     const model = makeModel([
       JSON.stringify(
@@ -934,9 +949,12 @@ describe('read-only references, deduplication and ownership suggestions', () => 
         { kind: 'issue', ref: '#100', number: 100 },
         { kind: 'ticket', ref: '1.1', ref_normalized: '1.1' },
       ],
+      dependencies: [{ kind: 'ticket', ref: 'story-existing', ref_normalized: '1.1' }],
       target_epic: { ref: 'epic-demo', type: 'epic' },
     });
-    expect(proposalApi.renderFeedbackProposalComment(proposal)).toContain('0.91');
+    const rendered = proposalApi.renderFeedbackProposalComment(proposal);
+    expect(rendered).toContain('0.91');
+    expect(rendered).toContain('需要先完成已有工单');
   });
 
   it('carries optional issue summary, stack fingerprint and environment into the model catalog', () => {
@@ -1048,6 +1066,45 @@ describe('read-only references, deduplication and ownership suggestions', () => 
     });
   });
 
+  it('rejects ticket and issue references that point back at the current issue', () => {
+    const { output } = writeTicketTree();
+    const references = proposalApi.collectReadonlyProposalReferences({
+      ticketTreeRoot: output,
+      issues: [{ number: 100, title: 'Existing' }],
+    });
+    const feedbackIssue = issue(100);
+    const ticketDuplicate = makeProposal(feedbackIssue, [], {
+      classification: 'duplicate_suspected',
+      bug: null,
+      duplicate_candidates: [
+        { kind: 'ticket', ref: '1.1', reason: '错误地指向当前 issue', confidence: 0.9 },
+      ],
+    });
+    expect(
+      proposalApi
+        .validateProposalReferences(ticketDuplicate, references)
+        .errors.map((item) => item.code),
+    ).toContain('self_reference');
+
+    const issueDependency = makeProposal(feedbackIssue, [], {
+      dependencies: [{ kind: 'issue', ref: '#100', reason: '错误地依赖当前 issue' }],
+    });
+    expect(
+      proposalApi
+        .validateProposalReferences(issueDependency, references)
+        .errors.map((item) => item.code),
+    ).toContain('self_reference');
+
+    const ticketDependency = makeProposal(feedbackIssue, [], {
+      dependencies: [{ kind: 'ticket', ref: '1.1', reason: '错误地依赖当前 issue' }],
+    });
+    expect(
+      proposalApi
+        .validateProposalReferences(ticketDependency, references)
+        .errors.map((item) => item.code),
+    ).toContain('self_reference');
+  });
+
   it('never closes, merges or writes the ticket tree for high-confidence duplicate suggestions', () => {
     const { output } = writeTicketTree();
     const before = readFileSync(
@@ -1154,6 +1211,44 @@ describe('Chinese proposal rendering and trusted marker parsing', () => {
     expect(normalizedRoundTrip.entries[0].valid).toBe(true);
   });
 
+  it('renders clarification and rejection fallbacks without bug or target sections', () => {
+    const feedbackIssue = issue(62);
+    const clarify = makeProposal(feedbackIssue, [], {
+      classification: 'needs_clarification',
+      bug: null,
+      scope: [],
+      non_goals: [],
+      acceptance_criteria: [],
+      duplicate_candidates: [],
+      dependencies: [],
+      target: null,
+    });
+    const clarifyBody = proposalApi.renderFeedbackProposalComment(clarify);
+    expect(clarifyBody).toContain('需要更多信息后才能继续评估');
+    expect(clarifyBody).toContain('模型未给出范围。');
+    expect(clarifyBody).toContain('模型未给出非目标。');
+    expect(clarifyBody).toContain('模型未给出验收条件。');
+    expect(clarifyBody).toContain('模型未给出重复候选。');
+    expect(clarifyBody).toContain('模型未给出依赖。');
+    expect(clarifyBody).toContain('模型未指定目标位置。');
+    expect(clarifyBody).not.toContain('### 缺陷信息');
+
+    const reject = makeProposal(feedbackIssue, [], {
+      classification: 'reject',
+      bug: null,
+      scope: [],
+      non_goals: [],
+      acceptance_criteria: [],
+      duplicate_candidates: [],
+      dependencies: [],
+      target: null,
+    });
+    const rejectBody = proposalApi.renderFeedbackProposalComment(reject);
+    expect(rejectBody).toContain('等待维护者审阅');
+    expect(rejectBody).toContain('模型未指定目标位置。');
+    expect(rejectBody).not.toContain('### 缺陷信息');
+  });
+
   it('ignores forged external markers and trusts bot, viewer and authorized maintainers', () => {
     const feedbackIssue = issue(54);
     const proposal = makeProposal(feedbackIssue);
@@ -1214,6 +1309,42 @@ describe('Chinese proposal rendering and trusted marker parsing', () => {
     expect(parsed.entries[0].valid).toBe(false);
     expect(parsed.entries[0].manual_edit_suspected).toBe(true);
     expect(parsed.entries[0].integrity).toBe('mismatch');
+  });
+
+  it('flags malformed and non-leading trusted markers instead of silently ignoring them', () => {
+    const feedbackIssue = issue(61);
+    const proposal = makeProposal(feedbackIssue);
+    const validBody = proposalApi.renderFeedbackProposalComment(proposal);
+    const cases = [
+      { body: '<!-- bmad-gh-feedback:proposal {"issue":1', integrity: 'malformed' },
+      { body: '<!-- bmad-gh-feedback:proposal {"issue":1}', integrity: 'malformed' },
+      { body: '<!-- bmad-gh-feedback:proposal {not json} -->', integrity: 'malformed' },
+      {
+        body: `人工前言\n${validBody}`,
+        integrity: 'ok',
+        error: 'marker_not_leading',
+      },
+    ];
+    for (const [index, testCase] of cases.entries()) {
+      const parsed = proposalApi.parseFeedbackProposalMarkers(
+        [
+          {
+            id: index + 1,
+            body: testCase.body,
+            author: { login: 'github-actions[bot]' },
+            authorAssociation: 'NONE',
+          },
+        ],
+        { viewerLogin: 'github-actions[bot]' },
+      );
+      expect(parsed.entries).toHaveLength(1);
+      expect(parsed.entries[0].valid).toBe(false);
+      expect(parsed.entries[0].manual_edit_suspected).toBe(true);
+      expect(parsed.entries[0].integrity).toBe(testCase.integrity);
+      if (testCase.error) {
+        expect(parsed.entries[0].errors.map((item) => item.code)).toContain(testCase.error);
+      }
+    }
   });
 });
 
@@ -1525,6 +1656,41 @@ describe('idempotent writeback, manual edits and label rollback', () => {
     expect(github.state.labels).toEqual(['human-note', 'feedback:proposed']);
     expect(github.state.comments).toHaveLength(1);
     expect(github.state.comments[0].body).toBe(plan.actions[1].body);
+  });
+
+  it('switches to feedback:needs-clarification for clarification proposals', async () => {
+    const feedbackIssue = issue(60);
+    const proposal = makeProposal(feedbackIssue, [], {
+      classification: 'needs_clarification',
+      bug: null,
+      scope: [],
+      acceptance_criteria: [],
+      target: null,
+    });
+    const plan = proposalApi.planFeedbackProposalWriteback({
+      issue: feedbackIssue,
+      comments: [],
+      policy: policy(),
+      proposal,
+      policyHash: proposal.policy_hash,
+      viewerLogin: 'github-actions[bot]',
+      mode: 'auto',
+      dryRun: false,
+    });
+    expect(plan).toMatchObject({ status: 'write', target_label: 'feedback:needs-clarification' });
+    expect(plan.actions[0]).toMatchObject({
+      add_labels: ['feedback:needs-clarification'],
+      remove_labels: ['feedback:new'],
+    });
+    const github = fakeGithub();
+    const result = await proposalApi.executeFeedbackProposalWriteback({
+      plan,
+      github,
+      mode: 'auto',
+      dryRun: false,
+    });
+    expect(result).toMatchObject({ ok: true, applied: true });
+    expect(github.state.labels).toEqual(['human-note', 'feedback:needs-clarification']);
   });
 
   it('rolls back only this writeback feedback label when comment append fails', async () => {

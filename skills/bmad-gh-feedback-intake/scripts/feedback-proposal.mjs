@@ -860,6 +860,14 @@ export function validateFeedbackProposal(proposal, options = {}) {
   }
   const identity = validateModelIdentity(proposal);
   errors.push(...identity.errors);
+  if (proposal.proposal_version === undefined) {
+    errors.push(
+      validationIssue('proposal_version', 'required_field', 'proposal_version is required'),
+    );
+  }
+  if (proposal.schema_version === undefined) {
+    errors.push(validationIssue('schema_version', 'required_field', 'schema_version is required'));
+  }
 
   const semanticInput = Object.fromEntries(
     SEMANTIC_FIELDS.filter((field) => Object.hasOwn(proposal, field)).map((field) => [
@@ -1340,6 +1348,7 @@ function parseYamlScalar(raw) {
 
 function parseFrontmatter(text) {
   const lines = String(text ?? '')
+    .replace(/^\uFEFF/, '')
     .replace(/\r\n?/g, '\n')
     .split('\n');
   if (lines[0] !== '---') return null;
@@ -1430,10 +1439,14 @@ function parseTomlTables(source) {
   for (const line of String(source ?? '').split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
-    const table = /^\[\[([A-Za-z0-9_-]+)\]\]$/.exec(trimmed);
-    if (table) {
-      current = { _type: table[1] };
-      tables.push(current);
+    if (trimmed.startsWith('[')) {
+      const table = /^\[\[([A-Za-z0-9_-]+)\]\]$/.exec(trimmed);
+      if (table) {
+        current = { _type: table[1] };
+        tables.push(current);
+        continue;
+      }
+      current = null;
       continue;
     }
     if (!current) continue;
@@ -1528,7 +1541,10 @@ function normalizeTicketRefs(items) {
     }
     const existing = byRef.get(ref);
     const covers = new Set([...(existing?.covers ?? []), ...toStringArray(raw.covers)]);
-    const title = cleanReferenceTitle(raw.title ?? existing?.title ?? '');
+    const title =
+      raw.title !== undefined && String(raw.title).trim()
+        ? cleanReferenceTitle(raw.title)
+        : cleanReferenceTitle(existing?.title ?? '');
     const type = String(raw.type ?? existing?.type ?? 'ticket').toLowerCase();
     const trackerId =
       raw.tracker_id ?? raw.trackerId ?? existing?.tracker_id ?? existing?.trackerId ?? null;
@@ -1567,7 +1583,13 @@ export function collectReadonlyProposalReferences(options = {}) {
   const entryMeta = new Map();
 
   for (const file of tomlFiles) {
-    const tables = parseTomlTables(readFileSync(file, 'utf-8'));
+    let source;
+    try {
+      source = readFileSync(file, 'utf-8');
+    } catch {
+      continue;
+    }
+    const tables = parseTomlTables(source);
     const ticketsDir = dirname(file);
     const owner = basename(dirname(ticketsDir));
     for (const table of tables) {
@@ -1617,7 +1639,13 @@ export function collectReadonlyProposalReferences(options = {}) {
     if (name.endsWith('-result.md') || name.endsWith('-retro.md') || name.endsWith('.memlog.md')) {
       continue;
     }
-    const frontmatter = parseFrontmatter(readFileSync(file, 'utf-8'));
+    let source;
+    try {
+      source = readFileSync(file, 'utf-8');
+    } catch {
+      continue;
+    }
+    const frontmatter = parseFrontmatter(source);
     if (!frontmatter) continue;
     const type = String(frontmatter.type ?? '').toLowerCase();
     if (!['epic', 'story', 'spike', 'bug'].includes(type)) continue;
@@ -2158,21 +2186,6 @@ export async function runFeedbackProposalModel(options = {}) {
   if (!isSha256(options.policyHash)) {
     return skippedModelResult(
       { code: 'invalid_context', message: 'policy_hash must be SHA-256 hex', retryable: false },
-      [],
-      modelIdentityInfo,
-    );
-  }
-  if (
-    options.sourceHash &&
-    options.envelope?.content_sha256 &&
-    options.sourceHash !== options.envelope.content_sha256
-  ) {
-    return skippedModelResult(
-      {
-        code: 'invalid_context',
-        message: 'source_hash does not match the untrusted envelope',
-        retryable: false,
-      },
       [],
       modelIdentityInfo,
     );
@@ -2876,7 +2889,7 @@ export async function executeFeedbackProposalWriteback(options = {}) {
   const plan = options.plan;
   const github = options.github;
   const mode = options.mode ?? plan?.mode ?? 'observe';
-  const dryRun = options.dryRun ?? true;
+  const dryRun = options.dryRun ?? plan?.dry_run ?? true;
   if (!isObject(plan) || !Array.isArray(plan.actions)) return invalidPlanResult(plan ?? {});
   if (plan.status !== 'write') {
     return {

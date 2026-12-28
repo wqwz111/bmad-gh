@@ -126,3 +126,40 @@ context:
 - `git diff --check`、`feedback-core.mjs`/`autopilot.mjs` 安装副本 `sha256sum` -- SUCCESS，副本逐字节一致且受保护文件未改动。
 - `npm test`（全量）已尝试但受当前受限沙箱 `spawnSync ... EPERM` 影响：多组既有子进程套件（fake `gh`/`uv`/`codex`、`npm pack`）在沙箱内失败或长时间无进展，最终中断；`feedback-intake.test.mjs` 单跑为 13/14，唯一失败为沙箱 `spawnSync uv EPERM`；`autopilot-policy.test.mjs` 的失败均来自受限沙箱无法提供非 `/tmp` 安全目录及子进程环境限制。未将受环境阻塞的检查记为通过，`feedback-proposal.test.mjs` 与 `skills.test.mjs` 全部通过。
 
+
+## Code Review
+
+### 2026-12-28
+
+> **Code review complete.** 0 `decision-needed`, 16 `patch`, 11 `defer`, 1 rejected. High-depth change mode / sharded；review_root 为当前 worktree（非 cleanroom）；Reviewer target 未设置，子代理与会话同模型能力。
+
+- [x] [Review][Patch] executor 使用 `plan.dry_run` 回退 [skills/bmad-gh-feedback-intake/scripts/feedback-proposal.mjs:2892]
+- [x] [Review][Patch] 模型运行器不再强制 `source_hash === envelope.content_sha256`，`source_hash` 为过滤后来源哈希的权威值 [skills/bmad-gh-feedback-intake/scripts/feedback-proposal.mjs:2164]
+- [x] [Review][Patch] 只读引用收集对 `readFileSync` 加异常防护 [skills/bmad-gh-feedback-intake/scripts/feedback-proposal.mjs:1587]
+- [x] [Review][Patch] `proposal_version`/`schema_version` 缺失时 fail-closed [skills/bmad-gh-feedback-intake/scripts/feedback-proposal.mjs:865]
+- [x] [Review][Patch] 补齐 needs_clarification 写回标签选择测试 [tests/bmad-gh/feedback-proposal.test.mjs:1508]
+- [x] [Review][Patch] 补齐 ticket/issue 依赖自引用防护测试 [tests/bmad-gh/feedback-proposal.test.mjs:1051]
+- [x] [Review][Patch] 补齐 parse JSON 空/非字符串输出测试 [tests/bmad-gh/feedback-proposal.test.mjs:545]
+- [x] [Review][Patch] 补齐 malformed/non-leading trusted marker 测试 [tests/bmad-gh/feedback-proposal.test.mjs:1218]
+- [x] [Review][Patch] 补齐 clarification/reject 渲染回退测试 [tests/bmad-gh/feedback-proposal.test.mjs:1160]
+- [x] [Review][Patch] 强化外部命令/网络客户端静态安全断言 [tests/bmad-gh/feedback-proposal.test.mjs:568]
+- [x] [Review][Patch] 补齐依赖与去重候选的 resolved/渲染断言 [tests/bmad-gh/feedback-proposal.test.mjs:947]
+- [x] [Review][Patch] 修正 SKILL.md 头部过时表述 [skills/bmad-gh-feedback-intake/SKILL.md:8]
+- [x] [Review][Patch] 同步 getting-started.md 模型提案契约 [docs/guides/getting-started.md:81]
+- [x] [Review][Patch] frontmatter 解析剥离 UTF-8 BOM [skills/bmad-gh-feedback-intake/scripts/feedback-proposal.mjs:1349]
+- [x] [Review][Patch] 重复工单引用的空标题不再覆盖已有标题 [skills/bmad-gh-feedback-intake/scripts/feedback-proposal.mjs:1545]
+- [x] [Review][Patch] TOML 单方括号表头重置当前表 [skills/bmad-gh-feedback-intake/scripts/feedback-proposal.mjs:1436]
+
+- [x] [Review][Defer] 写回 check-then-act 竞态 [skills/bmad-gh-feedback-intake/scripts/feedback-proposal.mjs:2875] — deferred: 需要 7.3 写回阶段在 execute 前重算/复核当前 issue 状态。
+- [x] [Review][Defer] 重放同一计划会重复写入 [skills/bmad-gh-feedback-intake/scripts/feedback-proposal.mjs:2947] — deferred: 需要 7.3 写回阶段以新鲜评论重跑规划。
+- [x] [Review][Defer] 执行器信任计划标签与正文 [skills/bmad-gh-feedback-intake/scripts/feedback-proposal.mjs:2922] — deferred: 需要 7.3 校验计划来源与状态标签 allowlist。
+- [x] [Review][Defer] GitHub 写回 I/O 无超时 [skills/bmad-gh-feedback-intake/scripts/feedback-proposal.mjs:2934] — deferred: 需确认 7.3 适配器自带超时。
+- [x] [Review][Defer] 隔离参数可选 [skills/bmad-gh-feedback-intake/scripts/feedback-proposal.mjs:2109] — deferred: 7.2 无隔离运行时，7.3 接线须显式传入 isolation。
+- [x] [Review][Defer] 凭据脱敏并行副本 [skills/bmad-gh-feedback-intake/scripts/feedback-proposal.mjs:2005] — deferred: `feedback-core.mjs` 受保护不可改，当前无实际漏报。
+- [x] [Review][Defer] 自研 TOML 子集解析器 [skills/bmad-gh-feedback-intake/scripts/feedback-proposal.mjs:1436] — deferred: 当前 tickets.toml 布局未触发，需与后续格式显式对齐。
+- [x] [Review][Defer] marker JSON 扫描器与 Autopilot 平行副本 [skills/bmad-gh-feedback-intake/scripts/feedback-proposal.mjs:984] — deferred: 可维护性风险，无当前行为缺陷。
+- [x] [Review][Defer] `integrity:'ok'` 与 schema 合法性分离 [skills/bmad-gh-feedback-intake/scripts/feedback-proposal.mjs:1079] — deferred: 哈希完整性语义未与 schema 合法性合并。
+- [x] [Review][Defer] `evaluateProposalFreshness({})` 返回 fresh [skills/bmad-gh-feedback-intake/scripts/feedback-proposal.mjs:931] — deferred: 内部调用点均填充上下文。
+- [x] [Review][Defer] 去重安全边界测试为恒真 [tests/bmad-gh/feedback-proposal.test.mjs:1078] — deferred: 动作词汇表已证明不关闭/合并/写树。
+
+**Rejected:** 同去重键不同 `proposal_hash` 静默 no-op — settled intent：去重键就是幂等键，同键 no-op 是 E07-REQ-09 预期行为。
