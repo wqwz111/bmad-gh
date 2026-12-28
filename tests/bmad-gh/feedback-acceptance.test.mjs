@@ -1,0 +1,691 @@
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  cleanup,
+  core,
+  feedbackIssue,
+  proposalApi,
+  resolvedPolicy,
+  semantic,
+} from './feedback-pipeline-fixtures.mjs';
+
+const ACCEPTANCE_PATH = join(
+  process.cwd(),
+  'skills/bmad-gh-feedback-intake/scripts/feedback-acceptance.mjs',
+);
+const AUTOPILOT_PATH = join(process.cwd(), 'skills/bmad-gh-autopilot/scripts/autopilot.mjs');
+const TICKETS_PY = join(process.cwd(), '_bmad/method/scripts/tickets.py');
+const acceptanceApi = existsSync(ACCEPTANCE_PATH)
+  ? await import(pathToFileURL(ACCEPTANCE_PATH).href)
+  : null;
+const { executePlan, loadPolicy, parseBmadCommand } = await import(
+  pathToFileURL(AUTOPILOT_PATH).href
+);
+
+afterEach(() => {
+  while (cleanup.length > 0) rmSync(cleanup.pop(), { recursive: true, force: true });
+});
+
+function makeTree() {
+  const root = mkdtempSync(join(tmpdir(), 'bmad-feedback-acceptance-'));
+  cleanup.push(root);
+  const outputFolder = join(root, '_bmad-output');
+  const backlog = join(outputFolder, 'backlog');
+  mkdirSync(backlog, { recursive: true });
+  writeFileSync(join(backlog, 'tickets.toml'), '');
+  return { root, outputFolder, backlog };
+}
+
+function fakeGithub(issue, options = {}) {
+  const state = {
+    ...issue,
+    labels: [...(issue.labels ?? [])],
+    comments: issue.comments ?? [],
+  };
+  const calls = [];
+  return {
+    calls,
+    state,
+    listIssues: () => [
+      {
+        ...state,
+        labels: [...state.labels],
+        comments: state.comments,
+      },
+    ],
+    issue: () => state,
+    viewerLogin: () => 'github-actions[bot]',
+    issueAuthorAssociation: () => state.authorAssociation ?? 'NONE',
+    issueAuthorPermission: () => options.permission ?? state.authorPermission ?? 'none',
+    editIssue(number, changes) {
+      calls.push(['editIssue', number, changes]);
+      if (options.failLabelOnce) {
+        options.failLabelOnce = false;
+        throw new Error('label write failed');
+      }
+      const remove = new Set((changes.removeLabels ?? []).map((item) => item.toLowerCase()));
+      state.labels = state.labels.filter((item) => !remove.has(item.name.toLowerCase()));
+      for (const name of changes.addLabels ?? []) {
+        if (!state.labels.some((item) => item.name.toLowerCase() === name.toLowerCase())) {
+          state.labels.push({ name });
+        }
+      }
+    },
+    comment(number, body) {
+      calls.push(['comment', number, body]);
+      if (options.failCommentOnce) {
+        options.failCommentOnce = false;
+        throw new Error('audit comment failed');
+      }
+      state.comments.push({
+        id: 900 + state.comments.length,
+        body,
+        author: { login: 'github-actions[bot]' },
+        authorAssociation: 'NONE',
+      });
+    },
+  };
+}
+
+function fakeBmad(outputFolder, options = {}) {
+  const entries = [];
+  const files = new Map();
+  let mirrorCalls = 0;
+  const serialize = () => ({
+    tickets: entries.map((entry) => ({ ...entry })),
+    files: Object.fromEntries(files),
+  });
+  return {
+    entries,
+    files,
+    outputFolder: () => outputFolder,
+    status: () => {
+      for (const entry of entries) {
+        const path = [...files.keys()].find((file) => file.endsWith(`/${entry.file}`));
+        if (path && existsSync(path)) {
+          entry.refined = /^refined:\s*true$/m.test(readFileSync(path, 'utf8'));
+        }
+      }
+      return { folder: 'backlog', tickets: entries.map((entry) => ({ ...entry })) };
+    },
+    next: () => ({
+      folder: 'backlog',
+      ready_to_start: [],
+      ready_to_refine: entries.filter((e) => !e.refined),
+      in_progress: [],
+      blocked: [],
+    }),
+    add(container, item) {
+      if (options.failAdd) throw new Error('add failed');
+      const id = entries.length + 1;
+      const row = {
+        id,
+        ref: String(id),
+        file: `${item.type}-${id}.md`,
+        tracker_id: '',
+        tracker_status: 'backlog',
+        assignee: '',
+        state: 'backlog',
+        refined: false,
+        ...item,
+      };
+      entries.push(row);
+      writeFileSync(join(container, 'tickets.toml'), `${JSON.stringify(row, null, 2)}\n`);
+      return { folder: 'backlog', id, ref: row.ref, entry: row };
+    },
+    mirror(container, items) {
+      mirrorCalls += 1;
+      if (options.failMirrorOnce) {
+        options.failMirrorOnce = false;
+        throw new Error('mirror failed');
+      }
+      const mirrored = [];
+      for (const item of items) {
+        const row = entries.find((candidate) => candidate.ref === item.ref);
+        if (!row) continue;
+        Object.assign(row, item, { refined: false });
+        const path = join(container, row.file);
+        const notes = (row.notes ?? []).map((note) => `- ${note}`).join('\n');
+        const body = `---\nid: ${row.id}\ntype: ${row.type}\ntitle: ${JSON.stringify(row.title)}\nrefined: false\ntracker_id: "${row.tracker_id}"\nremote: "${row.remote ?? ''}"\ntracker_status: backlog\n---\n\n# ${row.title}\n\n## Description\n\n${row.description ?? ''}\n\n## Requirements\n\nVerify: ${row.verify ?? ''}\n\n## Notes\n\n${notes}\n`;
+        files.set(path, body);
+        writeFileSync(path, body);
+        mirrored.push({ ref: row.ref, file: row.file });
+      }
+      return { mirrored };
+    },
+    snapshot: serialize,
+    mirrorCalls: () => mirrorCalls,
+  };
+}
+
+function proposalFor(issue, comments = [], semanticOverrides = {}, wrapper = {}) {
+  const sourceHash = proposalApi.computeFeedbackSourceHash(issue, comments, {
+    viewerLogin: 'github-actions[bot]',
+  });
+  const built = proposalApi.buildFeedbackProposal({
+    semantic: semantic(semanticOverrides),
+    issue,
+    sourceHash,
+    policyHash: proposalApi.hashFeedbackPolicy(resolvedPolicy().external_feedback),
+    modelProfile: 'feedback',
+    modelRole: 'feedback_analysis',
+    ...wrapper,
+  });
+  expect(built.ok, JSON.stringify(built.errors ?? built.error)).toBe(true);
+  return built.proposal;
+}
+
+function setup(overrides = {}) {
+  const { root, outputFolder, backlog } = makeTree();
+  const issue = feedbackIssue(120, {
+    labels: [{ name: 'feedback:proposed' }],
+    authorAssociation: 'NONE',
+    authorPermission: 'none',
+    comments: [],
+    ...(overrides.issue ?? {}),
+  });
+  const proposal = proposalFor(
+    issue,
+    issue.comments,
+    overrides.semantic ?? {},
+    overrides.wrapper ?? {},
+  );
+  const proposalComment = {
+    id: 501,
+    body: proposalApi.renderFeedbackProposalComment(proposal),
+    author: { login: 'github-actions[bot]' },
+    authorAssociation: 'NONE',
+    createdAt: '2026-12-28T00:00:01Z',
+  };
+  const commandComment = {
+    id: 502,
+    body: `/bmad accept-feedback ${overrides.requestedType ?? 'bug'}`,
+    author: { login: overrides.actor ?? 'maintainer' },
+    authorAssociation: overrides.association ?? 'OWNER',
+    createdAt: '2026-12-28T00:00:02Z',
+  };
+  issue.comments = [proposalComment, commandComment, ...(overrides.extraComments ?? [])];
+  const github = fakeGithub(issue, overrides.githubOptions ?? {});
+  const bmad = fakeBmad(outputFolder, overrides.bmadOptions ?? {});
+  const policy = overrides.policy ?? resolvedPolicy(overrides.externalFeedback ?? {});
+  return {
+    root,
+    outputFolder,
+    backlog,
+    issue,
+    proposal,
+    proposalComment,
+    commandComment,
+    github,
+    bmad,
+    policy,
+    run: () =>
+      acceptanceApi.acceptFeedbackProposal({
+        projectRoot: root,
+        outputFolder,
+        issue,
+        comments: issue.comments,
+        policy,
+        bmad,
+        github,
+        requestedType: overrides.requestedType ?? 'bug',
+        commandCommentId: overrides.commandCommentId ?? commandComment.id,
+        now: '2026-12-28T00:00:03Z',
+        viewerLogin: 'github-actions[bot]',
+        storeStatusLabels: { backlog: 'backlog', 'in-progress': 'in-progress', review: 'review' },
+        ...(overrides.options ?? {}),
+      }),
+  };
+}
+
+describe('Story 8.1 feedback acceptance', () => {
+  it('parses /bmad accept-feedback while preserving /bmad accept', () => {
+    expect(parseBmadCommand('/bmad accept-feedback bug')).toEqual({
+      command: 'accept-feedback',
+      argument: 'bug',
+    });
+    expect(parseBmadCommand('/bmad accept')).toEqual({ command: 'accept' });
+  });
+
+  it('accepts authorized maintainer commands and materializes a typed bug ticket transactionally', () => {
+    expect(acceptanceApi).toBeTruthy();
+    const ctx = setup();
+    const result = ctx.run();
+    expect(result).toMatchObject({ ok: true, status: 'accepted', reason: null });
+    expect(ctx.bmad.entries).toHaveLength(1);
+    const ticket = ctx.bmad.entries[0];
+    expect(ticket).toMatchObject({
+      type: 'bug',
+      tracker_id: '120',
+      tracker_status: 'backlog',
+      hitl: true,
+      risk: 'high',
+    });
+    expect(result.ticket).toMatchObject({ refined: true, ref: '1' });
+    expect(ticket.description).toContain('打开页面');
+    expect(ticket.description).toContain('保存成功');
+    expect(ticket.description).toContain('页面报错');
+    expect(ticket.description).toContain('Node.js 22 / Linux');
+    expect(ticket.description).toContain('TypeError: failed');
+    expect(ticket.description).toContain('可能导致数据丢失');
+    expect(ticket.verify).toContain('保存失败路径被自动化测试覆盖');
+    const leaf = readFileSync([...ctx.bmad.files.keys()][0], 'utf8');
+    expect(leaf).toContain('refined: true');
+    expect(leaf).toContain('bmad-gh-feedback:accept');
+    expect(ctx.github.state.labels.map((item) => item.name)).toContain('bug');
+    expect(ctx.github.state.labels.map((item) => item.name)).toContain('backlog');
+    expect(ctx.github.state.labels.map((item) => item.name)).not.toContain('feedback:proposed');
+    const auditComment = ctx.github.state.comments.at(-1).body;
+    expect(auditComment).toContain('<!-- bmad-gh-autopilot:feedback ');
+    expect(auditComment).toContain('bmad-gh-feedback:accept');
+    expect(result.audit).toMatchObject({
+      actor: 'maintainer',
+      author_association: 'OWNER',
+      source: 'github',
+      source_issue: 120,
+      proposal_hash: ctx.proposal.proposal_hash,
+      proposal_version: ctx.proposal.proposal_version,
+      schema_version: ctx.proposal.schema_version,
+      model_profile: 'feedback',
+      model_role: 'feedback_analysis',
+      requested_type: 'bug',
+      target: 'backlog',
+      ticket_ref: '1',
+    });
+    const replay = ctx.run();
+    expect(replay).toMatchObject({ ok: true, status: 'noop', reason: 'already_materialized' });
+    expect(ctx.bmad.entries).toHaveLength(1);
+  });
+
+  it('renders spike and story fields from the validated proposal without regenerating them', () => {
+    const spike = setup({
+      requestedType: 'spike',
+      semantic: {
+        classification: 'spike',
+        bug: null,
+        summary: '评估导出实现方案',
+        scope: ['时间盒：2 天', '比较 JSON 与 CSV 两种实现'],
+        non_goals: ['不实现 UI'],
+        acceptance_criteria: ['形成采用方案与风险记录的决策产出'],
+      },
+    });
+    const spikeResult = spike.run();
+    expect(spikeResult).toMatchObject({ ok: true, status: 'accepted' });
+    const spikeTicket = spike.bmad.entries[0];
+    expect(spikeTicket.type).toBe('spike');
+    expect(spikeTicket.description).toContain('评估导出实现方案');
+    expect(spikeTicket.description).toContain('时间盒：2 天');
+    expect(spikeTicket.description).toContain('比较 JSON 与 CSV 两种实现');
+    expect(spikeTicket.verify).toContain('形成采用方案与风险记录的决策产出');
+
+    const story = setup({
+      requestedType: 'story',
+      semantic: {
+        classification: 'story',
+        bug: null,
+        summary: '支持导出审计日志',
+        scope: ['新增导出命令', '保留现有日志格式'],
+        non_goals: ['不修改历史日志'],
+        acceptance_criteria: ['WHEN 维护者执行导出 THEN 输出包含全部审计字段的 JSON'],
+      },
+    });
+    const storyResult = story.run();
+    expect(storyResult).toMatchObject({ ok: true, status: 'accepted' });
+    const storyTicket = story.bmad.entries[0];
+    expect(storyTicket.type).toBe('story');
+    expect(storyTicket.description).toContain('新增导出命令');
+    expect(storyTicket.description).toContain('不修改历史日志');
+    expect(storyTicket.verify).toContain('WHEN 维护者执行导出 THEN');
+  });
+
+  it('rejects unauthorized, missing, edited, stale, mismatched and ambiguous proposals with zero writes', () => {
+    const unauthorized = setup({ association: 'COLLABORATOR' });
+    expect(unauthorized.run()).toMatchObject({ ok: false, reason: 'unauthorized' });
+    expect(unauthorized.bmad.entries).toEqual([]);
+    expect(unauthorized.github.calls).toEqual([]);
+
+    const external = setup({ association: 'NONE', actor: 'external-user' });
+    expect(external.run()).toMatchObject({ ok: false, reason: 'unauthorized' });
+
+    const missing = setup();
+    missing.issue.comments = missing.issue.comments.filter((item) => item.id !== 501);
+    expect(missing.run()).toMatchObject({ ok: false, reason: 'proposal_missing' });
+
+    const edited = setup();
+    edited.issue.comments[0].body = edited.issue.comments[0].body.replace(
+      '保存操作点击后报错',
+      '已人工改名',
+    );
+    expect(edited.run()).toMatchObject({ ok: false, reason: 'manual_edit_conflict' });
+
+    const stale = setup();
+    stale.issue.body = `${stale.issue.body}\n\n外部新增内容`;
+    expect(stale.run()).toMatchObject({ ok: false, reason: 'source_hash_mismatch' });
+
+    const policyMismatch = setup({
+      wrapper: { policyHash: 'f'.repeat(64) },
+    });
+    expect(policyMismatch.run()).toMatchObject({ ok: false, reason: 'policy_hash_mismatch' });
+
+    const mismatch = setup({ requestedType: 'story' });
+    expect(mismatch.run()).toMatchObject({ ok: false, reason: 'proposal_type_mismatch' });
+
+    const target = setup({
+      semantic: {
+        target: { kind: 'epic', ref: 'epic-demo', covers: ['E08-REQ-01'], reason: '进入 epic' },
+      },
+    });
+    expect(target.run()).toMatchObject({ ok: false, reason: 'target_invalid' });
+
+    const duplicate = setup({
+      semantic: {
+        duplicate_candidates: [{ kind: 'issue', ref: '#999', reason: '相同问题', confidence: 0.9 }],
+      },
+    });
+    duplicate.github.listIssues = () => [
+      { number: duplicate.issue.number, title: duplicate.issue.title },
+      { number: 999, title: 'Existing duplicate' },
+    ];
+    expect(duplicate.run()).toMatchObject({ ok: false, reason: 'unresolved_duplicate_candidate' });
+
+    const modelMissingPolicy = resolvedPolicy();
+    modelMissingPolicy.external_feedback = {
+      ...modelMissingPolicy.external_feedback,
+      analysis: { ...modelMissingPolicy.external_feedback.analysis, model_profile: null },
+    };
+    const modelMissing = setup({ policy: modelMissingPolicy });
+    expect(modelMissing.run()).toMatchObject({ ok: false, reason: 'model_not_configured' });
+
+    for (const ctx of [
+      unauthorized,
+      external,
+      missing,
+      edited,
+      stale,
+      policyMismatch,
+      mismatch,
+      target,
+      duplicate,
+      modelMissing,
+    ]) {
+      expect(ctx.bmad.entries).toEqual([]);
+      expect(ctx.github.calls.some(([kind]) => kind === 'editIssue' || kind === 'comment')).toBe(
+        false,
+      );
+    }
+  });
+
+  it('keeps a staged ticket non-executable when mirror or label writes fail and succeeds on retry', () => {
+    const mirrorFailure = setup({ bmadOptions: { failMirrorOnce: true } });
+    expect(mirrorFailure.run()).toMatchObject({ ok: false, reason: 'mirror_failed' });
+    expect(mirrorFailure.bmad.entries).toHaveLength(1);
+    expect(mirrorFailure.bmad.entries[0].refined).toBe(false);
+    expect(mirrorFailure.github.calls.some(([kind]) => kind === 'comment')).toBe(false);
+    const retriedMirror = mirrorFailure.run();
+    expect(retriedMirror).toMatchObject({
+      ok: true,
+      status: 'accepted',
+      ticket: { refined: true },
+    });
+    expect(mirrorFailure.bmad.entries).toHaveLength(1);
+
+    const labelFailure = setup({ githubOptions: { failLabelOnce: true } });
+    expect(labelFailure.run()).toMatchObject({ ok: false, reason: 'github_label_failed' });
+    expect(labelFailure.bmad.entries[0].refined).toBe(false);
+    expect(
+      labelFailure.github.state.comments.some((item) =>
+        item.body.includes('bmad-gh-feedback:accept'),
+      ),
+    ).toBe(false);
+    const retriedLabel = labelFailure.run();
+    expect(retriedLabel).toMatchObject({ ok: true, status: 'accepted', ticket: { refined: true } });
+  });
+
+  it('passes real tickets.py add/mirror/status/trace on a temporary backlog tree', () => {
+    const { root, outputFolder, backlog } = makeTree();
+    mkdirSync(join(root, '_bmad/custom'), { recursive: true });
+    writeFileSync(
+      join(root, '_bmad/config.toml'),
+      '[core]\nproject_name = "demo"\noutput_folder = "{project-root}/_bmad-output"\n',
+    );
+    writeFileSync(
+      join(root, '_bmad/custom/ticketing-store-config.toml'),
+      '[tickets]\nstore = "github"\nrepo = "acme/demo"\n',
+    );
+    const issue = feedbackIssue(121, {
+      labels: [{ name: 'feedback:proposed' }],
+      authorAssociation: 'NONE',
+      authorPermission: 'none',
+      comments: [],
+    });
+    const proposal = proposalFor(issue, issue.comments);
+    issue.comments = [
+      {
+        id: 601,
+        body: proposalApi.renderFeedbackProposalComment(proposal),
+        author: { login: 'github-actions[bot]' },
+        authorAssociation: 'NONE',
+        createdAt: '2026-12-28T00:00:01Z',
+      },
+      {
+        id: 602,
+        body: '/bmad accept-feedback bug',
+        author: { login: 'maintainer' },
+        authorAssociation: 'OWNER',
+        createdAt: '2026-12-28T00:00:02Z',
+      },
+    ];
+    const runTickets = (args, input) =>
+      JSON.parse(
+        execFileSync('uv', ['run', TICKETS_PY, '--project-root', root, ...args], {
+          input,
+          encoding: 'utf8',
+          env: { ...process.env, UV_CACHE_DIR: '/tmp/uv-cache' },
+        }),
+      );
+    const bmad = {
+      outputFolder: () => outputFolder,
+      status: (container) => runTickets(['status', container]),
+      next: () => ({
+        folder: 'backlog',
+        ready_to_start: [],
+        ready_to_refine: [],
+        in_progress: [],
+        blocked: [],
+      }),
+      add: (container, item) => runTickets(['add', container], JSON.stringify(item)),
+      mirror: (container, items) => runTickets(['mirror', container], JSON.stringify(items)),
+    };
+    const github = fakeGithub(issue);
+    const result = acceptanceApi.acceptFeedbackProposal({
+      projectRoot: root,
+      outputFolder,
+      backlogPath: backlog,
+      issue,
+      comments: issue.comments,
+      policy: resolvedPolicy(),
+      bmad,
+      github,
+      requestedType: 'bug',
+      commandCommentId: 602,
+      now: '2026-12-28T00:00:03Z',
+      viewerLogin: 'github-actions[bot]',
+      storeStatusLabels: { backlog: 'backlog', 'in-progress': 'in-progress', review: 'review' },
+    });
+    expect(result, JSON.stringify(result)).toMatchObject({
+      ok: true,
+      status: 'accepted',
+      ticket: { refined: true },
+    });
+    const status = runTickets(['status', backlog]);
+    expect(status.tickets).toHaveLength(1);
+    expect(status.tickets[0]).toMatchObject({
+      type: 'bug',
+      tracker_id: '121',
+      refined: true,
+      tracker_status: 'backlog',
+      hitl: true,
+      risk: 'high',
+    });
+    const trace = runTickets(['trace', backlog]);
+    expect(trace.clean, JSON.stringify(trace)).toBe(true);
+    const leaf = join(backlog, result.ticket.file);
+    const leafText = readFileSync(leaf, 'utf8');
+    expect(leafText).toContain('refined: true');
+    expect(leafText).toContain('bmad-gh-feedback:accept');
+  });
+
+  it('wires /bmad accept-feedback through Autopilot plan and reports changed files', () => {
+    const ctx = setup();
+    mkdirSync(join(ctx.root, '_bmad/custom'), { recursive: true });
+    writeFileSync(
+      join(ctx.root, '_bmad/custom/ticketing-store-config.toml'),
+      '[tickets]\nstore = "github"\nrepo = "acme/demo"\n',
+    );
+    const policyText = readFileSync(join(process.cwd(), '_bmad/custom/gh-autopilot.toml'), 'utf8')
+      .replace(/(\[external_feedback\][\s\S]*?enabled = )false/, '$1true')
+      .replace(/^auto_merge = true$/m, 'auto_merge = false');
+    const policyPath = join(ctx.root, '_bmad/custom/acceptance.toml');
+    writeFileSync(policyPath, policyText);
+    const loaded = loadPolicy(policyPath, { projectRoot: ctx.root }).policy;
+    const built = proposalApi.buildFeedbackProposal({
+      semantic: semantic(),
+      issue: ctx.issue,
+      sourceHash: core.feedbackSourceHash(ctx.issue, []),
+      policyHash: proposalApi.hashFeedbackPolicy(loaded.external_feedback),
+      modelProfile: loaded.external_feedback.analysis.model_profile,
+      modelRole: loaded.external_feedback.analysis.model_role,
+    });
+    expect(built.ok, JSON.stringify(built.errors ?? built.error)).toBe(true);
+    ctx.issue.comments[0].body = proposalApi.renderFeedbackProposalComment(built.proposal);
+    const github = {
+      ...ctx.github,
+      checkoutRepository: () => 'acme/demo',
+      defaultBranch: () => 'main',
+      comments: () => ctx.github.state.comments,
+      issue: () => ctx.github.state,
+      blockedBy: () => [],
+      listPrs: () => [],
+    };
+    const report = executePlan({
+      projectRoot: ctx.root,
+      policyPath,
+      bmad: ctx.bmad,
+      github,
+      now: '2026-12-24T19:00:00Z',
+      select: false,
+    });
+    expect(
+      report.external_feedback.acceptance.accepted,
+      JSON.stringify({
+        acceptance: report.external_feedback.acceptance,
+        actions: report.actions,
+        warnings: report.warnings,
+      }),
+    ).toEqual([
+      expect.objectContaining({
+        issue: 120,
+        status: 'accepted',
+        reason: null,
+        ticket_ref: '1',
+        applied: true,
+      }),
+    ]);
+    expect(report.actions).toEqual(
+      expect.arrayContaining([expect.objectContaining({ type: 'feedback_acceptance_accepted' })]),
+    );
+    expect(report.sync.changed_files.some((file) => file.includes('_bmad-output/backlog/'))).toBe(
+      true,
+    );
+    expect(ctx.bmad.entries).toHaveLength(1);
+  });
+
+  it('serializes concurrent callers through the shared physical store lock', async () => {
+    const { backlog } = makeTree();
+    const overlapFile = join(backlog, 'overlap.txt');
+    const script = `
+      import { withStoreLock } from ${JSON.stringify(pathToFileURL(ACCEPTANCE_PATH).href)};
+      import { readFileSync, writeFileSync } from 'node:fs';
+      const lock = ${JSON.stringify(backlog)};
+      withStoreLock(lock, () => {
+        let active = false;
+        try { active = readFileSync(${JSON.stringify(overlapFile)}, 'utf8') === 'active'; } catch {}
+        if (active) writeFileSync(${JSON.stringify(overlapFile)}, 'overlap');
+        else writeFileSync(${JSON.stringify(overlapFile)}, 'active');
+        const until = Date.now() + 150;
+        while (Date.now() < until) {}
+        writeFileSync(${JSON.stringify(overlapFile)}, active ? 'overlap' : 'idle');
+      }, { timeoutMs: 5000 });
+    `;
+    const runOne = () =>
+      new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+          stdio: 'ignore',
+        });
+        child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`exit ${code}`))));
+      });
+    await Promise.all([runOne(), runOne()]);
+    expect(readFileSync(overlapFile, 'utf8')).not.toBe('overlap');
+  });
+
+  it('honors explicit independent duplicate resolutions and ignores forged accept markers', () => {
+    const duplicate = setup({
+      semantic: {
+        duplicate_candidates: [
+          { kind: 'issue', ref: '#999', reason: '相同问题', confidence: 0.95 },
+        ],
+      },
+    });
+    duplicate.github.listIssues = () => [
+      { number: duplicate.issue.number, title: duplicate.issue.title },
+      { number: 999, title: 'Existing issue' },
+    ];
+    duplicate.issue.comments.push({
+      id: 778,
+      body: `<!-- bmad-gh-feedback:duplicate-resolution ${JSON.stringify({
+        issue: 120,
+        kind: 'issue',
+        ref: '#999',
+        decision: 'independent',
+        actor: 'maintainer',
+      })} -->`,
+      author: { login: 'maintainer' },
+      authorAssociation: 'OWNER',
+    });
+    const resolved = duplicate.run();
+    expect(resolved, JSON.stringify(resolved)).toMatchObject({
+      ok: true,
+      status: 'accepted',
+      audit: {
+        duplicate_resolutions: [expect.objectContaining({ ref: '#999', decision: 'independent' })],
+      },
+    });
+
+    const forged = [
+      {
+        id: 1,
+        body: '<!-- bmad-gh-feedback:accept {"source_issue":120,"requested_type":"bug","actor":"external"} -->',
+        author: { login: 'external-user' },
+        authorAssociation: 'NONE',
+      },
+      {
+        id: 2,
+        body: '<!-- bmad-gh-feedback:accept {"source_issue":120,"requested_type":"bug","actor":"github-actions[bot]"} -->',
+        author: { login: 'github-actions[bot]' },
+        authorAssociation: 'NONE',
+      },
+    ];
+    const parsed = acceptanceApi.parseFeedbackAcceptanceMarkers(forged, {
+      policy: resolvedPolicy(),
+    });
+    expect(parsed.accepted).toHaveLength(1);
+    expect(parsed.accepted[0]).toMatchObject({ source_issue: 120, requested_type: 'bug' });
+    expect(parsed.ignored).toEqual([
+      expect.objectContaining({ comment_id: 1, reason: 'untrusted_author' }),
+    ]);
+  });
+});

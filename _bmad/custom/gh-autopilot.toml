@@ -85,6 +85,7 @@ forbid_paths = [
   ".github/scripts/feedback-proposal.mjs",
   ".github/scripts/feedback-analysis.mjs",
   ".github/scripts/feedback-pipeline.mjs",
+  ".github/scripts/feedback-acceptance.mjs",
   "**/*.pem",
   "**/*.key",
 ]
@@ -102,6 +103,10 @@ max_body_chars = 12000
 max_comments = 50
 max_per_run = 10
 max_per_author_open = 3
+
+[external_feedback.acceptance]
+# 显式接纳命令只允许这些仓库作者关联；外部关联在策略校验阶段直接拒绝。
+author_associations = ["OWNER", "MEMBER"]
 
 [external_feedback.analysis]
 # 外部反馈语义分析专用 profile；启用时 profile 与 api_key_env 必须存在且与其他模型角色分离。

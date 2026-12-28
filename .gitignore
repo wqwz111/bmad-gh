@@ -13,3 +13,5 @@ _bmad/custom/bmad-state.user.toml
 # 仅跟踪 BMAD v7 initiative 工单树；其余开发草稿与临时产物保持在仓库外。
 _bmad-output/*
 !_bmad-output/initiative-*/
+!_bmad-output/backlog/
+!_bmad-output/backlog/**

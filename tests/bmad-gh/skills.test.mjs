@@ -1788,12 +1788,21 @@ describe('external feedback intake skill contracts', () => {
       for (const heading of headings) expect(text, `${id}.yml`).toContain(`label: ${heading}`);
       expect(text).not.toMatch(/^labels:|^type:/m);
     }
-    expect(
-      Buffer.compare(
-        readFileSync(join(REPO_ROOT, '.github/scripts/feedback-core.mjs')),
-        readFileSync(join(feedbackRoot, 'scripts/feedback-core.mjs')),
-      ),
-    ).toBe(0);
+    for (const script of [
+      'feedback-core.mjs',
+      'feedback-proposal.mjs',
+      'feedback-analysis.mjs',
+      'feedback-pipeline.mjs',
+      'feedback-acceptance.mjs',
+    ]) {
+      expect(
+        Buffer.compare(
+          readFileSync(join(REPO_ROOT, '.github/scripts', script)),
+          readFileSync(join(feedbackRoot, 'scripts', script)),
+        ),
+        script,
+      ).toBe(0);
+    }
   });
 
   it('documents conservative opt-in, untrusted data boundaries and no semantic implementation', () => {
@@ -1819,6 +1828,8 @@ describe('external feedback intake skill contracts', () => {
       '不实现规则式语义分析',
       'feedback-analysis.mjs',
       'feedback-pipeline.mjs',
+      'feedback-acceptance.mjs',
+      'accept-feedback',
       'EXTERNAL_FEEDBACK_API_KEY',
       '无工具',
     ]) {
