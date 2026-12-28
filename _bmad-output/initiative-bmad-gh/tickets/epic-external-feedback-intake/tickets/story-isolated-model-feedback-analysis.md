@@ -8,13 +8,13 @@ okrs: ["OKR-7"]
 invariants: ["INV-5", "INV-7", "INV-8"]
 context: ["skills/bmad-gh-autopilot/scripts/autopilot.mjs", ".github/scripts/bmad-gh-autopilot.mjs", "skills/bmad-gh-autopilot/assets/gh-autopilot.toml", "_bmad/custom/gh-autopilot.toml", "skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml", ".github/workflows/bmad-gh-autopilot.yml", "skills/bmad-gh-autopilot/SKILL.md", "skills/bmad-gh-autopilot/references/autonomy-model.md", "skills/bmad-gh-story-setup-autopilot/SKILL.md", "skills/bmod-bmad-gh/bmod.toml", "skills/bmod-bmad-gh/help/routing.toml", "docs/reference/autopilot.md", "docs/reference/configuration.md", "docs/development/testing.md", "README.md", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/skills.test.mjs", "tests/packaging.test.mjs"]
 after: [2]
-assignee: ""
+assignee: "wqwz111"
 refined: true
 hitl: true
 risk: high
 tracker_id: "51"
 remote: "https://github.com/wqwz111/bmad-gh/issues/51"
-tracker_status: backlog
+tracker_status: in-progress
 ---
 
 # 隔离只读模型运行、写回交接与双路径契约
