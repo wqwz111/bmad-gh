@@ -14,7 +14,7 @@ hitl: true
 risk: high
 tracker_id: "48"
 remote: "https://github.com/wqwz111/bmad-gh/issues/48"
-tracker_status: review
+tracker_status: done
 ---
 
 # 现有 Epic 归属、标签切换与双路径共享核心
