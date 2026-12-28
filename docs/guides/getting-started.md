@@ -47,7 +47,7 @@ opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"
 npx skills add wqwz111/bmad-gh/skills --skill '*'
 ```
 
-随后让 `bmad` agent 执行 `bmad setup bmad-gh`。设置过程会检查 Method 模块并询问 Story Build 使用的工作树根目录。`--skill '*'` 不能省略，因为模块记录 `bmod-bmad-gh` 必须与 12 个成员 skill 一起安装，BMAD 才能识别模块、帮助路由和配置项。
+随后让 `bmad` agent 执行 `bmad setup bmad-gh`。设置过程会检查 Method 模块并询问 Story Build 使用的工作树根目录。`--skill '*'` 不能省略，因为模块记录 `bmod-bmad-gh` 必须与 13 个成员 skill 一起安装，BMAD 才能识别模块、帮助路由和配置项。
 安装后可用 `bmad-gh-story-sync-content` 在本地 refine 后安全同步 Issue 正文、用 `bmad-gh-story-pr-check` 查看手动 Story PR 检查，或直接调用 `bmad-gh-github-ops` 的原子 JSON CLI。
 
 ### 从本地检出安装
@@ -73,9 +73,12 @@ npx skills add "$OLDPWD/skills" --skill '*'
 - `.github/workflows/bmad-gh-autopilot.yml`
 - `.github/scripts/bmad-gh-autopilot.mjs`
 - `.github/scripts/github-core.mjs`
+- `.github/scripts/feedback-core.mjs`
 - `_bmad/custom/gh-autopilot.toml`
 
 安装模板默认策略为 `enabled = true`、`mode = "observe"`、`auto_merge = false`，不会自动修改 GitHub issue，也不会执行 consume；本仓库自己的 `_bmad/custom/gh-autopilot.toml` 当前使用 `mode = "auto"` 且 `auto_merge = true`。`auto_merge` 只会在 [BMAD Autopilot 参考](../reference/autopilot.md) 规定的 CI、所有权、目标默认分支、分支匹配、draft、冲突、路径 guardrails 与 head commit 校验全部满足时执行，`gh pr merge` 使用 `--match-head-commit`；合入默认分支后由同一 plan 显式关闭关联 issue 并回写 `done`，Story Sync 继续处理人工/外部关闭与清理。每次 consume 的 implement 与 review 分别使用 `implement_timeout_minutes` 与 `review_timeout_minutes`，实际预算受当前租约剩余时间约束；失败或超时前允许路径内的现场会保存到独立 `autopilot-recovery/` 分支并在下一轮恢复，具体限制见参考文档。维护者在仓库 Actions secrets 中配置 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`、策略 `api_key_env` 指定的其他密钥，以及可选的 `AUTOPILOT_GITHUB_TOKEN`（用于让 Autopilot 的 push/PR 能触发其他 workflow 并避免 `GITHUB_TOKEN` 触发的审批限制），并确认 workflow 具备 `contents: write`、`issues: write`、`pull-requests: write` 权限后，再按需切换为 `assist` 或 `auto`。
+
+外部反馈入口默认 `external_feedback.enabled = false`。需要启用时，维护者审阅来源作者关联、限额与模板结构，将 `skills/bmad-gh-feedback-intake/assets/issue-templates/*.yml` 复制到 `.github/ISSUE_TEMPLATE/`，创建 `feedback:new`、`feedback:proposed`、`feedback:needs-clarification` 状态标签后再显式打开；未接纳外部反馈不会创建或消费工单，且该边界不实现模型语义分析。
 
 完整策略字段、运行模式、命令权限与安全边界见 [BMAD Autopilot 参考](../reference/autopilot.md)；受控无人值守的自动执行前提与人工闸门见 [自主执行与人工闸门参考](../../skills/bmad-gh-autopilot/references/autonomy-model.md)。
 

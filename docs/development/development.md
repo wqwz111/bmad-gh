@@ -138,6 +138,7 @@ bmad-gh/
 ├── .github/scripts/bmad-story-sync.mjs          # Story Sync 同步脚本安装副本
 ├── .github/scripts/bmad-gh-autopilot.mjs         # Autopilot 引擎安装副本
 ├── .github/scripts/github-core.mjs              # 共享 GitHub/CI 模块安装副本
+├── .github/scripts/feedback-core.mjs            # 外部反馈非语义边界安装副本
 ├── .opencode/plugins/bmad-gh.js                 # OpenCode v2 插件：id + setup(ctx) skill transform
 ├── host-adapter-contract.mjs                    # 宿主无关技能发现、解析、注册转换与失败隔离契约
 ├── _bmad/                                       # 团队共享的 BMAD 配置、脚本与自定义规则
@@ -177,6 +178,9 @@ bmad-gh/
 │   │   ├── assets/gh-autopilot.toml             # 默认一仓一策（observe）
 │   │   ├── references/autonomy-model.md         # 自主执行前提与人工闸门
 │   │   └── scripts/autopilot.mjs                # 策略/调度/计划/生命周期/consume 引擎
+│   ├── bmad-gh-feedback-intake/
+│   │   ├── assets/issue-templates/               # bug/feature/spike/other Issue Forms
+│   │   └── scripts/feedback-core.mjs             # 来源、限额、未接纳隔离与不可信信封
 │   ├── bmad-gh-story-setup-autopilot/           # 用户可调用的安装 skill
 │   ├── bmad-gh-story-init/
 │   ├── bmad-gh-story-build/
@@ -244,6 +248,8 @@ npx bmad-method install -d . -m core-tools,method
 `HOME`/XDG/npm 缓存中验证，或由 `.github/workflows/opencode-v2-regression.yml` 在 CI 执行；门禁报告与退出码语义见[测试与验证指南](testing.md)。
 
 ## Autopilot 本地验证
+
+外部反馈入口通过 `[external_feedback]` 默认关闭；维护者启用前将 `skills/bmad-gh-feedback-intake/assets/issue-templates/*.yml` 复制到 `.github/ISSUE_TEMPLATE/`，创建单一 `feedback:*` 状态族并审阅作者关联与限额。共享 `feedback-core.mjs` 只做来源判定、不可信内容信封、限额和未接纳隔离，不做模型语义分析。
 
 Autopilot 的一仓一策固定为 `_bmad/custom/gh-autopilot.toml`；本仓库当前策略为 `mode = "auto"` 且 `auto_merge = true`，安装模板 `skills/bmad-gh-autopilot/assets/gh-autopilot.toml` 仍默认 `mode = "observe"`、`auto_merge = false` 且 `require_ci_green = true`。自动合并仍须满足 CI 绿灯、同仓库/分支匹配/目标默认分支/可信所有权（已知 Autopilot 登录/可信 bot，或关联该 issue 的可信 succeeded run marker；策略 hash 变化不否定历史 PR）、非 draft、无冲突、路径 guardrails，并在合并前重新确认 head commit 未变化且使用 `--match-head-commit`；合入默认分支后由同一 plan 使用现有 `GITHUB_TOKEN` 显式关闭关联 issue 并回写 `done`。workflow 通过 `pull_request` 生命周期事件与显式 CI 工作流的 `workflow_run` 完成可靠触发，concurrency 仅串行短暂的 `plan` job，consume 使用按 issue 的独立 concurrency。两者通过 `[intake.type_labels]` 显式映射 `story`/`spike`/`bug` 叶子类型与 `epic` 容器类型，将 `intake.require_labels` 设为 `[]`、`consume.scope_labels = []` 以接纳并消费已映射工单，并设置 `lease_ttl_minutes = 180`、`implement_timeout_minutes = 90`、`review_timeout_minutes = 60`（各阶段预算都必须严格小于租约 TTL）；旧策略仍可用 `execution_timeout_minutes` 作为每阶段回退，代码默认值为租约 `60` 与每阶段 `45`。本仓真实 consume 需要配置 `DEEPSEEK_API_KEY`。受控无人值守的自动执行前提、人工闸门与 `bmad-agent-dev auto`/Story Sync 的分工见 `skills/bmad-gh-autopilot/references/autonomy-model.md`。在提交或发 PR 前从仓库根目录执行：
 
