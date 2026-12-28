@@ -18,14 +18,14 @@
 - 配置与文档小改不走 BMAD：不改变行为、契约、权限、调度或自动化策略时，直接修改并运行相关检查，不建 ticket/Issue。
 - 单次小改直接使用 `bmad-agent-dev` 的 `BUILD`；单次小改默认 review=medium，不建 ticket/Issue，只做本地分支提交。
 - 独立 ticket 闭环：Sofia（`bmad-agent-po`）创建 standalone backlog ticket 并发布 GitHub Issue，随后使用 `bmad-gh-story-build`、按需 `bmad-gh-story-review` 与 `bmad-gh-story-sync` 完成 Issue/PR 闭环；默认 `review=medium`。
-- Epic/Initiative：Sofia 规划与拆分，逐 story 构建，完成后运行 `bmad-retrospective`；`review=medium` 或 `review=high` 按风险与共享契约决定。
+- Epic/Initiative：Sofia 规划与拆分，逐 story 构建，完成后运行 `bmad-retrospective`；统一使用 `review=medium`（BMAD v7.2.1 兼容入口映射到 `thorough`）。
 - 受控无人值守与 Autopilot：在工单已就绪前提下使用 `bmad-agent-dev` auto、`ORCHESTRATE`、`bmad-loop` 或 `bmad-gh-autopilot`；先审阅策略与 guardrails，正常自主执行要求 `refined=true`、`hitl=false`，仅 Autopilot 获授权 `/bmad run` 时可处理 `hitl` issue。
-- BMAD v7.3+ 的 `bmad-agent-dev`（`BUILD`/auto/`ORCHESTRATE`）与 `bmad-code-review` 使用 `review=medium|high`；本仓最低支持 v7.2.1，`bmad-gh-story-build`/`bmad-gh-autopilot` 当前经 `bmad-build` 使用 `quick`/`thorough`/`auto`，不要向 `bmad-build` 传 `medium`/`high`。
+- BMAD v7.3+ 的 `bmad-agent-dev`（`BUILD`/auto/`ORCHESTRATE`）与 `bmad-code-review` 统一使用 `review=medium`；本仓最低支持 v7.2.1，Story Build/Autopilot 当前经 `bmad-build` 使用 `quick`/`thorough`/`auto`，不要向 `bmad-build` 传 `medium`/`high`，需要等价完整评审时使用 `thorough` 兼容映射。
 - 完整场景、版本映射、跟踪链与配置分层读 [共享 BMAD 场景规范](skills/bmad-gh-story-context/references/bmad-scenarios.md)；Autopilot 自主执行与人工闸门读 [自主执行与人工闸门参考](skills/bmad-gh-autopilot/references/autonomy-model.md)。
-- 仅在权限、自动化策略、共享契约、迁移、安全或其他高风险领域将 `review` 提高至 `high`；普通单次小改与独立 ticket 保持 `review=medium`。
+- 高风险、安全、迁移、权限、共享契约或仓库治理改动同样统一使用 `review=medium`（BMAD v7.3+）；不得因风险升级到 `high`，也不得向 v7.2.1 不支持 `medium` 的入口传非法值。
 - 非平凡改动先写 `_bmad-output/spec-<slug>.md`，再建立失败测试并确认 RED。
 - **固定 TEA 门禁**：Story Build、Story Review/Open PR 与 Autopilot consume 必须固定执行 TEA 4.10.3——实现前用 `bmad-tea-test-design` 在 `{test_artifacts}` 下产出/更新测试设计，按 `bmad-tea-automate` red/expand 或等价 TDD RED→GREEN 补齐验收测试，打开 PR 前运行 `bmad-tea-test-review` 与 `bmad-tea-trace`、修复 CONFIRMED 缺口并重跑，手工交付前运行 `skills/bmad-gh-story-context/scripts/validate-tea-gate.mjs`，在 story result/plan 与 PR 正文记录结论；TEA 缺失、未配置、失败或 gate 未通过必须 fail-closed/blocked，只有维护者在人工流程中显式 waiver 并记录后才可在人工路径继续，Autopilot 不得自动接受 `WAIVED`。
-- 使用 `bmad-agent-dev` 的 `BUILD` 流程实现；默认 `interactive=false`、`orchestrator=false`。完成后运行全量检查、独立评审和一次 fresh gap sweep，并写 `_bmad-output/<slug>-result.md`。
+- 使用 `bmad-agent-dev` 的 `BUILD` 流程实现；默认 `interactive=false`、`orchestrator=false`。完成后运行全量检查、独立评审并写 `_bmad-output/<slug>-result.md`。
 - 只提交本任务文件；默认在本地提交，不擅自推送、创建 tag/release 或 GitHub Issue。
 - 工单交付时由 Sofia（`bmad-agent-po`）维护工单树，再由 `bmad-gh-story-build`、`bmad-gh-story-open-pr`、`bmad-gh-story-review` 与 `bmad-gh-story-sync` 完成 GitHub 闭环。
 - 本地工单正文变更使用 `bmad-gh-story-sync-content` 做带冲突检测的单向同步；手动 PR 检查使用 `bmad-gh-story-pr-check`；原子 issue/PR 动作与共享模块入口为 `bmad-gh-github-ops`。外部编排器只在显式传入 `ownership`/`stop_after` 时接管 Story Build 后续副作用。

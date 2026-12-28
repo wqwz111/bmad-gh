@@ -123,7 +123,7 @@ function basePolicy(overrides = {}) {
         strong: {
           provider: 'deepseek',
           model: 'deepseek-flash',
-          review_model: 'deepseek-v4-pro',
+          review_model: 'deepseek-flash',
           base_url: 'https://api.deepseek.com/',
           api_key_env: 'DEEPSEEK_API_KEY',
           reasoning_effort: 'high',
@@ -133,7 +133,7 @@ function basePolicy(overrides = {}) {
         review: {
           provider: 'deepseek',
           model: 'deepseek-flash',
-          review_model: 'deepseek-v4-pro',
+          review_model: 'deepseek-flash',
           base_url: 'https://api.deepseek.com/',
           api_key_env: 'DEEPSEEK_API_KEY',
           reasoning_effort: 'high',
@@ -209,7 +209,7 @@ describe('autopilot policy schema', () => {
     expect(loaded.policy.models.profiles.deepseek).toMatchObject({
       provider: 'deepseek',
       model: 'deepseek-flash',
-      review_model: 'deepseek-v4-pro',
+      review_model: 'deepseek-flash',
       base_url: 'https://api.deepseek.com/',
       api_key_env: 'DEEPSEEK_API_KEY',
       wire_api: 'responses',
@@ -348,12 +348,16 @@ describe('autopilot policy schema', () => {
         'https://api-docs.deepseek.com/quick_start/pricing',
         'https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm',
         'https://www.gov.cn/zhengce/content/202611/content_7085101.htm',
+        'model = "deepseek-flash"',
+        'review_model = "deepseek-flash"',
         '2026-12-25',
         '国务院办公厅',
         '调休上班',
       ]) {
         expect(text).toContain(token);
       }
+      expect(text).toMatch(/implement\/review.*deepseek-flash|deepseek-flash.*implement\/review/);
+      expect(text).not.toContain('deepseek-v4-pro');
       expect(text).toMatch(/后续年份.*维护|维护.*后续年份/);
     }
 
@@ -370,6 +374,10 @@ describe('autopilot policy schema', () => {
     expect(repository.policy.consume.review_timeout_minutes).toBe(60);
     expect(repository.policy.consume.execution_timeout_minutes).toBe(45);
     expect(repository.policy.consume.ci_timeout_minutes).toBe(60);
+    expect(repository.policy.models.profiles.deepseek).toMatchObject({
+      model: 'deepseek-flash',
+      review_model: 'deepseek-flash',
+    });
     expect({
       ...repository.policy,
       mode: 'observe',
@@ -1395,7 +1403,13 @@ describe('Codex model profile rendering', () => {
     expect(config).not.toContain('sk-');
 
     const reviewConfig = renderCodexConfig(profile, { role: 'review' });
-    expect(reviewConfig).toContain('model = "deepseek-v4-pro"');
+    expect(reviewConfig).toContain('model = "deepseek-flash"');
+
+    const overrideReviewConfig = renderCodexConfig(
+      { ...profile, review_model: 'review-override-model' },
+      { role: 'review' },
+    );
+    expect(overrideReviewConfig).toContain('model = "review-override-model"');
   });
 
   it('uses openai_base_url for the built-in OpenAI provider instead of overriding model_providers.openai', () => {

@@ -50,8 +50,10 @@ PR 检查状态与失败摘要由 `bmad-gh-story-pr-check` 提供；需要确认
 
 Invoke the `bmad-code-review` skill. Tell it to review the PR for this branch, against the plan `{plan_file}`.
 
-For high-risk, security, migration or shared-contract changes, use the high review depth when the host supports it (or
-the configured thorough equivalent); do not assume the default medium review is sufficient.
+Use `review=medium` for the review (BMAD v7.3+), including high-risk, security, migration,
+shared-contract or governance changes. When running BMAD v7.2.1, use the `thorough` compatibility mapping because that
+version does not accept `medium`; never pass `medium`/`high` to the v7.2.1 entry. Keep independent review, subagent
+capability, and the fixed TEA gates enabled.
 
 If `bmad-code-review` is not installed, HALT and offer to install it the way `{skill-root}/bmod.toml` says this skill was
 installed (the BMad Method module).

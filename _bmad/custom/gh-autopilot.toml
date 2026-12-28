@@ -100,7 +100,7 @@ review = "deepseek"
 [models.profiles.deepseek]
 provider = "deepseek"
 model = "deepseek-flash"
-review_model = "deepseek-v4-pro"
+review_model = "deepseek-flash"
 base_url = "https://api.deepseek.com/"
 api_key_env = "DEEPSEEK_API_KEY"
 reasoning_effort = "high"
@@ -119,8 +119,8 @@ allow_inflight_finish = true
 #   https://api-docs.deepseek.com/quick_start/pricing
 # - 空闲时段价格为高峰的一半；北京时间（Asia/Shanghai）周一至周五
 #   （不含中国法定节假日）09:00–12:00、14:00–18:00 为高峰，其余时段均为空闲。
-# - 模型名保持 deepseek-flash（DeepSeek-V4.1-Flash-1214）与 deepseek-v4-pro
-#   （DeepSeek-V4-Pro-0813）。
+# - 模型名保持 deepseek-flash（DeepSeek-V4.1-Flash-1214）；本仓与模板的
+#   implement/review 默认均使用 deepseek-flash。
 # - 高峰时段不消费：on_outside_window = "pause"。
 # - 以下窗口覆盖工作日三个空闲窗口、周末全天和中国法定节假日全天；
 #   即使周末为调休上班日，DeepSeek 官方规则仍按周末全天空闲处理。

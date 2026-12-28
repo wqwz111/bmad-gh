@@ -255,6 +255,8 @@ Build ticket {ref}.
 bmad-tea-framework 或 bmad-tea-evaluate。保持 subagent/多代理评审启用。
 ```
 
+- **评审映射：** 本仓统一要求 `review=medium`（BMAD v7.3+）；`bmad-build` 兼容入口不接受 `medium`/`high`，完整评审使用 `thorough` 兼容映射，并保持独立评审与 subagent 能力。
+
 如果用户请求自带本工单的意图（例如要处理 review findings），先传该意图，再传 `{plan_file}` 上下文。如果 `bmad-build` 未安装，按 `{skill-root}/bmod.toml` 记录的安装方式提示安装（BMad Method 模块），并 HALT。
 
 `bmad-build` 运行期间：

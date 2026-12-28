@@ -25,4 +25,4 @@
 
 - [开发指南](development/development.md)：环境前提、脚本、项目结构、扩展新宿主与发布前版本一致性。
 - [测试与验证指南](development/testing.md)：自动化测试、BMAD v7 validators、宿主 smoke、Story Sync 与 Autopilot 本地验证。
-- [评审指南](development/review.md)：评审顺序、核心标准、Autopilot 安全边界与 `review=high` 要求。
+- [评审指南](development/review.md)：评审顺序、核心标准、Autopilot 安全边界与 `review=medium` 要求。

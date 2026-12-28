@@ -420,8 +420,9 @@ describe('shared steps live in one skill', () => {
       '`bmad-build`',
       '`bmad-build`（包括 v7.3 中的兼容别名）只接受 `none|quick|thorough|auto`，不要直接传 `medium`/`high`',
       '`quick`/`thorough`/`auto`',
-      'review=medium',
-      'review=high',
+      '本仓统一要求 `review=medium`（BMAD v7.3+）',
+      '高风险、安全、迁移、权限、共享契约与治理改动也使用 `medium`',
+      '完整评审使用合法兼容映射 `thorough`',
       'bmad-agent-dev',
       '`bmad-agent-dev` auto',
       '`ORCHESTRATE`',
@@ -463,6 +464,7 @@ describe('shared steps live in one skill', () => {
       expect(scenarios, token).toContain(token);
     }
     expect(scenarios).not.toContain('或在 PR 上追加 Story Review');
+    expect(scenarios).not.toMatch(/review=high|high\/thorough/i);
     expect(scenarios).not.toMatch(/\bL[0-4]\b|分级|分档/);
   });
 
@@ -661,7 +663,36 @@ describe('workflow skill safety contracts', () => {
     expect(review).toContain('如果只有 `{plan_file}` 改变');
     expect(review).not.toContain('sole reviewer');
     expect(review).toContain('Review is completed by the agent independently');
-    expect(review).toContain('high review depth');
+    expect(review).not.toContain('high review depth');
+  });
+
+  it('uses unified medium review with v7.2.1 thorough compatibility in Story Build and Story Review', () => {
+    const build = skillText('bmad-gh-story-build');
+    for (const token of [
+      'review=medium',
+      'BMAD v7.3+',
+      '`bmad-build` 兼容入口不接受 `medium`/`high`',
+      '`thorough` 兼容映射',
+      '独立评审与 subagent',
+    ]) {
+      expect(build, token).toContain(token);
+    }
+    expect(build).not.toMatch(/review=high|high\/thorough/i);
+
+    const review = skillText('bmad-gh-story-review');
+    for (const token of [
+      'review=medium',
+      'BMAD v7.3+',
+      'BMAD v7.2.1',
+      '`thorough` compatibility mapping',
+      'never pass `medium`/`high`',
+      'independent review',
+      'fixed TEA gates',
+    ]) {
+      expect(review, token).toContain(token);
+    }
+    expect(review).toMatch(/subagent\s+capability/);
+    expect(review).not.toMatch(/high review depth|review=high|high\/thorough/i);
   });
 
   it('Story Open PR refreshes shared labels when updating an existing PR', () => {
@@ -828,7 +859,8 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       '`review_timeout_minutes`',
       '`autopilot-recovery/`',
       '`bmad-code-review`',
-      'high/thorough',
+      '`thorough` 兼容映射',
+      '独立多代理评审',
       '`models.roles`/`models.profiles`',
       'issue → consume → TEA test-design → implement (TEA automate/TDD) → code review → TEA test-review + trace → PR → CI 绿灯 → auto_merge → 关闭关联 issue 并回写 done',
       'hitl=false',
@@ -857,7 +889,7 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       'HITL',
       '工单属性',
       'review=medium',
-      'review=high',
+      'deepseek-flash',
       '`none|quick|thorough|auto`',
       '独立执行',
       'bmad-agent-dev auto',
@@ -870,6 +902,7 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       expect(autonomy, token).toContain(token);
     }
     expect(autonomy).not.toMatch(/implement.*review.*共享绝对截止时间|共享执行预算/);
+    expect(autonomy).not.toMatch(/review=high|high\/thorough|deepseek-v4-pro/i);
     expect(autonomy).not.toMatch(/\bL[0-4]\b|分级|分档/);
 
     for (const token of [
@@ -883,6 +916,10 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     ]) {
       expect(skillText, token).toContain(token);
     }
+    for (const token of ['review=medium', 'deepseek-flash']) {
+      expect(skillText, token).toContain(token);
+    }
+    expect(skillText).not.toMatch(/review=high|high\/thorough|deepseek-v4-pro/i);
     expect(skillText).not.toMatch(/\bL[0-4]\b|分级|分档/);
 
     const templatePolicy = readFileSync(templatePolicyPath, 'utf-8');
@@ -926,8 +963,12 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     const templateConfig = withoutCommentLines(templatePolicy);
     expect(installedConfig).toContain('mode = "auto"');
     expect(installedConfig).toContain('auto_merge = true');
+    expect(installedConfig).toContain('model = "deepseek-flash"');
+    expect(installedConfig).toContain('review_model = "deepseek-flash"');
     expect(templateConfig).toContain('mode = "observe"');
     expect(templateConfig).toContain('auto_merge = false');
+    expect(templateConfig).toContain('model = "deepseek-flash"');
+    expect(templateConfig).toContain('review_model = "deepseek-flash"');
     expect(
       installedConfig
         .replace('mode = "auto"', 'mode = "observe"')

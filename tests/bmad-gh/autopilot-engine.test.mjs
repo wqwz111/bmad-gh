@@ -108,7 +108,7 @@ function policy(overrides = {}) {
         deepseek: {
           provider: 'deepseek',
           model: 'deepseek-flash',
-          review_model: 'deepseek-v4-pro',
+          review_model: 'deepseek-flash',
           base_url: 'https://api.deepseek.com/',
           api_key_env: 'DEEPSEEK_API_KEY',
           reasoning_effort: 'high',
@@ -2902,7 +2902,9 @@ describe('autopilot CLI boundary', () => {
     expect(reviewPrompt).toContain('bmad-tea-nfr');
     expect(reviewPrompt).toContain('bmad-tea-framework');
     expect(reviewPrompt).toContain('bmad-tea-evaluate');
-    expect(reviewPrompt).toMatch(/high\/thorough/i);
+    expect(reviewPrompt).toMatch(/review=medium.*BMAD v7\.3\+/i);
+    expect(reviewPrompt).toMatch(/thorough.*BMAD v7\.2\.1/i);
+    expect(reviewPrompt).not.toMatch(/high\/thorough|review=high/i);
     expect(reviewPrompt).toMatch(/multi-agent independent review/i);
     expect(reviewPrompt).toMatch(/collaboration\/subagent tools/i);
     expect(reviewPrompt).toMatch(/does not provide subagent tools/i);
@@ -7079,7 +7081,7 @@ describe('review-driven regression coverage', () => {
     );
   });
 
-  it('supports review_model in a second real Codex phase', () => {
+  it('uses deepseek-flash for implement and review in a second real Codex phase', () => {
     const fixture = makeFixture({
       git: true,
       policyOverrides: { mode: 'auto' },
@@ -7100,14 +7102,16 @@ describe('review-driven regression coverage', () => {
       expect(call.args).not.toContain('--disable');
     }
     expect(calls[0].args).toEqual(expect.arrayContaining(['--model', 'deepseek-flash']));
-    expect(calls[1].args).toEqual(expect.arrayContaining(['--model', 'deepseek-v4-pro']));
-    expect(calls[1].configToml).toContain('model = "deepseek-v4-pro"');
+    expect(calls[1].args).toEqual(expect.arrayContaining(['--model', 'deepseek-flash']));
+    expect(calls[1].configToml).toContain('model = "deepseek-flash"');
     expect(calls[1].args.at(-1)).toMatch(/bmad-code-review|review/i);
-    expect(calls[1].args.at(-1)).toMatch(/high\/thorough/i);
+    expect(calls[1].args.at(-1)).toMatch(/review=medium.*BMAD v7\.3\+/i);
+    expect(calls[1].args.at(-1)).toMatch(/thorough.*BMAD v7\.2\.1/i);
+    expect(calls[1].args.at(-1)).not.toMatch(/high\/thorough|review=high/i);
     expect(calls[1].args.at(-1)).toMatch(/multi-agent independent review/i);
     expect(calls[0].args.at(-1)).toMatch(/do not run.*review|skip.*review|defer.*review/i);
     expect(calls[0].args.at(-1)).not.toContain('bmad-code-review');
-    expect(consumed.json.codex_review).toMatchObject({ model: 'deepseek-v4-pro' });
+    expect(consumed.json.codex_review).toMatchObject({ model: 'deepseek-flash' });
   });
 
   it('detects an edit after intake according to issue_edit policy', () => {

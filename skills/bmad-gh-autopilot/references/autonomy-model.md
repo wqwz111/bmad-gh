@@ -23,7 +23,7 @@
 `issue → consume → TEA test-design → implement (TEA automate/TDD) → code review → TEA test-review + trace → PR → CI 绿灯 → auto_merge → 关闭关联 issue 并回写 done`
 
 1. `plan` 从 `tickets.py next --synced` 就绪队列选择 issue，并领取租约。
-2. `consume` 在独立 worktree 中运行 implement 与 review 阶段：implement 先按 `modules.tea.test_artifacts` 调用 `bmad-tea-test-design`，再按测试设计使用 `bmad-tea-automate` red/expand 或等价 TDD RED→GREEN 实现；review 先执行 `bmad-code-review` 高等级独立多代理评审，再执行 `bmad-tea-test-review` 与 `bmad-tea-trace`，修复 CONFIRMED 缺口并重跑验证。
+2. `consume` 在独立 worktree 中运行 implement 与 review 阶段：implement 先按 `modules.tea.test_artifacts` 调用 `bmad-tea-test-design`，再按测试设计使用 `bmad-tea-automate` red/expand 或等价 TDD RED→GREEN 实现；review 先执行 `bmad-code-review` 的 `medium`（BMAD v7.3+）或 `thorough`（v7.2.1 兼容）独立多代理评审，再执行 `bmad-tea-test-review` 与 `bmad-tea-trace`，修复 CONFIRMED 缺口并重跑验证。
 3. 父进程校验路径与规模 guardrails 后推送分支，创建带 `Closes #N` 的 PR。
 4. PR 打开和显式 PR CI 工作流完成后，`workflow_run` 触发短暂 `plan`；CI 绿灯且自动合并 guardrails 通过时，Autopilot 在重新确认 head commit 未变化后执行 `auto_merge`。
 5. 自动合并后，同一 plan 使用现有 `GITHUB_TOKEN` 显式关闭关联 issue、移除状态标签并按与 Story Sync 相同字段把本地工单回写为 `done`；中断时后续 plan 会依据已合并 PR 幂等补齐。Story Sync 继续负责人工或外部关闭的同步。
@@ -71,11 +71,11 @@ TEA 4.10.3 在 Autopilot 中是固定门禁，不是可跳过的建议：
 
 ## Review 与人工参与解耦
 
-代码评审由代理独立执行，不依赖人工参与才能完成。BMAD v7.3+ 的 `bmad-agent-dev`/`bmad-code-review` 默认 `review=medium`，高风险、安全、迁移、共享契约或治理变更使用 `review=high`；BMAD v7.2.1 与当前 Story Build/Autopilot 的 `bmad-build` 路径接受 `none|quick|thorough|auto`，常规评审按风险使用 `quick` 或 `thorough`，不直接传 `medium`/`high`。`gh-autopilot.toml` 不设置 review depth。Autopilot 的 implement 阶段只执行计划、实现、验证和本地提交，明确不运行完整评审；专门的 review 阶段使用 `bmad-code-review` 的 high/thorough 多代理独立评审并修复确认问题。两阶段都不得关闭 subagent 或 collaboration 能力，只有宿主确实不提供 subagent 工具时才按 BMAD 规则记录 fallback；不要为了缩短时间而重复执行两轮完整评审或降低评审独立性。
+代码评审由代理独立执行，不依赖人工参与才能完成。BMAD v7.3+ 的 `bmad-agent-dev`/`bmad-code-review` 统一使用 `review=medium`，高风险、安全、迁移、共享契约或治理变更也不升级到 `high`；BMAD v7.2.1 与当前 Story Build/Autopilot 的 `bmad-build` 路径接受 `none|quick|thorough|auto`，不直接传 `medium`/`high`，需要等价完整评审时使用 `thorough` 兼容映射。`gh-autopilot.toml` 不设置 review depth。Autopilot 的 implement 阶段只执行计划、实现、验证和本地提交，明确不运行完整评审；专门的 review 阶段使用 `bmad-code-review` 的 `medium`（v7.3+）或 `thorough`（v7.2.1 兼容）多代理独立评审并修复确认问题。两阶段都不得关闭 subagent 或 collaboration 能力，只有宿主确实不提供 subagent 工具时才按 BMAD 规则记录 fallback；不要为了缩短时间而重复执行两轮完整评审或降低评审独立性。
 
-TEA 门禁独立于 review depth：即使代码评审使用 high/thorough，也必须在实现前执行 `bmad-tea-test-design`、按测试设计使用 `bmad-tea-automate` red/expand 或等价 TDD RED→GREEN，并在 PR 前完成 `bmad-tea-test-review` 与 `bmad-tea-trace`。review 阶段修改代码或测试后必须重新运行两个 TEA gate，不能沿用过期报告。
+TEA 门禁独立于 review depth：即使代码评审使用 `medium`（v7.3+）或 `thorough`（v7.2.1 兼容），也必须在实现前执行 `bmad-tea-test-design`、按测试设计使用 `bmad-tea-automate` red/expand 或等价 TDD RED→GREEN，并在 PR 前完成 `bmad-tea-test-review` 与 `bmad-tea-trace`。review 阶段修改代码或测试后必须重新运行两个 TEA gate，不能沿用过期报告。
 
-`bmad-gh-story-review` 调用 `bmad-code-review`；追加一轮 Story Review 不会自动把默认 `medium` 提升为 `high`，高风险变更必须确保使用 high 或对应的 thorough 级评审。
+`bmad-gh-story-review` 调用 `bmad-code-review`；追加一轮 Story Review 遵循 `medium`（v7.3+）或 `thorough`（v7.2.1 兼容）映射，高风险变更也不升级到 `high`。
 
 `bmad-agent-dev auto` 只负责实现、验证与独立评审，正常停在 `built`，不会自行完成端到端交付。端到端无人交付由 Autopilot 的 implement/review 两阶段、PR 创建、CI 绿灯、`auto_merge`、显式关闭关联 issue 与同运行 `done` 回写共同完成；人工参与只在人工闸门触发或策略显式关闭自动合并时介入。
 
@@ -90,7 +90,7 @@ TEA 门禁独立于 review depth：即使代码评审使用 high/thorough，也�
 | `consume.allowed_paths`、`forbid_paths`、`max_changed_files` | 限制可自动修改的范围与规模；违反时本次交付失败并进入失败恢复，无法自动重试时转人工。 |
 | `consume.max_parallel`、`max_daily_runs`、`max_attempts`、`lease_ttl_minutes`、`implement_timeout_minutes`、`review_timeout_minutes`、`execution_timeout_minutes` | 限制并发、每日真实 consume 尝试（lease/run 按 `run_id` 去重，排除 `pr-*` 合成失败 marker）、重试、租约与独立阶段预算。各阶段有效预算取配置与“当前租约剩余时间减清理余量”的较小值（清理余量为租约预算 10%，限制在 2 秒至 2 分钟）；旧 `execution_timeout_minutes` 仅作为未显式配置阶段字段时的回退。恢复现场只进入独立 `autopilot-recovery/` 分支，不进入 PR/main。 |
 | `consume.exclude_labels` | 命中列表中的标签时阻断自动消费；安装模板包含 `needs-human`，但该阻断依赖于它仍在策略列表中。 |
-| `models.roles`、`models.profiles` | 指定 triage/plan/implement/review 使用的 profile；确定性分诊不调用 `models.roles.triage`，模型密钥只注入 consume，review 阶段使用对应 `review_model`；`gh`、`uv` 与普通本地 `git` 子进程使用清理后的环境，不继承模型或 GitHub 密钥。 |
+| `models.roles`、`models.profiles` | 指定 triage/plan/implement/review 使用的 profile；确定性分诊不调用 `models.roles.triage`，模型密钥只注入 consume，review 阶段使用对应 `review_model`（本仓与模板 `deepseek` profile 的 `model`/`review_model` 均为 `deepseek-flash`）；`gh`、`uv` 与普通本地 `git` 子进程使用清理后的环境，不继承模型或 GitHub 密钥。 |
 | `schedule` | 限制自动执行的时间窗、周期与窗口外动作；高峰或窗口外按策略暂停。 |
 | `hitl`（工单属性，不在 `gh-autopilot.toml`） | 为 `true` 时该 issue 需要授权 `/bmad run` 才能消费；不是全局模式开关。 |
 | `risk`（工单属性，不在 `gh-autopilot.toml`） | 引擎本身不读取工单 `risk` 字段；高风险人工闸门必须通过 `hitl=true`、排除标签、暂停策略或人工批准执行。 |
