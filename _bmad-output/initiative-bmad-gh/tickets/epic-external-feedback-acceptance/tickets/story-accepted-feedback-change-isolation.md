@@ -14,7 +14,7 @@ hitl: true
 risk: high
 tracker_id: "49"
 remote: "https://github.com/wqwz111/bmad-gh/issues/49"
-tracker_status: review
+tracker_status: done
 ---
 
 # 接纳后外部变更隔离与关闭重开边界

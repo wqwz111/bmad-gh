@@ -14,7 +14,7 @@ hitl: true
 risk: high
 tracker_id: "50"
 remote: "https://github.com/wqwz111/bmad-gh/issues/50"
-tracker_status: review
+tracker_status: done
 ---
 
 # 外部反馈策略分发、最小权限与迁移验证
