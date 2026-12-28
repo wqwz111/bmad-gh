@@ -14,7 +14,7 @@ hitl: true
 risk: high
 tracker_id: "47"
 remote: "https://github.com/wqwz111/bmad-gh/issues/47"
-tracker_status: review
+tracker_status: done
 ---
 
 # 显式接纳闸门与分类型事务性落地
