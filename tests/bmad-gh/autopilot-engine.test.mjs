@@ -12773,6 +12773,7 @@ process.exit(result.status ?? 1);
           ...process.env,
           PATH: [fixture.bin, process.env.PATH].join(delimiter),
           FAKE_AUTOPILOT_CONFIG: fixture.cfgPath,
+          CODEX_HOME: fixture.codexHome,
           DEEPSEEK_API_KEY: 'opaque-cancel-key',
           RUNNER_TEMP: runnerTemp,
           BMAD_GH_AUTOPILOT_TMP_ROOT: '/tmp',
