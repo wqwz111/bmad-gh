@@ -1,0 +1,44 @@
+[[entry]]
+id = 1
+type = "story"
+title = "外部反馈表单、来源判定与未接纳隔离"
+description = "建立 bug、功能建议、spike/调研与其他外部反馈的 GitHub Issue Forms，优先基于 GitHub 可信元数据与已配置的表单来源特征判定来源，并使用单一可配置 feedback:* 状态标签族和限额契约，确保未接纳的外部反馈不会被既有 intake、triage、Story Build 或 Autopilot 消费。外部内容按不可信数据处理，不执行复现命令、脚本或链接；入口、标签与限额不承担分类、去重、摘要或归属判断，超限、滥用、元数据查询失败均 fail-closed。"
+verify = "通过策略/模板一致性、Issue Forms 结构、fake GitHub 与真实临时工单树 CLI 测试验证：可信元数据与表单来源判定、最小状态标签不重叠且不作为授权依据、未接纳隔离与旧行为回归、超限/限流/恶意内容 fail-closed，且报告与子进程无模型或仓库密钥泄露。"
+covers = ["E07-REQ-01", "E07-REQ-02", "E07-REQ-03", "E07-REQ-04", "E07-REQ-05"]
+okrs = ["OKR-7"]
+invariants = ["INV-5", "INV-7", "INV-8"]
+context = ["skills/bmad-gh-autopilot/scripts/autopilot.mjs", ".github/scripts/bmad-gh-autopilot.mjs", "skills/bmad-gh-autopilot/assets/gh-autopilot.toml", "_bmad/custom/gh-autopilot.toml", "skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml", ".github/workflows/bmad-gh-autopilot.yml", "skills/bmad-gh-autopilot/SKILL.md", "skills/bmad-gh-story-setup-autopilot/SKILL.md", "skills/bmad-gh-story-init/SKILL.md", "skills/bmad-gh-story-build/SKILL.md", "docs/reference/autopilot.md", "docs/reference/configuration.md", "docs/architecture.md", "docs/development/testing.md", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/skills.test.mjs"]
+after = []
+hitl = true
+risk = "high"
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "模型驱动的反馈分析、去重与幂等提案"
+description = "为 Autopilot 与人工 BMAD 路径提供同一套模型驱动的提案契约：由配置模型直接生成 bug/story/spike/需澄清/疑似重复/拒绝分类、摘要、范围/非目标、验收条件、风险/hitl、依赖与归属建议，为 bug 生成复现/预期/实际/环境版本/日志/严重程度与回归验收草案，并生成带理由和置信度的重复候选。模型是唯一语义分析引擎，不保留关键词/规则分类器、规则去重、规则摘要或规则回退；模型失败、输出不符合 schema/allowlist 或安全校验失败时 fail-closed/跳过并记录原因（可重试模型），生成不覆盖人工编辑的幂等简体中文提案。"
+verify = "通过 fake model、fake GitHub 与真实临时工单树 CLI 测试验证：所有语义字段均来自配置模型而非规则；bug 复现/环境/严重程度与验收草案完整；重复候选、风险/依赖与归属建议可审计；模型缺失/超时/非 JSON/未知字段/越界/安全校验失败均 fail-closed 且无规则回退；重复运行幂等、人工编辑保留、observe/dry-run 零写入与旧策略兼容。"
+covers = ["E07-REQ-06", "E07-REQ-07", "E07-REQ-08", "E07-REQ-09"]
+okrs = ["OKR-7"]
+invariants = ["INV-5", "INV-7", "INV-8"]
+context = ["skills/bmad-gh-autopilot/scripts/autopilot.mjs", ".github/scripts/bmad-gh-autopilot.mjs", "skills/bmad-gh-autopilot/assets/gh-autopilot.toml", "_bmad/custom/gh-autopilot.toml", "skills/bmad-gh-autopilot/SKILL.md", "skills/bmad-gh-autopilot/references/autonomy-model.md", "skills/bmad-gh-story-setup-autopilot/SKILL.md", "skills/bmad-gh-story-init/SKILL.md", "skills/bmod-bmad-gh/bmod.toml", "skills/bmod-bmad-gh/help/routing.toml", "docs/reference/autopilot.md", "docs/reference/configuration.md", "docs/guides/ticket-tree.md", "docs/development/testing.md", "README.md", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/skills.test.mjs", "tests/packaging.test.mjs"]
+after = [1]
+hitl = true
+risk = "high"
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "隔离只读模型运行、写回交接与双路径契约"
+description = "实现模型唯一语义分析的运行边界：Autopilot 通过可配置的 model profile/role 在独立只读分析步骤/job/CLI 中调用模型，上下文无 GitHub 写权限、无仓库写 token、无 shell/git/gh/仓库写工具且不接收 GitHub/Deploy/consume 密钥，模型密钥只注入该分析上下文；输入由只读收集阶段封装为不可信数据，输出严格 JSON proposal artifact 交给无模型密钥的写回阶段校验后写入状态或评论。人工 BMAD 使用宿主模型并复用同一 schema、校验器、状态机与渲染器；模型不能直接接纳、拒绝、关闭、授权或修改工单树，模型失败、schema 不合规、隔离不满足或安全校验失败直接 fail-closed/跳过，不回退规则结果；现有 Autopilot plan 保持无模型密钥，既有 consume 模型密钥隔离不变。"
+verify = "通过隔离模型沙箱、子进程环境/文件/网络哨兵、独立收集-分析-写回 job/CLI、proposal schema/allowlist、恶意 prompt injection、模型超时/非 JSON/越界/缺失 profile、人工宿主模型与 Autopilot 路径对照、observe/dry-run 零写入测试，验证分析上下文无 GitHub 写权限/仓库写 token/shell/git/gh/仓库写工具，外部反馈专用模型密钥不进入接纳/写回/授权/plan/consume 或 artifact，既有 consume 密钥隔离不变，且两条路径产出同一经校验的提案 schema。"
+covers = ["E07-REQ-10", "E07-REQ-11", "E07-REQ-12"]
+okrs = ["OKR-7"]
+invariants = ["INV-5", "INV-7", "INV-8"]
+context = ["skills/bmad-gh-autopilot/scripts/autopilot.mjs", ".github/scripts/bmad-gh-autopilot.mjs", "skills/bmad-gh-autopilot/assets/gh-autopilot.toml", "_bmad/custom/gh-autopilot.toml", "skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml", ".github/workflows/bmad-gh-autopilot.yml", "skills/bmad-gh-autopilot/SKILL.md", "skills/bmad-gh-autopilot/references/autonomy-model.md", "skills/bmad-gh-story-setup-autopilot/SKILL.md", "skills/bmod-bmad-gh/bmod.toml", "skills/bmod-bmad-gh/help/routing.toml", "docs/reference/autopilot.md", "docs/reference/configuration.md", "docs/development/testing.md", "README.md", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/skills.test.mjs", "tests/packaging.test.mjs"]
+after = [2]
+hitl = true
+risk = "high"
+refine = true

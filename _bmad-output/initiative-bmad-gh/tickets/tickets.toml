@@ -45,3 +45,20 @@ title = "受控 GitHub 同步与编排交接"
 description = "以安全正文同步、共享原子 CLI、显式副作用所有权和手动 PR CI 反馈，补齐非 Autopilot 交付闭环并统一 GitHub/CI 语义。"
 covers = ["CAP-6"]
 okrs = ["OKR-6"]
+
+[[epic]]
+id = 7
+slug = "epic-external-feedback-intake"
+title = "外部反馈入口与模型驱动提案"
+description = "以 bug/feature/spike Issue Forms、GitHub 可信元数据来源判定、单一 feedback:* 状态族、未接纳隔离与隔离只读模型分析，让模型直接生成分类、去重候选、摘要、范围/非目标、验收条件、风险/依赖与归属建议，未接纳前不创建工作单或进入消费队列。"
+covers = ["CAP-7"]
+okrs = ["OKR-7"]
+
+[[epic]]
+id = 8
+slug = "epic-external-feedback-acceptance"
+title = "外部反馈显式接纳与可执行工单闭环"
+description = "以可验证的维护者显式接纳动作事务性创建 refined story/spike/bug 工单、映射既有 issue、切换标签并隔离接纳后的外部变更，让 Autopilot 与人工 BMAD 共享同一模型提案与可执行闭环。"
+covers = ["CAP-8"]
+okrs = ["OKR-8"]
+after = [{ epic = 7, needs = "模型驱动提案、去重与未接纳隔离契约" }]
