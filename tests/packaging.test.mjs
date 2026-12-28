@@ -590,6 +590,7 @@ describe('OpenCode package packaging', () => {
     expect(packaged.has('skills/bmad-gh-autopilot/references/autonomy-model.md')).toBe(true);
     expect(packaged.has('skills/bmad-gh-story-context/references/bmad-scenarios.md')).toBe(true);
     expect(packaged.has('skills/bmad-gh-story-context/references/rules-template.toml')).toBe(true);
+    expect(packaged.has('skills/bmad-gh-story-context/scripts/validate-tea-gate.mjs')).toBe(true);
     expect(packaged.has('skills/bmod-bmad-gh/help/routing.toml')).toBe(true);
     expect(packaged.has('package.json')).toBe(true);
     expect(packaged.has('README.md')).toBe(true);
@@ -813,7 +814,9 @@ describe('repository hygiene and host boundaries', () => {
       'autopilot-recovery/',
       'finished_at',
       'succeeded_at',
-      'high/thorough',
+      'review=medium',
+      'thorough',
+      'deepseek-flash',
       'auto_merge',
       '[external_feedback]',
       'feedback:new',
@@ -1106,7 +1109,9 @@ describe('repository-native documentation', () => {
       '`bmad-build`（包括 v7.3 中的兼容别名）只接受 `none|quick|thorough|auto`，不要直接传 `medium`/`high`',
       '`quick`/`thorough`/`auto`',
       'review=medium',
-      'review=high',
+      '本仓统一要求 `review=medium`（BMAD v7.3+）',
+      '高风险、安全、迁移、权限、共享契约与治理改动也使用 `medium`',
+      '完整评审使用合法兼容映射 `thorough`',
       'bmad-agent-dev',
       'bmad-agent-po',
       'bmad-gh-story-init',
@@ -1120,6 +1125,14 @@ describe('repository-native documentation', () => {
       'bmad-deep-recon',
       'bmad-distill',
       'bmad-code-review',
+      'bmad-tea-test-design',
+      'bmad-tea-automate',
+      'bmad-tea-test-review',
+      'bmad-tea-trace',
+      '{test_artifacts}',
+      'CONFIRMED',
+      'fail-closed',
+      'waiver',
       'bmad-review',
       'lenses',
       'bmad-customize',
@@ -1154,6 +1167,7 @@ describe('repository-native documentation', () => {
       expect(shared, token).toContain(token);
     }
     expect(shared).not.toContain('或在 PR 上追加 Story Review');
+    expect(shared).not.toMatch(/review=high|high\/thorough/i);
     expect(shared).not.toMatch(/\bL[0-4]\b|分级|分档/);
 
     for (const token of [
@@ -1170,13 +1184,16 @@ describe('repository-native documentation', () => {
       'PR 与代码评审',
       '团队治理与定制',
       'review=medium',
-      'review=high',
+      '合法兼容映射 `thorough`',
       'quick`/`thorough`/`auto',
+      'TEA',
+      'bmad-tea-test-design',
       'hitl',
       'auto_merge',
     ]) {
       expect(human, token).toContain(token);
     }
+    expect(human).not.toMatch(/review=high|high\/thorough/i);
     expect(human).not.toMatch(/\bL[0-4]\b|分级|分档/);
     expect(wcLineCount(human)).toBeLessThan(wcLineCount(shared));
     expect(wcLineCount(human)).toBeLessThanOrEqual(60);
@@ -1190,8 +1207,9 @@ describe('repository-native documentation', () => {
       '所有 BMAD 产物（tickets/GitHub issues、spec、plan、review 记录、result 文档、repo-native docs、README/docs 更新）默认使用简体中文；仓库级规则可覆盖。',
       '简体中文 BMAD 产物中的代码、命令、标识符、路径、分支名、标签名与提交类型前缀保持英文或仓库原有写法。',
       '配置与文档小改不走 BMAD；直接修改并运行相关检查，不创建 ticket/issue。',
-      '单次小改默认 review=medium（BMAD v7.3+ `bmad-agent-dev`/`bmad-code-review`）；BMAD v7.2.1 与当前 Story Build/Autopilot 的 `bmad-build` 路径使用 `quick`/`thorough`/`auto`，不要直接传 `medium`/`high`。高风险、共享契约或仓库治理要求可提高到 review=high。',
+      '单次小改及高风险、共享契约、治理或安全改动统一 review=medium（BMAD v7.3+ `bmad-agent-dev`/`bmad-code-review`）；BMAD v7.2.1 与当前 Story Build/Autopilot 的 `bmad-build` 路径只接受 `quick`/`thorough`/`auto`，不直接传 `medium`/`high`，需要等价完整评审时使用 `thorough` 兼容映射。',
       '完整场景遵循 skills/bmad-gh-story-context/references/bmad-scenarios.md 的场景判定与最小够用路径；Autopilot 自主执行与人工闸门遵循 skills/bmad-gh-autopilot/references/autonomy-model.md。',
+      'Story 实现与 PR 交付固定执行 TEA gate：先使用 bmad-tea-test-design 在 {test_artifacts}/test-design/ 产出或更新测试设计，再按 bmad-tea-automate red/expand 或等价 TDD RED→GREEN 补齐验收测试；打开 PR 前运行 bmad-tea-test-review 与 bmad-tea-trace，修复 CONFIRMED 缺口并重跑验证，在 story result/plan 与 PR 正文记录结论；TEA 缺失、未配置、失败或 gate 未通过必须 fail-closed/blocked，只有维护者在人工流程中显式 waiver 并记录后才可在人工路径继续，Autopilot 不得自动接受 WAIVED。',
     ];
     const parsed = parseTomlSource(rules);
     expect(parsed.rules).toHaveLength(2);
@@ -1203,6 +1221,7 @@ describe('repository-native documentation', () => {
       expect(rule[surface].persistent_facts).toEqual(expectedRepoFacts);
     }
     expect(rules).not.toMatch(/\bL[0-4]\b|分级|分档/);
+    expect(rules).not.toMatch(/review=high|high\/thorough/i);
   });
 
   it('ships a valid mergeable scenario rules template without numeric levels', () => {
@@ -1216,8 +1235,9 @@ describe('repository-native documentation', () => {
     expect(parsed.rules).toHaveLength(2);
     const expectedTemplateFacts = [
       '配置与文档小改不走 BMAD：不改变行为、契约、权限、调度或自动化策略时，直接编辑并运行相关检查，不创建 ticket/Issue。',
-      '单次小改直接使用 bmad-agent-dev 的 BUILD，默认 review=medium（BMAD v7.3+；BMAD v7.2.1 与当前 Story Build 的 bmad-build 路径使用 quick/thorough/auto，不直接传 medium/high）；不创建 ticket/Issue，仅本地分支提交。',
+      '单次小改及高风险、共享契约、治理或安全改动统一使用 review=medium（BMAD v7.3+）；BMAD v7.2.1 与当前 Story Build 的 bmad-build 路径只接受 quick/thorough/auto，不直接传 medium/high，需要等价完整评审时使用 thorough 兼容映射；单次小改不创建 ticket/Issue，仅本地分支提交。',
       '独立 ticket、Epic/Initiative、现有代码库、澄清/原型、PR/代码评审、团队治理与定制等完整场景遵循 `bmad-gh-story-context` skill 的 `references/bmad-scenarios.md`。',
+      'Story 实现与 PR 交付固定执行 TEA gate：使用 bmad-tea-test-design 产出或更新 {test_artifacts}/test-design/ 测试设计，按 bmad-tea-automate red/expand 或等价 TDD RED→GREEN 补齐验收测试，打开 PR 前运行 bmad-tea-test-review 与 bmad-tea-trace 并修复 CONFIRMED 缺口、记录结果；TEA 缺失、失败或 gate 未通过必须阻塞，只有维护者在人工流程中显式 waiver 记录在 result/PR 后才可在人工路径继续，Autopilot 不得自动接受 WAIVED。',
     ];
     for (const surface of ['workflow', 'agent']) {
       const rule = parsed.rules.find((item) => item.surface === surface);
@@ -1228,6 +1248,7 @@ describe('repository-native documentation', () => {
       expect(rule[surface].persistent_facts).toEqual(expectedTemplateFacts);
     }
     expect(template).not.toMatch(/\bL[0-4]\b|分级|分档/);
+    expect(template).not.toMatch(/review=high|high\/thorough/i);
   });
 
   it('routes installed skill references through active module rules', () => {
@@ -1387,6 +1408,32 @@ describe('repository-native documentation', () => {
     }
   });
 
+  it('keeps active workflow guidance on review=medium and deepseek-flash without legacy defaults', () => {
+    const activeFiles = [
+      join(REPO_ROOT, 'AGENTS.md'),
+      join(REPO_ROOT, 'README.md'),
+      join(REPO_ROOT, 'CONTRIBUTING.md'),
+      join(REPO_ROOT, '_bmad/custom/rules.toml'),
+      join(REPO_ROOT, '_bmad/custom/gh-autopilot.toml'),
+      join(REPO_ROOT, '.github/scripts/bmad-gh-autopilot.mjs'),
+      ...filesUnder(join(REPO_ROOT, 'docs')).filter((file) => file.endsWith('.md')),
+      ...filesUnder(SKILLS_ROOT).filter((file) => /\.(?:md|toml|mjs)$/.test(file)),
+    ];
+    for (const file of activeFiles) {
+      expect(readText(file), relative(REPO_ROOT, file)).not.toMatch(
+        /review=high|high\/thorough|thorough\/high|deepseek-v4-pro/i,
+      );
+    }
+    for (const policyFile of [
+      join(REPO_ROOT, '_bmad/custom/gh-autopilot.toml'),
+      join(SKILLS_ROOT, 'bmad-gh-autopilot/assets/gh-autopilot.toml'),
+    ]) {
+      const policy = readText(policyFile);
+      expect(policy, relative(REPO_ROOT, policyFile)).toContain('model = "deepseek-flash"');
+      expect(policy, relative(REPO_ROOT, policyFile)).toContain('review_model = "deepseek-flash"');
+    }
+  });
+
   it('keeps README.md below the 229-line baseline', () => {
     const readme = readText(join(REPO_ROOT, 'README.md'));
     expect(wcLineCount(readme)).toBeLessThan(229);
@@ -1476,7 +1523,9 @@ describe('repository-native documentation', () => {
         '未接纳',
         'auto_merge',
         'CODEX_HOME',
-        'review=high',
+        'review=medium',
+        '合法兼容映射 `thorough`',
+        '独立多代理评审',
         'github-core.mjs',
         'no-checks',
         'tickets.py body',

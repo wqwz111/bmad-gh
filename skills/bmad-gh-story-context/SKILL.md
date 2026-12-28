@@ -22,13 +22,15 @@ consumer repositories.
    worktree that has no `_bmad/`, it is `{main-checkout}`.
 3. Run:
    ```
-   uv run "{project-root}/_bmad/scripts/resolve_config.py" --project-root "{project-root}" --key core.output_folder --key modules.bmad-gh.worktree_root
+   uv run "{project-root}/_bmad/scripts/resolve_config.py" --project-root "{project-root}" --key core.output_folder --key modules.bmad-gh.worktree_root --key modules.tea.test_artifacts
    ```
 4. From the JSON output:
    - `{output_folder}` — `core.output_folder`, default `{project-root}/_bmad-output`, with `{project-root}` replaced.
    - `{worktree_root}` — `modules.bmad-gh.worktree_root`, default `{project-root}/../{repo-name}-worktrees`. Replace
      `{project-root}` with `{main-checkout}`, and `{repo-name}` (or `{directory_name}`) with the basename of
      `{main-checkout}`. Resolve a relative value against `{main-checkout}`.
+   - `{test_artifacts}` — `modules.tea.test_artifacts`，按当前 worktree/project root 解析；该目录专用于 TEA 测试设计、自动化、test-review 与 trace 产物，不得把产物放入源码目录。
+   - `{tea_status}` — `modules.tea.test_artifacts` 非空时为 `configured`，否则为 `missing`。此处不 HALT；Story Build、Story Open PR、Story Review 与 Autopilot consume 会在实现或 PR 交付前分别执行 fail-closed/waiver 规则。
 5. `{tickets}` stands for `uv run "{project-root}/_bmad/method/scripts/tickets.py" --project-root "{project-root}"`.
 6. If the command fails, `uv` is missing, or `{project-root}/_bmad/method/scripts/tickets.py` does not exist, report the
    output and HALT:

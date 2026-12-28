@@ -10,6 +10,7 @@ description: 'Use when installing the optional BMAD Autopilot workflow into the 
 ## 前置条件
 
 从主检出执行。仓库需要已提交的 `_bmad/`、BMAD v7.2.1+、Method 模块、Sofia 的 GitHub Issues store、Node.js 22+、`uv` 与 `gh` 2.94+。
+Autopilot consume 固定执行 TEA 门禁：仓库还必须在 `_bmad/config.toml` 配置 `[modules.tea].test_artifacts`，并由安装后的 workflow 在 runner `CODEX_HOME` 固定安装 `bmad-tea@bmad` 4.10.3；缺失配置时引擎会 fail-closed。
 
 ## 安装步骤
 
@@ -22,7 +23,8 @@ description: 'Use when installing the optional BMAD Autopilot workflow into the 
    - `_bmad/custom/gh-autopilot.toml`
 3. workflow、`bmad-gh-autopilot.mjs`、`github-core.mjs` 与 `feedback-core.mjs` 已存在且字节一致时不重复写入；内容不同时必须展示差异并询问是否覆盖。其他仓库首次安装时只允许按实际 CI 工作流名称调整 `workflow_run.workflows`（不得加入 `BMAD Autopilot`）；本仓库 dogfood 副本必须与模板逐字节一致。已有策略文件 `_bmad/custom/gh-autopilot.toml` 默认保留，不因 `mode`、说明注释、窗口或模型自定义而进入字节覆盖确认；只有维护者明确要求从模板刷新时才展示差异并等待确认。用户拒绝时停止覆盖并保留原文件。
 4. 确认 `_bmad/scripts/resolve_config.py`、`_bmad/method/scripts/tickets.py` 与 `_bmad/custom/ticketing-store-config.toml` 已由 Git 跟踪。缺少任一文件时明确指出，workflow 会在运行时失败。
-5. 提醒维护者配置 GitHub Actions 权限、触发与密钥：
+5. 提醒维护者配置 GitHub Actions 权限、触发、TEA 与密钥：
+   - 确认 `_bmad/config.toml` 的 `[modules.tea].test_artifacts` 指向工作树内目录（默认 `{project-root}/_bmad-output/test-artifacts`），不要把 TEA 产物写入源码目录；workflow 会固定安装 `bmad-tea@bmad` 4.10.3，但不会替消费仓库生成该配置，也不会自动接受 waiver。
    - workflow 在 `pull_request` 的 `opened`/`synchronize`/`reopened`/`ready_for_review`/`closed` 与显式 CI 工作流的 `workflow_run` completed（PR 或非默认分支 push，排除默认分支镜像推送）上触发 `plan`；将 `workflow_run.workflows` 调整为仓库实际产生 PR 检查的工作流名称（模板使用本仓的 `CI` 与 `OpenCode v2 Host Regression`），不得加入 `BMAD Autopilot` 自身。GitHub 不会为 Actions 创建的检查套件触发 `check_suite`，不要改回该事件。
    - per-repo concurrency 只位于短暂的 `plan` job；`consume` 使用按 `matrix.issue` 的独立 concurrency group，既不阻塞 PR/schedule 触发的 plan，也阻止同一 issue 的恢复任务与旧 consume job 并发。
    - workflow 权限：`contents: write`、`issues: write`、`pull-requests: write`。

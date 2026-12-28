@@ -182,6 +182,10 @@ jobs:
           npx --yes bmad-method@7.2.1 install -d "$RUNNER_TEMP/bmad-project" \
             -m core-tools,method -t codex -y --no-telemetry
           cp -R "$RUNNER_TEMP/bmad-project/.agents/skills/." "$CODEX_HOME/skills/"
+          # 固定安装 TEA 4.10.3，保证 consume 在 runner 上可执行固定测试门禁；仓库未配置 modules.tea 时引擎仍 fail-closed。
+          codex plugin marketplace add bmad-code-org/bmad-plugins \
+            --ref 5017d550e88fd046e4401d56c9d8aaa18967eec3 # TEA 4.10.3
+          codex plugin add bmad-tea@bmad --json
           codex plugin marketplace add wqwz111/bmad-gh \
             --ref a0e9579778a1f5f4a7d0abe9f07f6e523ec0e91b # v0.1.0
           codex plugin add bmad-gh@bmad-gh --json

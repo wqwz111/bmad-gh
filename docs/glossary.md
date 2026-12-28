@@ -5,6 +5,9 @@
 | 术语 | 含义 |
 |---|---|
 | BMAD | 本仓库支持的需求、规划、拆分、开发、评审和回顾方法框架；本仓库仅支持 BMAD v7。 |
+| TEA | BMAD Test Architecture Enterprise 可选模块（`bmad-tea@bmad` 4.10.3）；在 bmad-gh 中固定用于测试设计、测试自动化、测试质量评审与 AC/REQ 追踪。 |
+| TEA Gate | 固定的 PR 前门禁：实现前用 `bmad-tea-test-design`，实现时用 `bmad-tea-automate` red/expand 或等价 TDD RED→GREEN，PR 前用 `bmad-tea-test-review` 与 `bmad-tea-trace`，修复 CONFIRMED 缺口并重跑；缺失、失败或未通过时 fail-closed。人工流程中只有维护者显式 waiver 并记录在 story result/PR 后才可继续，Autopilot 始终拒绝 `WAIVED`。 |
+| `{test_artifacts}` | `_bmad/config.toml` 中 `[modules.tea].test_artifacts` 解析出的 TEA 产物目录，默认 `{project-root}/_bmad-output/test-artifacts`；测试设计、自动化、test-review 与 trace 产物只能写在这里，不混入源码目录。 |
 | Sofia | BMAD Method 的产品负责人 agent（`bmad-agent-po`），负责把输入拆成 program、initiative、epic、story、spike 或 bug，并维护工单树与 store 发布。 |
 | Initiative | 一组相关 epic 和工单的顶层交付范围，通常位于 `_bmad-output/initiative-*/`；在 GitHub Issues store 中映射为 milestone。 |
 | Epic | 一组相关 story 的容器，在 GitHub 上表示为带 `epic` 标签的父 issue；可以是 initiative 的子项或独立容器。 |

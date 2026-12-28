@@ -103,13 +103,14 @@ GitHub Issues 是镜像，因为它服务于协作和自动化：
 | 本地 title/body 内容回写 | 负责本地 refine |  | `bmad-gh-story-sync-content` 按 dry-run/check 与冲突检测同步 |
 | 领取 issue |  |  | 加入 `in-progress` 标签和 assignee |
 | 创建或复用 worktree 与分支 |  |  | 负责 |
+| 固定 TEA 测试门禁 |  | 按测试设计实现，使用 `bmad-tea-automate` red/expand 或等价 TDD | Story Build/Review/Open PR 与 Autopilot consume 固定执行 `bmad-tea-test-design`、`bmad-tea-test-review`、`bmad-tea-trace`，写入 `{test_artifacts}` 并 fail-closed |
 | 制定计划、实现、评审、提交 |  | 负责 |  |
 | 推送、创建 PR、写入 `Closes #N` 和标签 |  |  | 负责 |
 | 手动 PR CI 检查与失败反馈 |  | 可按失败摘要修复 | `bmad-gh-story-pr-check` 只读输出五态 CI 报告 |
 | PR 合并后标记 `done` |  |  | 由 Autopilot 自动合并同运行回写，或由 Story Sync 或 CI 镜像 |
 | epic 完成后的回顾和关闭 | 负责回顾与关闭 |  | Story Sync 报告完成状态 |
 
-Story Build 会先调用 `bmad-build`，而 `bmad-build` 已包含独立评审和缺陷修复，因此 Story Review 是按需追加的第二轮评审。若 `bmad-build` 在计划确认或需要人工决策时停止，可在该工单的 worktree 中重新运行 Story Build 继续。
+Story Build 会在实现前固定执行 TEA 测试设计，再通过 `bmad-build` 与 TEA 自动化/TDD 完成实现和独立评审，PR 前运行 `bmad-tea-test-review` 与 `bmad-tea-trace` 并把 `## TEA Gate` 结论记录到 story result/plan 与 PR 正文；`bmad-build` 已包含独立评审和缺陷修复，因此 Story Review 是按需追加的第二轮评审，但其修复后也必须重跑并刷新 TEA gate。若 `bmad-build` 在计划确认或需要人工决策时停止，可在该工单的 worktree 中重新运行 Story Build 继续。
 
 合并 PR 是自动完成工单的前提。若 issue 没有对应已合并 PR 却被关闭，Story Sync 会停下来询问；只有得到明确人工批准后，`--accept-closed` 才能把它记为 `done`。
 

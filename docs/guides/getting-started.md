@@ -11,6 +11,7 @@
 - [Node.js](https://nodejs.org/) v22+，用于运行 OpenCode v2 插件和状态同步脚本。
 - [`uv`](https://docs.astral.sh/uv/)：BMAD 通过 `uv run` 调用 `resolve_config.py` 和 `tickets.py`。
 - **BMAD v7.2.1+**，包含 Method 模块与 v7 工单树。bmad-gh **仅支持 BMAD v7，不支持 BMAD v6**。
+- **TEA 4.10.3**（`bmad-tea@bmad`）及 `_bmad/config.toml` 中的 `[modules.tea].test_artifacts`。TEA 是 bmad-gh 的固定测试门禁，不按可选建议处理；未安装/未配置时 Story Build/Review 与 Autopilot consume 会 fail-closed。
 - Codex CLI 或 OpenCode v2，按实际使用的宿主二选一。
 - 使用可选 BMAD Autopilot 时，还需要 Codex CLI 与对应模型 profile 的 API 密钥（例如 `DEEPSEEK_API_KEY` 或 `OPENAI_API_KEY`）；未执行 consume 时不注入密钥。
 
@@ -28,6 +29,16 @@ codex plugin add bmad-gh@bmad-gh
 ```
 
 运行 `codex plugin list` 应能看到已启用的 `bmad-gh@bmad-gh`。Codex 从 `.codex-plugin/plugin.json` 读取清单，并发现 `skills/` 下的 skill。
+
+Codex 使用 TEA 4.10.3 时，按官方 marketplace 安装固定测试门禁并在项目内完成配置：
+
+```bash
+codex plugin marketplace add bmad-code-org/bmad-plugins \
+  --ref 5017d550e88fd046e4401d56c9d8aaa18967eec3 # TEA 4.10.3
+codex plugin add bmad-tea@bmad --json
+```
+
+随后在项目内让 `bmad` agent 执行 `bmad setup tea`，确认 `_bmad/config.toml` 的 `[modules.tea].test_artifacts` 已配置（默认位于 `_bmad-output/test-artifacts`）且 `bmod-tea/bmod.toml` 的版本为 `4.10.3`。Autopilot workflow 会在 runner 上固定安装 `bmad-tea@bmad` 4.10.3，但不会替消费仓库生成该配置。
 
 ### OpenCode v2
 
@@ -68,7 +79,7 @@ npx skills add "$OLDPWD/skills" --skill '*'
 请用 bmad-gh-story-setup-autopilot 安装 BMAD Autopilot。
 ```
 
-安装结果包括：
+安装结果包括（consume job 会固定安装 TEA 4.10.3）：
 
 - `.github/workflows/bmad-gh-autopilot.yml`
 - `.github/scripts/bmad-gh-autopilot.mjs`
