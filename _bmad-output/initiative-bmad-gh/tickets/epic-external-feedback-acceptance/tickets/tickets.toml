@@ -1,9 +1,9 @@
 [[entry]]
 id = 1
 type = "story"
-title = "显式接纳闸门与事务性 backlog 落地"
-description = "实现仅授权维护者可触发的显式接纳动作、审计、并发幂等与失败回滚，并在独立 backlog 事务性创建 refined story/spike/bug、写入 tracker 映射与审计。接纳未完成前工单保持不可消费，重复或并发接纳最多产生一个工单。"
-verify = "通过 fake GitHub 与真实临时工单树 CLI 测试验证默认 OWNER/MEMBER 授权、未授权/歧义/过期提案 fail-closed、重复/并发接纳幂等、镜像失败不产生可执行工单、审计字段与按类型落地字段完整，且既有 `/bmad accept` 语义不变。"
+title = "显式接纳闸门与分类型事务性落地"
+description = "实现仅授权维护者可触发的 /bmad accept-feedback <story|spike|bug> 显式接纳动作、来源/提案确定性复核、审计、并发幂等与失败回滚，并在独立 backlog 以 refined:false 暂存后事务性切换为 refined story/spike/bug 工单。bug 工单保留清洗后的复现/预期/实际/环境版本/日志、严重程度与回归验收，spike/story 按类型细化；接纳未完成前工单保持不可消费，重复或并发接纳最多产生一个工单。"
+verify = "通过 fake GitHub 与真实临时工单树 CLI 测试验证默认 OWNER/MEMBER 授权、未授权/过期哈希/缺失复现/歧义/重复冲突 fail-closed、重复/并发接纳幂等、镜像失败不产生可执行工单、审计字段与 story/spike/bug 分类型字段完整，模型不能触发接纳，且既有 /bmad accept 语义不变。"
 covers = ["E08-REQ-01", "E08-REQ-02", "E08-REQ-03", "E08-REQ-04"]
 okrs = ["OKR-8"]
 invariants = ["INV-5", "INV-7", "INV-8"]
@@ -16,9 +16,9 @@ refine = true
 [[entry]]
 id = 2
 type = "story"
-title = "现有 Epic 归属、协作镜像与双路径共享核心"
-description = "让接纳结果按提案进入现有 epic 或独立 backlog，校验 covers/requirements 并写入完整本地与 GitHub 父子、依赖、标签、状态及 milestone 映射。人工 BMAD 与 Autopilot 共用同一确定性接纳核心，确保未接纳/未完成工单不可消费且既有契约保持兼容。"
-verify = "通过 fake GitHub、真实临时工单树与 CLI 测试验证有效/无效 epic 归属、covers 与 blocked-by、父子 issue、milestone、标签状态镜像、story-init 不重复创建 issue、消费队列隔离，以及人工与 Autopilot 路径产物一致和旧契约回归。"
+title = "现有 Epic 归属、标签切换与双路径共享核心"
+description = "让接纳结果按提案进入现有 epic 或独立 backlog，校验 covers/requirements 并写入完整本地与 GitHub 父子、依赖、标签、状态及 milestone 映射。映射成功后移除接纳前 feedback:* 状态标签并同步正常类型/风险/状态标签；人工 BMAD 与 Autopilot 共用同一确定性接纳核心，模型不能写回，确保未接纳/未完成工单不可消费且既有契约保持兼容。"
+verify = "通过 fake GitHub、真实临时工单树与 CLI 测试验证有效/无效 epic 归属、covers 与 blocked-by、父子 issue、milestone、feedback 标签移除与类型/风险/状态标签切换、story-init 不重复创建 issue、消费队列隔离，以及人工与 Autopilot 路径产物一致和旧契约回归。"
 covers = ["E08-REQ-05", "E08-REQ-06", "E08-REQ-07"]
 okrs = ["OKR-8"]
 invariants = ["INV-2", "INV-5", "INV-7", "INV-8"]
@@ -31,9 +31,9 @@ refine = true
 [[entry]]
 id = 3
 type = "story"
-title = "接纳后外部变更隔离与状态边界"
-description = "保证已接纳 issue 的外部编辑、关闭或重开不会静默改写本地工单；原始 issue 正文保留为来源，本地工单保持事实源。拒绝、not planned 关闭、无 merged PR 完成与重开均要求明确维护者动作或 merged PR，并复用既有内容/状态同步的冲突报告语义。"
-verify = "通过 fake GitHub、真实临时工单树与同步脚本测试验证外部编辑/关闭/重开不修改本地正文与状态、内容同步报告冲突或暂停、维护者显式 drop/accept-closed 与 merged PR 可完成状态转换、未接纳拒绝/重开不创建工单且重复事件幂等。"
+title = "接纳后外部变更隔离与关闭重开边界"
+description = "保证已接纳 issue 的外部编辑、复现/环境字段变更、关闭或重开不会静默改写本地工单；原始 issue 正文保留为来源，本地工单保持事实源。未接纳的拒绝、去重关闭、not planned 关闭与重开不创建工单且重开需重新分析；已接纳 issue 的无 merged PR 完成、未授权关闭/重开要求明确维护者动作或 merged PR，并复用既有内容/状态同步的冲突报告语义。"
+verify = "通过 fake GitHub、真实临时工单树与同步脚本测试验证外部编辑（含 bug 复现/环境）不修改本地正文与状态、内容同步报告冲突或暂停、维护者显式 drop/accept-closed 与 merged PR 可完成状态转换、未接纳拒绝/去重/重开不创建工单且重复事件幂等。"
 covers = ["E08-REQ-08", "E08-REQ-09", "E08-REQ-10"]
 okrs = ["OKR-8"]
 invariants = ["INV-2", "INV-5", "INV-7", "INV-9"]
@@ -46,9 +46,9 @@ refine = true
 [[entry]]
 id = 4
 type = "story"
-title = "策略分发、最小权限 workflow 与迁移验证"
-description = "通过 `skills/` 分发 `[external_ideas]` 策略字段、保守默认模板、Issue Forms、文档与迁移说明，并保持最小权限和密钥隔离。完成人工/Autopilot 一致性、旧策略兼容、安全哨兵、全量测试与 OKR-8 指标验收。"
-verify = "通过策略/模板/工作流一致性、skills 与打包测试、密钥哨兵与无新权限断言、Issue Forms 资产检查、旧配置/observe 兼容、CLI 与真实临时工单树端到端测试，运行全量检查和 tickets.py status/trace 并记录 OKR-8 指标。"
+title = "外部反馈策略分发、最小权限与迁移验证"
+description = "通过 skills/ 分发 [external_feedback] 策略字段、保守默认模板、bug/feature/spike/other Issue Forms、文档与迁移说明，并保持最小权限和模型/密钥隔离。完成人工/Autopilot 一致性、旧策略兼容、隔离分析密钥哨兵、bug/spike/story 接纳验收、全量测试与 OKR-8 指标验收。"
+verify = "通过策略/模板/工作流一致性、skills 与打包测试、模型/GitHub/自动化/Deploy Key 哨兵与无新写权限断言、Issue Forms 资产与迁移顺序检查、旧配置/observe 兼容、CLI 与真实临时工单树端到端测试，运行全量检查和 tickets.py status/trace 并记录 OKR-8 指标。"
 covers = ["E08-REQ-11", "E08-REQ-12", "E08-REQ-13"]
 okrs = ["OKR-8"]
 invariants = ["INV-5", "INV-7", "INV-8"]

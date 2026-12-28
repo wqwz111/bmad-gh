@@ -1,0 +1,44 @@
+[[entry]]
+id = 1
+type = "story"
+title = "外部反馈表单、来源判定与未接纳隔离"
+description = "建立 bug、功能建议、spike/调研与其他外部反馈的 GitHub Issue Forms，优先基于 GitHub 可信元数据与已配置的表单来源特征判定来源，并使用单一可配置 feedback:* 状态标签族和限额契约，确保未接纳的外部反馈不会被既有 intake、triage、Story Build 或 Autopilot 消费。外部内容按不可信数据处理，不执行复现命令、脚本或链接，超限、滥用、元数据查询失败均 fail-closed。"
+verify = "通过策略/模板一致性、Issue Forms 结构、fake GitHub 与真实临时工单树 CLI 测试验证：可信元数据与表单来源判定、最小状态标签不重叠、标签不单独授权、未接纳隔离与旧行为回归、超限/限流/恶意内容 fail-closed，且报告与子进程无模型或仓库密钥泄露。"
+covers = ["E07-REQ-01", "E07-REQ-02", "E07-REQ-03", "E07-REQ-04", "E07-REQ-05"]
+okrs = ["OKR-7"]
+invariants = ["INV-5", "INV-7", "INV-8"]
+context = ["skills/bmad-gh-autopilot/scripts/autopilot.mjs", ".github/scripts/bmad-gh-autopilot.mjs", "skills/bmad-gh-autopilot/assets/gh-autopilot.toml", "_bmad/custom/gh-autopilot.toml", "skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml", ".github/workflows/bmad-gh-autopilot.yml", "skills/bmad-gh-autopilot/SKILL.md", "skills/bmad-gh-story-setup-autopilot/SKILL.md", "skills/bmad-gh-story-init/SKILL.md", "skills/bmad-gh-story-build/SKILL.md", "docs/reference/autopilot.md", "docs/reference/configuration.md", "docs/architecture.md", "docs/development/testing.md", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/skills.test.mjs"]
+after = []
+hitl = true
+risk = "high"
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "反馈分类分析、缺陷提案、去重与幂等中文输出"
+description = "为 Autopilot 与人工 BMAD 路径提供同一套确定性分类与提案基础：识别 bug、story、spike、需澄清、疑似重复与拒绝建议，抽取缺陷复现/预期/实际/环境版本/日志/严重程度，列出重复候选，评估风险与依赖，建议独立 backlog 或现有 epic，并生成不覆盖人工编辑的简体中文提案。重复运行保持幂等，确定性和人工路径共用同一 schema 与校验器。"
+verify = "通过确定性分类/去重单测、fake GitHub 与真实临时工单树 CLI 测试验证类型判定矩阵、bug 复现/环境/严重程度与回归验收草案、重复候选与风险/归属建议、提案结构、重复运行幂等、人工编辑保留、observe/dry-run 零写入与旧策略兼容。"
+covers = ["E07-REQ-06", "E07-REQ-07", "E07-REQ-09"]
+okrs = ["OKR-7"]
+invariants = ["INV-5", "INV-7", "INV-8"]
+context = ["skills/bmad-gh-autopilot/scripts/autopilot.mjs", ".github/scripts/bmad-gh-autopilot.mjs", "skills/bmad-gh-autopilot/assets/gh-autopilot.toml", "_bmad/custom/gh-autopilot.toml", "skills/bmad-gh-autopilot/SKILL.md", "skills/bmad-gh-autopilot/references/autonomy-model.md", "skills/bmad-gh-story-setup-autopilot/SKILL.md", "skills/bmad-gh-story-init/SKILL.md", "skills/bmod-bmad-gh/bmod.toml", "skills/bmod-bmad-gh/help/routing.toml", "docs/reference/autopilot.md", "docs/reference/configuration.md", "docs/guides/ticket-tree.md", "docs/development/testing.md", "README.md", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/skills.test.mjs", "tests/packaging.test.mjs"]
+after = [1]
+hitl = true
+risk = "high"
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "可选隔离模型辅助分析与确定性降级"
+description = "规划默认关闭的可选模型辅助外部反馈分析：仅将封装后的不可信数据交给只读、无 GitHub 写权限、无仓库写 token、无 shell/仓库写工具的隔离步骤，模型密钥只注入该步骤；输出必须通过严格 schema、allowlist 与确定性策略校验，失败时回退确定性提案或跳过。人工 BMAD 可使用宿主模型起草或细化，但不得绕过相同边界与人工接纳闸门；模型不能接纳、拒绝、关闭、授权或修改工单树。"
+verify = "通过隔离模型沙箱、子进程环境哨兵、proposal schema/allowlist、恶意 prompt injection、超时/非 JSON/越界输出降级、重复运行幂等、人工编辑保护、observe/dry-run 零写入测试，验证模型步骤无 GitHub 写 token/shell 写权限、模型密钥不进入接纳/写回/消费路径，且人工与 Autopilot 产出同一经校验的提案 schema。"
+covers = ["E07-REQ-08", "E07-REQ-10", "E07-REQ-11"]
+okrs = ["OKR-7"]
+invariants = ["INV-5", "INV-7", "INV-8"]
+context = ["skills/bmad-gh-autopilot/scripts/autopilot.mjs", ".github/scripts/bmad-gh-autopilot.mjs", "skills/bmad-gh-autopilot/assets/gh-autopilot.toml", "_bmad/custom/gh-autopilot.toml", "skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml", ".github/workflows/bmad-gh-autopilot.yml", "skills/bmad-gh-autopilot/SKILL.md", "skills/bmad-gh-autopilot/references/autonomy-model.md", "skills/bmad-gh-story-setup-autopilot/SKILL.md", "skills/bmod-bmad-gh/bmod.toml", "skills/bmod-bmad-gh/help/routing.toml", "docs/reference/autopilot.md", "docs/reference/configuration.md", "docs/development/testing.md", "README.md", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/skills.test.mjs", "tests/packaging.test.mjs"]
+after = [2]
+hitl = true
+risk = "high"
+refine = true
