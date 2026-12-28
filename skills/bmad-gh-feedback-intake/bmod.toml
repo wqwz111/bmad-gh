@@ -4,6 +4,6 @@ source = "github:wqwz111/bmad-gh/skills"
 
 [skill.help]
 phase = "anytime"
-when = "启用或审计外部反馈 Issue Forms、可信来源判定、feedback:* 状态标签、未接纳隔离、模型提案或通过 /bmad accept-feedback 显式接纳到独立 backlog"
-not_when = "需要现有 epic 归属、接纳后外部变更隔离或策略迁移"
-writes = ".github/ISSUE_TEMPLATE/*.yml、GitHub feedback:* 状态标签、审计 marker、可信 feedback marker、经校验模型提案评论与独立 backlog 工单"
+when = "启用或审计外部反馈 Issue Forms、可信来源判定、feedback:* 状态标签、未接纳隔离、模型提案，或通过 /bmad accept-feedback 显式接纳到独立 backlog/现有 epic 并处理接纳后隔离"
+not_when = "仅需修改非外部普通工单或发布版本"
+writes = ".github/ISSUE_TEMPLATE/*.yml、GitHub feedback:* 状态标签、审计 marker、可信 feedback marker、经校验模型提案评论、独立 backlog 或现有 epic 工单及其父子/依赖/标签镜像"

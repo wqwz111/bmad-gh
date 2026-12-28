@@ -40,11 +40,76 @@ function makeTree() {
   return { root, outputFolder, backlog };
 }
 
+function makeEpicTree() {
+  const { root, outputFolder, backlog } = makeTree();
+  mkdirSync(join(root, '_bmad/custom'), { recursive: true });
+  writeFileSync(
+    join(root, '_bmad/config.toml'),
+    '[core]\nproject_name = "demo"\noutput_folder = "{project-root}/_bmad-output"\n',
+  );
+  writeFileSync(
+    join(root, '_bmad/custom/ticketing-store-config.toml'),
+    '[tickets]\nstore = "github"\nrepo = "acme/demo"\n',
+  );
+  const initiative = join(outputFolder, 'initiative-demo');
+  const epic = join(initiative, 'tickets/epic-demo');
+  mkdirSync(join(epic, 'tickets'), { recursive: true });
+  writeFileSync(
+    join(initiative, 'initiative-demo.md'),
+    '---\ntype: initiative\ntitle: "演示 Initiative"\n---\n# 演示 Initiative\n',
+  );
+  writeFileSync(
+    join(initiative, 'tickets/tickets.toml'),
+    '[[epic]]\nid = 8\nslug = "epic-demo"\ntitle = "演示 Epic"\ncovers = ["CAP-8", "E08-REQ-05"]\n',
+  );
+  writeFileSync(
+    join(epic, 'epic-demo.md'),
+    '---\ntype: epic\ntracker_id: "44"\ntitle: "演示 Epic"\nparent: initiative-demo\ncovers: ["CAP-8", "E08-REQ-05"]\n---\n# 演示 Epic\n\n## Requirements\n\n- **E08-REQ-05 — 归属：** test\n',
+  );
+  writeFileSync(
+    join(epic, 'tickets/tickets.toml'),
+    [
+      '[[entry]]',
+      'id = 1',
+      'type = "story"',
+      'title = "前置工单"',
+      'covers = ["E08-REQ-05"]',
+      '',
+      '[[entry]]',
+      'id = 2',
+      'type = "story"',
+      'title = "未细化工单"',
+      'refine = true',
+      '',
+      '[[entry]]',
+      'id = 3',
+      'type = "story"',
+      'title = "阻塞工单"',
+      '',
+    ].join('\n'),
+  );
+  writeFileSync(
+    join(epic, 'tickets/story-prerequisite.md'),
+    '---\nid: 1\ntype: story\ntitle: "前置工单"\nparent: epic-demo\ncovers: ["E08-REQ-05"]\nrefined: true\ntracker_id: "999"\ntracker_status: done\n---\n\n# 前置工单\n',
+  );
+  writeFileSync(
+    join(epic, 'tickets/story-unrefined.md'),
+    '---\nid: 2\ntype: story\ntitle: "未细化工单"\nparent: epic-demo\nrefined: false\n---\n\n# 未细化工单\n',
+  );
+  writeFileSync(
+    join(epic, 'tickets/story-blocked.md'),
+    '---\nid: 3\ntype: story\ntitle: "阻塞工单"\nparent: epic-demo\nblocked_at: "2026-12-28"\nblocked_reason: "等待外部依赖"\n---\n\n# 阻塞工单\n',
+  );
+  return { root, outputFolder, backlog, initiative, epic };
+}
+
 function fakeGithub(issue, options = {}) {
   const state = {
     ...issue,
     labels: [...(issue.labels ?? [])],
     comments: issue.comments ?? [],
+    parent: null,
+    blockedBy: [],
   };
   const calls = [];
   return {
@@ -61,6 +126,8 @@ function fakeGithub(issue, options = {}) {
     viewerLogin: () => 'github-actions[bot]',
     issueAuthorAssociation: () => state.authorAssociation ?? 'NONE',
     issueAuthorPermission: () => options.permission ?? state.authorPermission ?? 'none',
+    issueReopenedAt: () => options.reopenedAt ?? null,
+    mergedPrForIssue: () => options.mergedPr ?? null,
     editIssue(number, changes) {
       calls.push(['editIssue', number, changes]);
       if (options.failLabelOnce) {
@@ -73,6 +140,11 @@ function fakeGithub(issue, options = {}) {
         if (!state.labels.some((item) => item.name.toLowerCase() === name.toLowerCase())) {
           state.labels.push({ name });
         }
+      }
+      if (changes.parent) state.parent = { number: Number(changes.parent) };
+      if (changes.milestone) state.milestone = { title: changes.milestone };
+      for (const blocked of changes.addBlockedBy ?? []) {
+        if (!state.blockedBy.includes(Number(blocked))) state.blockedBy.push(Number(blocked));
       }
     },
     comment(number, body) {
@@ -379,7 +451,7 @@ describe('Story 8.1 feedback acceptance', () => {
         target: { kind: 'epic', ref: 'epic-demo', covers: ['E08-REQ-01'], reason: '进入 epic' },
       },
     });
-    expect(target.run()).toMatchObject({ ok: false, reason: 'target_invalid' });
+    expect(target.run()).toMatchObject({ ok: false, reason: 'reference_invalid' });
 
     const duplicate = setup({
       semantic: {
@@ -537,6 +609,191 @@ describe('Story 8.1 feedback acceptance', () => {
     const leafText = readFileSync(leaf, 'utf8');
     expect(leafText).toContain('refined: true');
     expect(leafText).toContain('bmad-gh-feedback:accept');
+  });
+
+  it('places an accepted ticket in an existing epic with covers, blocked-by, milestone, labels, and no duplicate issue', () => {
+    const { root, outputFolder, epic } = makeEpicTree();
+    const issue = feedbackIssue(130, {
+      labels: [{ name: 'feedback:proposed' }, { name: 'human-note' }],
+      authorAssociation: 'NONE',
+      authorPermission: 'none',
+      assignees: [{ login: 'maintainer' }],
+      comments: [],
+    });
+    const built = proposalApi.buildFeedbackProposal({
+      semantic: semantic({
+        hitl: false,
+        risk: { level: 'medium', reason: '中等风险。' },
+        dependencies: [{ kind: 'issue', ref: '#999', reason: '依赖前置修复。' }],
+        target: {
+          kind: 'epic',
+          ref: 'epic-demo',
+          covers: ['E08-REQ-05'],
+          reason: '属于既有 Epic。',
+        },
+      }),
+      issue,
+      sourceHash: proposalApi.computeFeedbackSourceHash(issue, [], {
+        viewerLogin: 'github-actions[bot]',
+      }),
+      policyHash: proposalApi.hashFeedbackPolicy(resolvedPolicy().external_feedback),
+      modelProfile: 'feedback',
+      modelRole: 'feedback_analysis',
+    });
+    expect(built.ok, JSON.stringify(built.errors ?? built.error)).toBe(true);
+    issue.comments = [
+      {
+        id: 701,
+        body: proposalApi.renderFeedbackProposalComment(built.proposal),
+        author: { login: 'github-actions[bot]' },
+        authorAssociation: 'NONE',
+        createdAt: '2026-12-28T00:00:01Z',
+      },
+      {
+        id: 702,
+        body: '/bmad accept-feedback bug',
+        author: { login: 'maintainer' },
+        authorAssociation: 'OWNER',
+        createdAt: '2026-12-28T00:00:02Z',
+      },
+    ];
+    const runTickets = (args, input) =>
+      JSON.parse(
+        execFileSync('uv', ['run', TICKETS_PY, '--project-root', root, ...args], {
+          input,
+          encoding: 'utf8',
+          env: { ...process.env, UV_CACHE_DIR: '/tmp/uv-cache' },
+        }),
+      );
+    const bmad = {
+      outputFolder: () => outputFolder,
+      status: (container) => runTickets(['status', container]),
+      next: () => runTickets(['next', '--synced', epic]),
+      add: (container, item) => runTickets(['add', container], JSON.stringify(item)),
+      mirror: (container, items) => runTickets(['mirror', container], JSON.stringify(items)),
+    };
+    const github = fakeGithub(issue);
+    github.listIssues = () => [
+      { ...issue },
+      { number: 999, title: '前置工单', body: '前置', state: 'OPEN' },
+    ];
+    const result = acceptanceApi.acceptFeedbackProposal({
+      projectRoot: root,
+      outputFolder,
+      issue,
+      comments: issue.comments,
+      policy: resolvedPolicy(),
+      bmad,
+      github,
+      requestedType: 'bug',
+      commandCommentId: 702,
+      now: '2026-12-28T00:00:03Z',
+      viewerLogin: 'github-actions[bot]',
+      storeStatusLabels: { backlog: 'backlog', 'in-progress': 'in-progress', review: 'review' },
+    });
+    expect(result, JSON.stringify(result)).toMatchObject({
+      ok: true,
+      status: 'accepted',
+      audit: {
+        target: 'epic',
+        target_ref: 'epic-demo',
+        parent: '44',
+        covers: ['E08-REQ-05'],
+        after: ['999'],
+        blocked_by: ['999'],
+        milestone: '演示 Initiative',
+        assignee: 'maintainer',
+      },
+      ticket: { refined: true },
+    });
+    const status = runTickets(['status', epic]);
+    const accepted = status.tickets.find((ticket) => String(ticket.tracker_id) === '130');
+    expect(accepted).toMatchObject({
+      type: 'bug',
+      tracker_id: '130',
+      tracker_status: 'backlog',
+      assignee: 'maintainer',
+      refined: true,
+      hitl: false,
+      risk: 'medium',
+      covers: ['E08-REQ-05'],
+      after: expect.arrayContaining([1]),
+    });
+    expect(status.tickets.filter((ticket) => String(ticket.tracker_id) === '130')).toHaveLength(1);
+    const next = runTickets(['next', '--synced', epic]);
+    expect(next.ready_to_start.map((row) => String(row.tracker_id))).toContain('130');
+    expect(next.ready_to_start.map((row) => row.title)).not.toContain('未细化工单');
+    expect(next.ready_to_start.map((row) => row.title)).not.toContain('阻塞工单');
+    expect(next.ready_to_refine.map((row) => row.title)).toContain('未细化工单');
+    expect(next.blocked.map((row) => row.title)).toContain('阻塞工单');
+    expect(github.state.parent).toEqual({ number: 44 });
+    expect(github.state.milestone).toEqual({ title: '演示 Initiative' });
+    expect(github.state.blockedBy).toEqual([999]);
+    const labels = github.state.labels.map((label) => label.name);
+    expect(labels).toEqual(expect.arrayContaining(['bug', 'backlog', 'risk:medium']));
+    expect(labels).not.toEqual(expect.arrayContaining(['feedback:proposed']));
+    expect(labels).not.toContain('hitl');
+    const leaf = readFileSync(join(epic, 'tickets', result.ticket.file), 'utf8');
+    expect(leaf).toContain('parent: epic-demo');
+    expect(leaf).toContain('feedback_accepted: true');
+    expect(leaf).toContain('tracker_id: "130"');
+    const replay = acceptanceApi.acceptFeedbackProposal({
+      projectRoot: root,
+      outputFolder,
+      issue,
+      comments: issue.comments,
+      policy: resolvedPolicy(),
+      bmad,
+      github,
+      requestedType: 'bug',
+      commandCommentId: 702,
+      now: '2026-12-28T00:00:04Z',
+      viewerLogin: 'github-actions[bot]',
+      storeStatusLabels: { backlog: 'backlog', 'in-progress': 'in-progress', review: 'review' },
+    });
+    expect(replay).toMatchObject({ ok: true, status: 'noop', reason: 'already_materialized' });
+    expect(
+      runTickets(['status', epic]).tickets.filter((ticket) => String(ticket.tracker_id) === '130'),
+    ).toHaveLength(1);
+  });
+
+  it('isolates accepted external content changes and requires a fresh proposal after reopen', () => {
+    const ctx = setup();
+    expect(ctx.run()).toMatchObject({ ok: true, status: 'accepted' });
+    const before = readFileSync([...ctx.bmad.files.keys()][0], 'utf8');
+    const unchanged = acceptanceApi.evaluateAcceptedFeedbackChange({
+      issue: ctx.issue,
+      comments: ctx.issue.comments,
+      options: { policy: ctx.policy, viewerLogin: 'github-actions[bot]' },
+    });
+    expect(unchanged).toMatchObject({ accepted: true, changed: false, ticket_ref: '1' });
+
+    ctx.issue.body = `${ctx.issue.body}\n\n### 环境 / 版本\nWindows 11`;
+    const changed = acceptanceApi.evaluateAcceptedFeedbackChange({
+      issue: ctx.issue,
+      comments: ctx.issue.comments,
+      options: { policy: ctx.policy, viewerLogin: 'github-actions[bot]' },
+    });
+    expect(changed).toMatchObject({ accepted: true, changed: true, ticket_ref: '1' });
+    expect(readFileSync([...ctx.bmad.files.keys()][0], 'utf8')).toBe(before);
+
+    ctx.issue.body = ctx.issue.body.replace('\n\n### 环境 / 版本\nWindows 11', '');
+    ctx.issue.comments.push({
+      id: 880,
+      body: '<!-- bmad-gh-autopilot:audit {"kind":"reopened","issue":120,"at":"2026-12-28T00:05:00Z"} -->',
+      author: { login: 'github-actions[bot]' },
+      authorAssociation: 'NONE',
+      createdAt: '2026-12-28T00:05:00Z',
+    });
+    expect(ctx.run()).toMatchObject({ ok: false, reason: 'proposal_requires_reanalysis' });
+    ctx.issue.comments.push({
+      id: 881,
+      body: ctx.proposalComment.body,
+      author: { login: 'github-actions[bot]' },
+      authorAssociation: 'NONE',
+      createdAt: '2026-12-28T00:06:00Z',
+    });
+    expect(ctx.run()).toMatchObject({ ok: true, status: 'noop', reason: 'already_materialized' });
   });
 
   it('wires /bmad accept-feedback through Autopilot plan and reports changed files', () => {

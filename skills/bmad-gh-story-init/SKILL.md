@@ -116,7 +116,10 @@ BMad v7 tickets **before** Sofia publishes, or she would file every story a seco
 Invoke the `bmad-agent-po` skill and ask it to **publish the active initiative to GitHub Issues**. Tell it that tickets
 already carrying a `tracker_id` are published and must not be filed again. Sofia creates the initiative's milestone, an
 issue per epic, an issue per unpublished ticket, and the sub-issue and blocked-by links, then mirrors the new issue
-numbers into the tree. Relay her questions and approvals to the user.
+numbers into the tree. Explicitly exclude accepted external-feedback tickets (`feedback_accepted: true` or existing
+`bmad-gh-feedback:accept` Notes): the shared acceptance core already created the issue mapping and collaboration
+mirror, so Story Init must never create a second issue or reset their labels/relations. Relay her questions and approvals
+to the user.
 
 ---
 

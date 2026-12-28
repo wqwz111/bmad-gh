@@ -189,11 +189,41 @@ function planSync(tickets, issues, { statusLabels, mergedPrFor, accepted = new S
     }
 
     const next = trackerStatusFor(issue, statusLabels);
+    const acceptedFeedback = t.accepted_feedback === true;
+    if (acceptedFeedback) {
+      if (String(issue.state ?? '').toUpperCase() === 'OPEN') {
+        if (['done', 'dropped'].includes(String(t.tracker_status ?? '').toLowerCase())) {
+          needsDecision.push({
+            ref: t.ref,
+            title: t.title,
+            tracker_id: id,
+            reason: 'external_feedback_reopen_conflict',
+          });
+        }
+        // Accepted external issues keep the local tree as the source of truth. Remote label,
+        // assignee, reopen and content changes never flow back into local state.
+        continue;
+      }
+      if (['dropped'].includes(next)) {
+        needsDecision.push({
+          ref: t.ref,
+          title: t.title,
+          tracker_id: id,
+          reason: 'external_feedback_not_planned_close',
+        });
+        continue;
+      }
+    }
     let pr = null;
     if (next === 'done' && t.tracker_status !== 'done') {
       pr = accepted.has(Number(id)) ? 'manual-close' : mergedPrFor(Number(id));
       if (!pr) {
-        needsDecision.push({ ref: t.ref, title: t.title, tracker_id: id });
+        needsDecision.push({
+          ref: t.ref,
+          title: t.title,
+          tracker_id: id,
+          ...(acceptedFeedback ? { reason: 'external_feedback_unmerged_close' } : {}),
+        });
         continue;
       }
     }
@@ -842,6 +872,22 @@ function main() {
     const tickets = [...rows].flatMap(([container, list]) =>
       list.map((t) => ({ ...t, container })),
     );
+    for (const ticket of tickets) {
+      if (!ticket.file) continue;
+      try {
+        const leaf = ticketFilePath(ticket.container, ticket.epic, ticket.file);
+        if (!existsSync(leaf)) continue;
+        const text = readFileSync(leaf, 'utf-8');
+        if (
+          /^feedback_accepted:\s*true\s*$/m.test(text) ||
+          text.includes('bmad-gh-feedback:accept ')
+        ) {
+          ticket.accepted_feedback = true;
+        }
+      } catch {
+        // A missing or unreadable leaf keeps the existing non-external sync semantics.
+      }
+    }
     // In a dry-run adoption the tree has no tracker_id yet: show what the real run would read.
     if (DRY_RUN && adoption) {
       const byRef = new Map(adoption.items.map((i) => [i.ref, i.tracker_id]));

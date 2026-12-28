@@ -68,7 +68,7 @@ It prints one JSON report:
 | Key | Meaning |
 |---|---|
 | `synced` | Tickets whose `tracker_status` changed: `ref`, `title`, `tracker_id`, `from`, `to`, and `pr` when it became `done` |
-| `needs_decision` | Issues closed as completed with no merged PR as the closer; nothing was written for them |
+| `needs_decision` | Issues closed as completed with no merged PR as the closer，以及已接纳外部反馈遇到 not planned 关闭、未通过 merged PR 的 completed 关闭或重开冲突；这些项均不写入本地状态 |
 | `missing_issues` | Tickets whose `tracker_id` names no issue |
 | `labels_cleaned` | Closed issues whose leftover status labels were removed: tickets' issues, and closed issues that are not tickets |
 | `epics_complete` | Epics this run finished: every ticket done or dropped |
@@ -105,6 +105,8 @@ HALT and wait for the answers. Then:
 - **Mark as done** → run the script again with `--accept-closed <n,n>` listing those issue numbers.
 - **Re-open** → `gh issue reopen <n> {repo-flag}`. The next sync mirrors its label.
 - **Skip** → nothing.
+
+已接纳外部反馈工单（叶子文件带 `feedback_accepted: true` 或 `bmad-gh-feedback:accept` Notes）默认保持本地状态：外部标签编辑、not planned 关闭与重开不会回流；只有 merged PR 或维护者显式 `--accept-closed` 才会转 `done`，明确放弃则由维护者使用 `/bmad drop`。出现 `external_feedback_not_planned_close`、`external_feedback_unmerged_close` 或 `external_feedback_reopen_conflict` 时必须先向维护者说明原因并等待显式决定。
 
 If the issue was really abandoned, suggest asking Sofia (`bmad-agent-po`) to drop the ticket instead: she records why.
 

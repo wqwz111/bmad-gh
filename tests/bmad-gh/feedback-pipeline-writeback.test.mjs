@@ -257,6 +257,80 @@ describe('feedback collection, shared dual-path contract and deterministic write
     expect(github.calls).toHaveLength(callsAfterApply);
   });
 
+  it('requires a newly written model proposal after an unaccepted issue is reopened', async () => {
+    const { root } = writeTicketTree();
+    const policy = resolvedPolicy();
+    const github = fakeGitHub(feedbackIssue(56));
+    const collected = await pipelineApi.collectFeedbackAnalysisRequests({
+      policy,
+      github,
+      projectRoot: root,
+      candidates: [56],
+    });
+    const analyzed = await analysisApi.analyzeFeedbackRequest(collected.requests[0], {
+      env: { EXTERNAL_FEEDBACK_API_KEY: 'feedback-key' },
+      fetchImpl: async () => textResponse(JSON.stringify(semantic())),
+    });
+    const applied = await pipelineApi.writebackFeedbackProposal({
+      artifact: analyzed,
+      policy,
+      github,
+      projectRoot: root,
+      mode: 'auto',
+      dryRun: false,
+    });
+    expect(applied.applied).toBe(true);
+    const commentsAfterProposal = github.state.comments.length;
+
+    github.issueReopenedAt = () => '2026-12-28T00:05:00Z';
+    const recollected = await pipelineApi.collectFeedbackAnalysisRequests({
+      policy,
+      github,
+      projectRoot: root,
+      candidates: [56],
+      now: '2026-12-28T00:06:00Z',
+    });
+    expect(recollected.requests).toHaveLength(1);
+    expect(recollected.skipped.some((item) => item.reason === 'current_proposal_exists')).toBe(
+      false,
+    );
+
+    const modelFailure = await pipelineApi.writebackFeedbackProposal({
+      artifact: {
+        ...analyzed,
+        ok: false,
+        proposal: null,
+        reason: 'model_failed',
+      },
+      policy,
+      github,
+      projectRoot: root,
+      mode: 'auto',
+      dryRun: false,
+    });
+    expect(modelFailure.status).toBe('skipped');
+    expect(github.state.comments).toHaveLength(commentsAfterProposal);
+
+    const reanalyzed = await analysisApi.analyzeFeedbackRequest(recollected.requests[0], {
+      env: { EXTERNAL_FEEDBACK_API_KEY: 'feedback-key' },
+      fetchImpl: async () => textResponse(JSON.stringify(semantic())),
+    });
+    const rewritten = await pipelineApi.writebackFeedbackProposal({
+      artifact: reanalyzed,
+      policy,
+      github,
+      projectRoot: root,
+      mode: 'auto',
+      dryRun: false,
+    });
+    expect(rewritten, JSON.stringify(rewritten)).toMatchObject({
+      ok: true,
+      status: 'applied',
+      applied: true,
+    });
+    expect(github.state.comments.length).toBeGreaterThan(commentsAfterProposal);
+  });
+
   it('fails closed on stale source, tampered proposals, disabled feedback and model failure', async () => {
     const { root } = writeTicketTree();
     const policy = resolvedPolicy();

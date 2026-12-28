@@ -143,10 +143,10 @@ node .github/scripts/bmad-gh-autopilot.mjs summary --report /path/to/plan.json
 | `/bmad retry` | 清除失败状态并允许立即重试 |
 | `/bmad drop` | 以 not planned 关闭并同步为 `dropped` |
 | `/bmad accept` | 接受无 merged PR 的 completed 关闭 |
-| `/bmad accept-feedback <story\|spike\|bug>` | 仅按 `[external_feedback.acceptance].author_associations` 授权，把已校验模型提案事务性接纳为独立 `backlog` 工单 |
+| `/bmad accept-feedback <story\|spike\|bug>` | 仅按 `[external_feedback.acceptance].author_associations` 授权，把已校验模型提案事务性接纳为独立 `backlog` 或现有 epic 子项 |
 | `/bmad model <profile>` | 为当前 issue 指定已有模型 profile |
 
-未授权命令会被忽略，记入 `commands.ignored` 与审计评论，不修改消费状态。`accept-feedback` 的未授权或校验失败只写入结构化报告，不修改工单、标签、评论或 issue 状态；成功时在物理 store 锁下暂存 `refined:false` 工单、完成 tracker 映射与 GitHub 镜像后才切换为 `refined:true`，并写 `bmad-gh-feedback:accept` 审计 marker 与工单 Notes。
+未授权命令会被忽略，记入 `commands.ignored` 与审计评论，不修改消费状态。`accept-feedback` 的未授权或校验失败只写入结构化报告，不修改工单、标签、评论或 issue 状态；成功时在物理 store 锁下暂存 `refined:false` 工单、完成 tracker/父子/blocked-by/milestone 与标签镜像后才切换为 `refined:true`，并写 `bmad-gh-feedback:accept` 审计 marker 与工单 Notes。接纳后的外部编辑、重开、not planned 或未通过 merged PR 的关闭不会静默改写本地工单；需要维护者显式 `/bmad drop`、`/bmad accept`、Story Sync `--accept-closed` 或 merged PR 才能改变状态。未接纳反馈的关闭、拒绝、去重不建单；重开后必须由配置模型重新分析生成新提案，模型失败时保持未接纳且不回退规则结果。
 
 所有 GitHub issue 可见评论统一使用自然简体中文，说明发生了什么、原因以及下一步自动或人工动作；`Run ID`、`policy_hash`、`retry_after` 等审计字段只出现在顶部 HTML marker、折叠技术摘要或 report/artifact 中。机器可读 marker 的格式和位置保持不变。
 

@@ -9,7 +9,9 @@
 
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -17,7 +19,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { feedbackLabelsOn, feedbackSourceHash } from './feedback-core.mjs';
+import { feedbackSourceHash } from './feedback-core.mjs';
 import {
   collectReadonlyProposalReferences,
   computeFeedbackSourceHash,
@@ -37,6 +39,7 @@ export const FEEDBACK_ACCEPTANCE_RESULT_SCHEMA = 'bmad-gh-feedback-acceptance-re
 export const FEEDBACK_ACCEPT_MARKER_PREFIX = '<!-- bmad-gh-feedback:accept ';
 export const FEEDBACK_DUPLICATE_RESOLUTION_MARKER_PREFIX =
   '<!-- bmad-gh-feedback:duplicate-resolution ';
+export const FEEDBACK_ACCEPTANCE_FRONTMATTER_KEY = 'feedback_accepted';
 export const FEEDBACK_ACCEPTANCE_TYPES = Object.freeze(['story', 'spike', 'bug']);
 export const FEEDBACK_ACCEPTANCE_DEFAULT_AUTHOR_ASSOCIATIONS = Object.freeze(['OWNER', 'MEMBER']);
 export const FEEDBACK_HIGH_CONFIDENCE_DUPLICATE_THRESHOLD = 0.8;
@@ -61,6 +64,13 @@ const KNOWN_ASSOCIATIONS = new Set([
 ]);
 const LOCK_DIR_NAME = '.bmad-feedback-acceptance.lock';
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+const DEFAULT_TYPE_LABELS = Object.freeze({
+  story: ['story', 'type:story'],
+  spike: ['spike', 'type:spike'],
+  bug: ['bug', 'type:bug'],
+  epic: ['epic', 'type:epic'],
+});
+const RISK_LABELS = Object.freeze(['risk:low', 'risk:medium', 'risk:high']);
 
 function isObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -83,6 +93,31 @@ function normalizeIssueNumber(value) {
   if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value.trim())) return null;
   const number = Number(value.trim());
   return Number.isSafeInteger(number) ? number : null;
+}
+
+function issueLabelNames(issue) {
+  return (issue?.labels ?? [])
+    .map((label) => String(typeof label === 'string' ? label : (label?.name ?? '')).trim())
+    .filter(Boolean);
+}
+
+function frontmatterField(text, key) {
+  const normalized = String(text ?? '').replace(/^\uFEFF/, '');
+  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(normalized);
+  if (!match) return '';
+  const line = match[1].split(/\r?\n/).find((entry) => entry.startsWith(`${key}:`));
+  if (!line) return '';
+  const raw = line.slice(key.length + 1).trim();
+  if (!raw) return '';
+  if (raw.startsWith('"')) {
+    try {
+      return String(JSON.parse(raw));
+    } catch {
+      return '';
+    }
+  }
+  if (raw.startsWith("'")) return raw.replace(/^'|'$/g, '').replaceAll("''", "'");
+  return raw.replace(/\s+#.*$/, '').trim();
 }
 
 function sleepSync(ms) {
@@ -347,6 +382,336 @@ function issueReferences(github) {
   }
 }
 
+function addUniqueLabel(list, value) {
+  const label = String(value ?? '').trim();
+  if (!label) return;
+  if (!list.some((item) => item.toLowerCase() === label.toLowerCase())) list.push(label);
+}
+
+function removeUniqueLabel(list, value) {
+  const label = String(value ?? '').trim();
+  if (!label) return;
+  if (!list.some((item) => item.toLowerCase() === label.toLowerCase())) list.push(label);
+}
+
+/**
+ * Compute the non-semantic label transition for an accepted feedback issue.
+ * It keeps human labels, removes the pre-acceptance feedback status family and stale
+ * type/risk/hitl/status labels, then writes only the labels derived from the accepted proposal.
+ */
+export function feedbackAcceptanceLabels({
+  policy,
+  requestedType,
+  risk = '',
+  hitl = false,
+  issue,
+  storeStatusLabels = {},
+}) {
+  const feedback = policy?.external_feedback ?? {};
+  const typeLabels = {
+    ...DEFAULT_TYPE_LABELS,
+    ...(isObject(policy?.intake?.type_labels) ? policy.intake.type_labels : {}),
+  };
+  const desiredType = String(typeLabels[requestedType]?.[0] ?? requestedType).trim();
+  const existing = new Set(issueLabelNames(issue).map((label) => label.toLowerCase()));
+  const addLabels = [];
+  const removeLabels = [];
+  const desiredStatus = String(storeStatusLabels?.backlog ?? 'backlog').trim() || 'backlog';
+
+  addUniqueLabel(addLabels, desiredType);
+  addUniqueLabel(addLabels, desiredStatus);
+  if (risk) addUniqueLabel(addLabels, `risk:${risk}`);
+  if (hitl) addUniqueLabel(addLabels, 'hitl');
+
+  const desiredLower = new Set(addLabels.map((label) => label.toLowerCase()));
+  const remove = (label) => {
+    const value = String(label ?? '').trim();
+    if (!value || desiredLower.has(value.toLowerCase())) return;
+    if (existing.has(value.toLowerCase())) removeUniqueLabel(removeLabels, value);
+  };
+  for (const label of Object.values(feedback.status_labels ?? {})) remove(label);
+  for (const aliases of Object.values(typeLabels)) {
+    for (const alias of Array.isArray(aliases) ? aliases : []) remove(alias);
+  }
+  remove('triage');
+  for (const label of RISK_LABELS) remove(label);
+  remove('hitl');
+  for (const [state, label] of Object.entries(storeStatusLabels ?? {})) {
+    if (state === 'backlog') continue;
+    remove(label);
+  }
+  for (const fallback of ['backlog', 'in-progress', 'review']) {
+    if (fallback !== desiredStatus.toLowerCase()) remove(fallback);
+  }
+
+  return {
+    addLabels: addLabels.filter((label) => !existing.has(label.toLowerCase())),
+    removeLabels,
+    expectedLabels: addLabels,
+  };
+}
+
+function directoryIsSafe(path) {
+  try {
+    const stat = lstatSync(path);
+    return stat.isDirectory() && !stat.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function containerFileTitle(folderPath) {
+  const file = join(folderPath, `${basename(folderPath)}.md`);
+  if (!existsSync(file)) return null;
+  try {
+    const text = readFileSync(file, 'utf8');
+    return {
+      file,
+      type: frontmatterField(text, 'type').toLowerCase(),
+      title: frontmatterField(text, 'title'),
+      trackerId: frontmatterField(text, 'tracker_id'),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function discoverEpicTarget(outputFolder, targetRef) {
+  if (!outputFolder || !existsSync(outputFolder)) {
+    return { ok: false, reason: 'target_invalid', message: 'ticket output folder is unavailable' };
+  }
+  const root = String(outputFolder);
+  const wanted = String(targetRef ?? '')
+    .trim()
+    .toLowerCase();
+  const matches = [];
+  const visit = (dir, depth) => {
+    if (depth > 5 || !directoryIsSafe(dir)) return;
+    let entries = [];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const entry of entries.sort()) {
+      if (entry === '.git' || entry === 'node_modules' || entry === 'backlog') continue;
+      const child = join(dir, entry);
+      if (!directoryIsSafe(child)) continue;
+      if (entry.startsWith('epic-')) {
+        const meta = containerFileTitle(child);
+        if (meta?.type === 'epic') {
+          const aliases = new Set([entry.toLowerCase(), meta.trackerId.toLowerCase()]);
+          if (meta.title) aliases.add(meta.title.toLowerCase());
+          if (aliases.has(wanted)) {
+            const initiative = findInitiativeContainer(child, root);
+            let declaredCovers = [];
+            try {
+              const text = readFileSync(meta.file, 'utf8');
+              declaredCovers = [
+                ...new Set(
+                  [...text.matchAll(/\b(?:CAP-\d+|E\d+-REQ-\d+)\b/g)].map((match) => match[0]),
+                ),
+              ];
+            } catch {
+              declaredCovers = [];
+            }
+            matches.push({
+              folderPath: child,
+              ref: entry,
+              title: meta.title || entry,
+              trackerId: meta.trackerId,
+              initiativeTitle: initiative?.title ?? '',
+              initiativeFolder: initiative?.folder ?? '',
+              declaredCovers,
+            });
+          }
+        }
+      }
+      visit(child, depth + 1);
+    }
+  };
+  visit(root, 0);
+  if (matches.length === 0) {
+    return {
+      ok: false,
+      reason: 'target_invalid',
+      message: 'target epic was not found in the local ticket tree',
+    };
+  }
+  if (matches.length > 1) {
+    return { ok: false, reason: 'target_invalid', message: 'target epic reference is ambiguous' };
+  }
+  const [target] = matches;
+  if (!/^[1-9]\d*$/.test(String(target.trackerId ?? '').trim())) {
+    return {
+      ok: false,
+      reason: 'target_epic_unmapped',
+      message: 'target epic must already carry a GitHub tracker_id',
+    };
+  }
+  if (!String(target.initiativeTitle ?? '').trim()) {
+    return {
+      ok: false,
+      reason: 'milestone_unavailable',
+      message: 'target epic initiative milestone title is unavailable',
+    };
+  }
+  return { ok: true, ...target };
+}
+
+function findInitiativeContainer(epicFolder, outputRoot) {
+  let current = dirname(epicFolder);
+  while (true) {
+    if (basename(current).startsWith('initiative-')) {
+      const meta = containerFileTitle(current);
+      if (meta?.type === 'initiative' && meta.title) {
+        return { folder: current, title: meta.title };
+      }
+    }
+    if (current === outputRoot || dirname(current) === current) return null;
+    current = dirname(current);
+  }
+}
+
+function planAcceptanceDependencies({ referenceCheck, references }) {
+  const ticketsByTracker = new Map();
+  for (const ticket of references.tickets) {
+    const trackerId = String(ticket.tracker_id ?? '').trim();
+    if (/^[1-9]\d*$/.test(trackerId)) ticketsByTracker.set(trackerId, ticket);
+  }
+  const after = [];
+  const blockedBy = [];
+  for (const dependency of referenceCheck.resolved.dependencies ?? []) {
+    if (dependency.kind === 'issue') {
+      const number = String(dependency.number);
+      if (!blockedBy.includes(number)) blockedBy.push(number);
+      const local = ticketsByTracker.get(number);
+      if (local && !after.includes(number)) after.push(number);
+      continue;
+    }
+    const ticket = references.tickets.find((item) => item.ref === dependency.ref_normalized);
+    const trackerId = String(ticket?.tracker_id ?? '').trim();
+    if (!ticket || !/^[1-9]\d*$/.test(trackerId)) {
+      return {
+        ok: false,
+        reason: 'dependency_unmapped',
+        message: `dependency ticket ${dependency.ref} has no GitHub tracker_id to mirror blocked-by`,
+      };
+    }
+    if (!blockedBy.includes(trackerId)) blockedBy.push(trackerId);
+    if (!after.includes(trackerId)) after.push(trackerId);
+  }
+  return {
+    ok: true,
+    after,
+    blockedBy: blockedBy.sort((a, b) => Number(a) - Number(b)),
+  };
+}
+
+function feedbackAuditMarkers(comments, options = {}) {
+  const result = [];
+  for (const comment of comments ?? []) {
+    if (!trustedAcceptanceComment(comment, options)) continue;
+    const extracted = extractJsonMarker(comment.body, '<!-- bmad-gh-autopilot:audit ');
+    if (extracted?.data && isObject(extracted.data)) {
+      result.push({
+        ...extracted.data,
+        comment_created_at: comment?.createdAt ?? comment?.created_at ?? null,
+      });
+    }
+  }
+  return result;
+}
+
+export function feedbackReopenedAt({ comments = [], github, issueNumber, options = {} }) {
+  let latest = 0;
+  if (typeof github?.issueReopenedAt === 'function') {
+    try {
+      const value = github.issueReopenedAt(Number(issueNumber));
+      const timestamp = new Date(value ?? 0).getTime();
+      if (Number.isFinite(timestamp)) latest = Math.max(latest, timestamp);
+    } catch {
+      // A missing timeline lookup is not evidence of a reopen.
+    }
+  }
+  for (const marker of feedbackAuditMarkers(comments, options)) {
+    if (String(marker.kind ?? '').toLowerCase() !== 'reopened') continue;
+    const timestamp = new Date(marker.at ?? marker.comment_created_at ?? 0).getTime();
+    if (Number.isFinite(timestamp)) latest = Math.max(latest, timestamp);
+  }
+  return latest;
+}
+
+export function evaluateAcceptedFeedbackChange({
+  issue,
+  comments = issue?.comments,
+  options = {},
+}) {
+  const list = Array.isArray(comments) ? comments : [];
+  const parsed = parseFeedbackAcceptanceMarkers(list, options);
+  const number = normalizeIssueNumber(issue?.number);
+  let markers = parsed.accepted.filter((marker) => Number(marker.source_issue) === number);
+  if (markers.length === 0) {
+    markers = feedbackMarkers(list, options).filter(
+      (marker) =>
+        Number(marker.issue) === number && marker.external !== false && marker.accepted === true,
+    );
+  }
+  if (markers.length === 0) {
+    return {
+      accepted: false,
+      changed: false,
+      expected_source_hash: null,
+      current_source_hash: null,
+      ticket_ref: null,
+      requested_type: null,
+    };
+  }
+  const marker = markers.at(-1);
+  const expectedSource = marker.source_hash ?? marker.accepted_source_hash ?? null;
+  const sourceHash = feedbackSourceHash(issue, acceptanceSourceComments(list, options));
+  const expected = String(expectedSource ?? '').trim() || null;
+  return {
+    accepted: true,
+    changed: /^[a-f0-9]{64}$/.test(String(expected ?? '')) ? sourceHash !== expected : false,
+    expected_source_hash: expected,
+    current_source_hash: sourceHash,
+    ticket_ref: marker.ticket_ref ?? null,
+    requested_type: marker.requested_type ?? null,
+    accepted_at: marker.accepted_at ?? null,
+  };
+}
+
+/** OKR-8 runtime metrics shared by manual acceptance and Autopilot reports. */
+export function buildOkr8Metrics({ acceptance = {}, externalFeedback = {}, lifecycle = [] } = {}) {
+  const accepted = Array.isArray(acceptance.accepted) ? acceptance.accepted : [];
+  const rejected = Array.isArray(acceptance.rejected) ? acceptance.rejected : [];
+  const dryRun = Array.isArray(acceptance.dry_run) ? acceptance.dry_run : [];
+  return {
+    shared_contract: FEEDBACK_ACCEPTANCE_RESULT_SCHEMA,
+    acceptance_processed: Number(acceptance.processed ?? 0),
+    acceptance_accepted: accepted.filter(
+      (item) => item.status === 'accepted' || item.status === 'noop',
+    ).length,
+    acceptance_noop: accepted.filter((item) => item.status === 'noop').length,
+    acceptance_rejected: rejected.length,
+    acceptance_dry_run: dryRun.length,
+    unaccepted_isolated: Array.isArray(externalFeedback.isolated)
+      ? externalFeedback.isolated.length
+      : 0,
+    closed_unaccepted: Array.isArray(externalFeedback.closed_unaccepted)
+      ? externalFeedback.closed_unaccepted.length
+      : 0,
+    external_change_conflicts: (Array.isArray(lifecycle) ? lifecycle : []).filter((item) =>
+      [
+        'external_feedback_change_conflict',
+        'external_feedback_reopen_conflict',
+        'external_feedback_close_conflict',
+      ].includes(item?.type),
+    ).length,
+  };
+}
+
 function bulletLines(items, { numbered = false } = {}) {
   const list = Array.isArray(items) ? items : [];
   if (list.length === 0) return ['- 无'];
@@ -472,7 +837,9 @@ function renderAuditComment({ commandMarker, acceptedMarker, audit }) {
     '',
     '### 外部反馈已接纳',
     '',
-    `维护者已将外部反馈接纳为 \`${audit.requested_type}\` 工单 \`${audit.ticket_ref}\`，并写入独立 \`backlog\`。`,
+    `维护者已将外部反馈接纳为 \`${audit.requested_type}\` 工单 \`${audit.ticket_ref}\`，并写入${
+      audit.target === 'epic' ? `现有 epic \`${audit.target_ref}\`` : '独立 `backlog`'
+    }。`,
     '',
     `- 提案哈希：\`${audit.proposal_hash}\``,
     `- 模型标识：\`${audit.model_profile} / ${audit.model_role}\``,
@@ -532,6 +899,16 @@ function finalizeLeaf(filePath, audit) {
     frontmatter = frontmatter.replace(/^refined:.*$/m, refinedLine);
   } else {
     frontmatter = `${frontmatter}\n${refinedLine}`;
+  }
+  const markerLines = [
+    `feedback_accepted: true`,
+    `feedback_source_issue: "${String(audit.source_issue)}"`,
+  ];
+  for (const line of markerLines) {
+    const key = line.slice(0, line.indexOf(':'));
+    frontmatter = /^${key}:.*$/m.test(frontmatter)
+      ? frontmatter.replace(new RegExp(`^${key}:.*$`, 'm'), line)
+      : `${frontmatter}\n${line}`;
   }
   let text = original.replace(match[0], `---\n${frontmatter}\n---`);
   const note = `- bmad-gh-feedback:accept ${JSON.stringify(audit)}`;
@@ -706,6 +1083,25 @@ export function acceptFeedbackProposal(options = {}) {
     );
   }
 
+  const reopenedAt = feedbackReopenedAt({
+    comments,
+    github: options.github,
+    issueNumber: source.issue,
+    options: trustOptions,
+  });
+  if (reopenedAt > 0) {
+    const newestProposal = Math.max(
+      ...sameIssueEntries.map((entry) => new Date(entry.comment_created_at ?? 0).getTime()),
+    );
+    if (!Number.isFinite(newestProposal) || newestProposal <= reopenedAt) {
+      return reject(
+        base,
+        'proposal_requires_reanalysis',
+        'external feedback was reopened; configured model must generate a new proposal before acceptance',
+      );
+    }
+  }
+
   const fresh = [];
   let lastStale = null;
   for (const entry of sameIssueEntries) {
@@ -771,11 +1167,17 @@ export function acceptFeedbackProposal(options = {}) {
       errors: validation.errors,
     });
   }
-  if (proposal.target?.kind !== 'backlog' || proposal.target?.ref !== null) {
+  const targetKind = proposal.target?.kind;
+  const targetRef = proposal.target?.ref ?? null;
+  if (
+    !['backlog', 'epic'].includes(targetKind) ||
+    (targetKind === 'backlog' && targetRef !== null) ||
+    (targetKind === 'epic' && !String(targetRef ?? '').trim())
+  ) {
     return reject(
       base,
       'target_invalid',
-      'Story 8.1 acceptance only materializes independent backlog tickets',
+      'proposal target must be independent backlog or an existing epic',
     );
   }
 
@@ -792,6 +1194,54 @@ export function acceptFeedbackProposal(options = {}) {
     return reject(base, 'reference_invalid', 'proposal references are invalid or ambiguous', {
       errors: referenceCheck.errors,
     });
+  }
+  const sourceMappings = references.tickets.filter(
+    (ticket) => String(ticket.tracker_id ?? '').trim() === String(source.issue),
+  );
+  if (sourceMappings.length > 1) {
+    return reject(
+      base,
+      'duplicate_ticket_mapping',
+      'more than one local ticket maps to this source issue',
+    );
+  }
+  const targetResolution =
+    targetKind === 'epic'
+      ? discoverEpicTarget(options.outputFolder, targetRef)
+      : {
+          ok: true,
+          kind: 'backlog',
+          folderPath: options.backlogPath ?? join(options.outputFolder ?? '', 'backlog'),
+          ref: 'backlog',
+          title: 'backlog',
+          trackerId: null,
+          initiativeTitle: null,
+        };
+  if (!targetResolution.ok) {
+    return reject(base, targetResolution.reason, targetResolution.message);
+  }
+  if (targetKind === 'epic' && targetResolution.declaredCovers.length > 0) {
+    const invalidCovers = proposal.target.covers.filter(
+      (cover) => !targetResolution.declaredCovers.includes(cover),
+    );
+    if (invalidCovers.length > 0) {
+      return reject(
+        base,
+        'reference_invalid',
+        'target covers are not declared by the target epic',
+        {
+          errors: invalidCovers.map((cover) => ({
+            field: 'target.covers',
+            code: 'target_cover_not_found',
+            cover,
+          })),
+        },
+      );
+    }
+  }
+  const dependencies = planAcceptanceDependencies({ referenceCheck, references });
+  if (!dependencies.ok) {
+    return reject(base, dependencies.reason, dependencies.message);
   }
 
   const rawResolutions =
@@ -855,6 +1305,14 @@ export function acceptFeedbackProposal(options = {}) {
       materialized.message ?? 'ticket materialization failed',
     );
   }
+  const ticketValue = {
+    ...materialized.value,
+    ...(targetKind === 'epic' ? { covers: [...proposal.target.covers] } : {}),
+    ...(dependencies.after.length > 0 ? { after: dependencies.after } : {}),
+  };
+  const assignee = String(
+    options.issue?.assignees?.[0]?.login ?? options.issue?.assignees?.[0] ?? '',
+  ).trim();
   const now = options.now ?? new Date().toISOString();
   const dryRun = options.dryRun === true || options.mode === 'observe';
   if (dryRun) {
@@ -863,13 +1321,25 @@ export function acceptFeedbackProposal(options = {}) {
       ok: true,
       status: 'dry_run',
       reason: 'read_only_mode',
-      ticket: { type: requestedType, title: materialized.value.title, refined: false },
+      ticket: {
+        type: requestedType,
+        title: ticketValue.title,
+        refined: false,
+        target: targetKind,
+        target_ref: targetRef,
+      },
       no_side_effects: true,
     };
   }
-  const backlogPath = options.backlogPath ?? join(options.outputFolder ?? '', 'backlog');
-  if (!backlogPath || !existsSync(backlogPath)) {
-    return reject(base, 'backlog_unavailable', 'independent backlog ticket folder is unavailable');
+  const targetPath = targetResolution.folderPath;
+  if (!targetPath || !existsSync(targetPath)) {
+    return reject(
+      base,
+      targetKind === 'epic' ? 'target_epic_unavailable' : 'backlog_unavailable',
+      targetKind === 'epic'
+        ? 'existing epic ticket folder is unavailable'
+        : 'independent backlog ticket folder is unavailable',
+    );
   }
   if (
     !options.bmad ||
@@ -890,15 +1360,22 @@ export function acceptFeedbackProposal(options = {}) {
   let outcome;
   try {
     outcome = withStoreLock(
-      backlogPath,
+      targetPath,
       () => {
-        const rows = rowsForBacklog(options.bmad, backlogPath);
+        const rows = rowsForBacklog(options.bmad, targetPath);
         const mapped = rows.filter((row) => String(row?.tracker_id ?? '') === String(source.issue));
         if (mapped.length > 1) {
           return reject(
             base,
             'duplicate_ticket_mapping',
             'more than one ticket maps to this source issue',
+          );
+        }
+        if (mapped.length === 0 && sourceMappings.length > 0) {
+          return reject(
+            base,
+            'duplicate_ticket_mapping',
+            'source issue is already mapped to a ticket in another container',
           );
         }
         let existing = mapped[0] ?? null;
@@ -917,7 +1394,9 @@ export function acceptFeedbackProposal(options = {}) {
               id: existing.id ?? null,
               file: existing.file ?? null,
               type: existing.type ?? requestedType,
-              title: existing.title ?? materialized.value.title,
+              title: existing.title ?? ticketValue.title,
+              target: targetKind,
+              target_ref: targetRef,
               refined: true,
             },
             no_side_effects: true,
@@ -925,7 +1404,7 @@ export function acceptFeedbackProposal(options = {}) {
         }
         if (!existing) {
           const staged = rows.filter((row) =>
-            sameStagedTicket(row, requestedType, materialized.value.title),
+            sameStagedTicket(row, requestedType, ticketValue.title),
           );
           if (staged.length > 1) {
             return reject(
@@ -937,10 +1416,11 @@ export function acceptFeedbackProposal(options = {}) {
           existing = staged[0] ?? null;
         }
         const changedFiles = [];
-        const ticketsToml = join(backlogPath, 'tickets.toml');
+        const targetTicketsDir = targetKind === 'epic' ? join(targetPath, 'tickets') : targetPath;
+        const ticketsToml = join(targetTicketsDir, 'tickets.toml');
         if (!existing) {
           try {
-            const added = options.bmad.add(backlogPath, materialized.value);
+            const added = options.bmad.add(targetPath, ticketValue);
             const ticketRef = String(added?.ref ?? added?.id ?? '');
             if (!ticketRef) {
               return reject(
@@ -955,7 +1435,7 @@ export function acceptFeedbackProposal(options = {}) {
               ref: ticketRef,
               file: added.entry?.file ?? null,
               type: requestedType,
-              title: materialized.value.title,
+              title: ticketValue.title,
             };
           } catch (error) {
             return reject(base, 'ticket_add_failed', String(error?.message ?? error), {
@@ -966,13 +1446,14 @@ export function acceptFeedbackProposal(options = {}) {
         }
         let mirrorResult;
         try {
-          mirrorResult = options.bmad.mirror(backlogPath, [
+          mirrorResult = options.bmad.mirror(targetPath, [
             {
               ref: existing.ref,
               tracker_id: String(source.issue),
               remote: String(options.issue.url ?? ''),
               tracker_status: 'backlog',
-              assignee: '',
+              assignee,
+              ...(dependencies.after.length > 0 ? { after: dependencies.after } : {}),
             },
           ]);
         } catch (error) {
@@ -989,7 +1470,7 @@ export function acceptFeedbackProposal(options = {}) {
             status: 'failed',
           });
         }
-        const leafPath = join(backlogPath, leafFile);
+        const leafPath = join(targetTicketsDir, leafFile);
         if (existsSync(leafPath)) changedFiles.push(leafPath);
         const audit = {
           actor,
@@ -1003,7 +1484,14 @@ export function acceptFeedbackProposal(options = {}) {
           model_profile: proposal.model_profile,
           model_role: proposal.model_role,
           requested_type: requestedType,
-          target: 'backlog',
+          target: targetKind,
+          target_ref: targetRef,
+          parent: targetKind === 'epic' ? String(targetResolution.trackerId) : null,
+          covers: targetKind === 'epic' ? [...proposal.target.covers] : [],
+          after: [...dependencies.after],
+          blocked_by: [...dependencies.blockedBy],
+          milestone: targetResolution.initiativeTitle ?? null,
+          assignee,
           ticket_ref: String(existing.ref),
           ticket_id: existing.id ?? null,
           command_comment_id: commandComment.id ?? null,
@@ -1011,13 +1499,27 @@ export function acceptFeedbackProposal(options = {}) {
           proposal_dedupe_key: computeProposalDedupeKey(proposal),
           duplicate_resolutions: appliedResolutions,
         };
-        const typeLabel = policy.intake?.type_labels?.[requestedType]?.[0] ?? requestedType;
-        const backlogLabel = options.storeStatusLabels?.backlog ?? 'backlog';
-        const feedbackLabels = feedbackLabelsOn(options.issue, feedbackPolicy.status_labels);
+        const labelTransition = feedbackAcceptanceLabels({
+          policy,
+          requestedType,
+          risk: proposal.risk?.level ?? '',
+          hitl: proposal.hitl === true,
+          issue: options.issue,
+          storeStatusLabels: options.storeStatusLabels,
+        });
         try {
           options.github.editIssue(source.issue, {
-            addLabels: [typeLabel, backlogLabel],
-            removeLabels: feedbackLabels,
+            addLabels: labelTransition.addLabels,
+            removeLabels: labelTransition.removeLabels,
+            ...(targetKind === 'epic'
+              ? {
+                  parent: Number(targetResolution.trackerId),
+                  milestone: targetResolution.initiativeTitle,
+                }
+              : {}),
+            ...(dependencies.blockedBy.length > 0
+              ? { addBlockedBy: dependencies.blockedBy.map(Number) }
+              : {}),
           });
         } catch (error) {
           return reject(base, 'github_label_failed', String(error?.message ?? error), {
@@ -1082,7 +1584,9 @@ export function acceptFeedbackProposal(options = {}) {
             id: existing.id ?? null,
             file: leafFile,
             type: requestedType,
-            title: materialized.value.title,
+            title: ticketValue.title,
+            target: targetKind,
+            target_ref: targetRef,
             refined: true,
           },
           changed_files: [...new Set(changedFiles)],

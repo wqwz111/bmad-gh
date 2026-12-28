@@ -180,6 +180,36 @@ function trustOptionsFor({ viewerLogin = null, policy }) {
   };
 }
 
+function reopenedAfterLatestProposal(issue, comments, github, trustOptions) {
+  let reopenedAt = 0;
+  if (typeof github?.issueReopenedAt === 'function') {
+    try {
+      const parsed = new Date(github.issueReopenedAt(Number(issue?.number)) ?? 0).getTime();
+      if (Number.isFinite(parsed)) reopenedAt = Math.max(reopenedAt, parsed);
+    } catch {
+      // A read failure keeps the existing conservative proposal behaviour.
+    }
+  }
+  const markers = autopilot.readAutopilotMarkers(comments ?? [], {
+    commandUsers: trustOptions.commandUsers,
+    trustedLogins: trustOptions.trustedLogins,
+  });
+  for (const audit of markers.audits ?? []) {
+    if (String(audit.kind ?? '').toLowerCase() !== 'reopened') continue;
+    const timestamp = new Date(audit.at ?? audit.comment_created_at ?? 0).getTime();
+    if (Number.isFinite(timestamp)) reopenedAt = Math.max(reopenedAt, timestamp);
+  }
+  if (reopenedAt <= 0) return false;
+  const parsed = feedbackProposal.parseFeedbackProposalMarkers(comments ?? [], trustOptions);
+  const latestProposal = Math.max(
+    0,
+    ...parsed.entries
+      .filter((entry) => entry.valid)
+      .map((entry) => new Date(entry.comment_created_at ?? 0).getTime()),
+  );
+  return !Number.isFinite(latestProposal) || latestProposal <= reopenedAt;
+}
+
 export async function collectFeedbackAnalysisRequests(options = {}) {
   const policy = options.policy;
   const feedbackPolicy = policy?.external_feedback;
@@ -377,7 +407,10 @@ export async function collectFeedbackAnalysisRequests(options = {}) {
       (entry) =>
         entry.valid && feedbackProposal.evaluateProposalFreshness(entry.proposal, current).fresh,
     );
-    if (currentProposalExists) {
+    if (
+      currentProposalExists &&
+      !reopenedAfterLatestProposal(issue, rawComments, github, trustOptions)
+    ) {
       skipped.push({ issue: number, reason: 'current_proposal_exists' });
       continue;
     }
@@ -832,6 +865,7 @@ export async function writebackFeedbackProposal(options = {}) {
     modelRole: allowManualModel ? proposal.model_role : feedbackPolicy.analysis.model_role,
     viewerLogin,
     commandUsers: trustOptions.commandUsers,
+    forceNewProposal: reopenedAfterLatestProposal(fresh, fresh.comments, github, trustOptions),
   };
   const plan = feedbackProposal.planFeedbackProposalWriteback(planOptions);
   base.dedupe_key = plan.dedupe_key ?? null;
@@ -911,6 +945,12 @@ export async function writebackFeedbackProposal(options = {}) {
     ...planOptions,
     issue: finalFresh,
     comments: finalFresh.comments,
+    forceNewProposal: reopenedAfterLatestProposal(
+      finalFresh,
+      finalFresh.comments,
+      github,
+      trustOptions,
+    ),
   });
   if (finalPlan.status !== 'write') {
     const skipped = finalPlan.status !== 'noop';
@@ -1117,6 +1157,25 @@ export function createReadonlyGitHubAdapter({
       if (!association) throw new Error('GitHub issue author association is unavailable.');
       authorAssociationCache.set(key, association);
       return association;
+    },
+    issueReopenedAt(number) {
+      const target = targetRepo();
+      const out = gh(root, [
+        'api',
+        'graphql',
+        ...(target.host ? ['--hostname', target.host] : []),
+        '-f',
+        `owner=${target.owner}`,
+        '-f',
+        `repo=${target.name}`,
+        '-F',
+        `num=${Number(number)}`,
+        '-f',
+        'query=query($owner: String!, $repo: String!, $num: Int!) { repository(owner: $owner, name: $repo) { issue(number: $num) { timelineItems(itemTypes: [REOPENED_EVENT], last: 1) { nodes { ... on ReopenedEvent { createdAt } } } } } }',
+        '--jq',
+        '.data.repository.issue.timelineItems.nodes[0].createdAt // empty',
+      ]).trim();
+      return out || null;
     },
     issueAuthorPermission(login) {
       const normalized = String(login ?? '').trim();

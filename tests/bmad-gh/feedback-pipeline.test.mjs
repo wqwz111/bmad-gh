@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   ANALYSIS_PATH,
@@ -333,6 +334,69 @@ describe('isolated workflow, installation copies and OKR-7 reports', () => {
     });
     const serialized = JSON.stringify(report);
     expect(serialized).not.toMatch(/rule_fallback|fallback_classification|keyword_classification/);
+  });
+
+  it('ships conservative migration defaults and reports shared OKR-8 acceptance metrics', async () => {
+    const template = readFileSync(
+      join(REPO_ROOT, 'skills/bmad-gh-autopilot/assets/gh-autopilot.toml'),
+      'utf-8',
+    );
+    const repository = readFileSync(join(REPO_ROOT, '_bmad/custom/gh-autopilot.toml'), 'utf-8');
+    for (const policy of [template, repository]) {
+      expect(policy).toContain('[external_feedback]');
+      expect(policy).toContain('enabled = false');
+      expect(policy).not.toMatch(/rule_fallback|fallback_classification|keyword_mode/i);
+    }
+    expect(template).toContain('mode = "observe"');
+    expect(template).toContain('auto_merge = false');
+
+    const skill = readFileSync(join(REPO_ROOT, 'skills/bmad-gh-feedback-intake/SKILL.md'), 'utf-8');
+    expect(skill).toContain('## 迁移与启用顺序');
+    expect(skill).toContain('先升级到包含未接纳隔离');
+    expect(skill).toContain('Issue Forms 与状态标签');
+    expect(skill).toContain('自动改写历史 issue');
+
+    const formsRoot = join(REPO_ROOT, 'skills/bmad-gh-feedback-intake/assets/issue-templates');
+    for (const form of ['bug', 'feature', 'spike', 'other']) {
+      const text = readFileSync(join(formsRoot, `${form}.yml`), 'utf-8');
+      expect(text).not.toMatch(/^labels:|^type:/m);
+      expect(text).toContain('label:');
+    }
+
+    for (const file of ['feedback-core.mjs', 'feedback-proposal.mjs', 'feedback-acceptance.mjs']) {
+      expect(
+        Buffer.compare(
+          readFileSync(join(REPO_ROOT, '.github/scripts', file)),
+          readFileSync(join(FEEDBACK_ROOT, 'scripts', file)),
+        ),
+        file,
+      ).toBe(0);
+    }
+    const acceptance = await import(
+      pathToFileURL(join(FEEDBACK_ROOT, 'scripts/feedback-acceptance.mjs')).href
+    );
+    expect(
+      acceptance.buildOkr8Metrics({
+        acceptance: {
+          processed: 3,
+          accepted: [{ status: 'accepted' }, { status: 'noop' }],
+          rejected: [{ status: 'rejected' }],
+          dry_run: [{ status: 'dry_run' }],
+        },
+        externalFeedback: { isolated: [{ issue: 1 }], closed_unaccepted: [{ issue: 2 }] },
+        lifecycle: [{ type: 'external_feedback_change_conflict' }],
+      }),
+    ).toEqual({
+      shared_contract: 'bmad-gh-feedback-acceptance-result/v1',
+      acceptance_processed: 3,
+      acceptance_accepted: 2,
+      acceptance_noop: 1,
+      acceptance_rejected: 1,
+      acceptance_dry_run: 1,
+      unaccepted_isolated: 1,
+      closed_unaccepted: 1,
+      external_change_conflicts: 1,
+    });
   });
 });
 

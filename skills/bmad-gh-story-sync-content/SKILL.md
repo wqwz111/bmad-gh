@@ -28,7 +28,7 @@ description: 'Safely sync local BMad ticket title/body to GitHub Issue content w
 3. 阅读 JSON 中的 `items`：
    - `update`：本地相对基线变化且远端仍等于基线，可按同一计划写回；
    - `noop`：本地与远端一致，仅按需记录基线；
-   - `conflict`：出现 `remote_edited`、`both_changed` 或 `baseline_missing` 时停止，展示冲突并请用户人工合并后重新运行；
+   - `conflict`：出现 `remote_edited`、`both_changed`、`baseline_missing` 或 `external_feedback_source_isolated` 时停止，展示冲突并请用户人工合并后重新运行；已接纳外部反馈的原始 issue 默认保持来源记录，只有维护者显式使用 `--allow-external-update` 才允许人工写回；
    - `skipped`/`error`：未发布工单跳过，缺失 Issue 等错误不会被静默当成成功。
 4. 确认无冲突后执行写回：
 
@@ -42,5 +42,6 @@ description: 'Safely sync local BMad ticket title/body to GitHub Issue content w
 
 - 默认基线文件是 `_bmad-output/.bmad-gh/issue-content-state.json`（被仓库忽略规则保持本地）；可用 `--state-file` 显式指定其他路径。状态文件只保存 title/body/content 的 SHA-256 与时间戳，不保存正文，也不切换运行模式。
 - 写回前会重新读取远端 Issue；如果计划后远端内容再次变化，整批更新中止并报告 `remote_changed`，避免覆盖竞态编辑。
+- 带 `feedback_accepted: true` 或 `bmad-gh-feedback:accept` Notes 的已接纳外部反馈工单默认报告 `external_feedback_source_isolated`，不会自动覆盖原始来源 issue；本地工单正文也不会被远端编辑反向改写。
 - 写入只调用 `gh issue edit <n> -R <store-repo> --title <tickets.py title> --body-file -`，不包含 `--add-label`、`--remove-label`、assignee 或 close 参数。
 - 不在日志或输出中打印 Issue 正文、token 或密钥；冲突信息只展示哈希、Issue 链接和错误码。
