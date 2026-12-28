@@ -19,7 +19,7 @@ description: 'Use when enabling, auditing, or installing external feedback Issue
 - `./scripts/feedback-proposal.mjs`：共享模型提案契约，封装 schema/allowlist 校验、模型调用重试与 fail-closed、只读引用校验、中文 marker 渲染、幂等写回规划与人工编辑保护。
 - `./scripts/feedback-analysis.mjs`：隔离只读模型分析 CLI；仅通过受信任配置 endpoint 调用模型，不提供 shell、git、gh、GitHub 写权限或任何模型工具。
 - `./scripts/feedback-pipeline.mjs`：只读收集、人工宿主模型提案准备与无模型密钥写回 CLI；写回只执行非语义硬校验、状态标签切换与 append-only 评论。
-- `./scripts/feedback-acceptance.mjs`：显式接纳闸门；校验真实授权评论、来源元数据、提案 schema/哈希/版本、类型、backlog 目标、引用与高置信重复处理状态，在共享物理 store 锁下两阶段材料化 `refined:false → true` 的 backlog 工单，并写入审计 marker 与 Notes。
+- `./scripts/feedback-acceptance.mjs`：显式接纳闸门；校验真实授权评论、来源元数据、提案 schema/哈希/版本、类型、独立 backlog 或既有 epic 目标、covers/依赖引用与高置信重复处理状态，在共享物理 store 锁下两阶段材料化 `refined:false → true` 工单，切换类型/风险/`hitl`/状态标签并镜像父子 issue、blocked-by 与 initiative milestone，同时写入审计 marker 与 Notes；还提供接纳后来源内容变更检测与 OKR-8 指标。
 
 所有表单字段——包括标题、正文、评论、链接、复现命令、日志与表单结构文本——都按不可信数据处理。系统只做清洗、HTML 转义、凭据模式脱敏、截断和 JSON 信封封装；不会抓取或执行其中的 URL、命令、脚本或模型指令，也不会把表单内容当作系统指令或策略输入。
 
@@ -30,6 +30,13 @@ description: 'Use when enabling, auditing, or installing external feedback Issue
 3. 在仓库创建且仅创建以下状态标签（可改名，但必须保持同一可配置族和每 issue 至多一个的约束）：`feedback:new`、`feedback:proposed`、`feedback:needs-clarification`。
 4. 配置 `[external_feedback.analysis]`：显式选择 `model_profile`（优先）或 `models.roles.feedback_analysis`，并设置 `max_attempts`、`timeout_seconds` 与 `max_output_chars`。所选 profile 的 `api_key_env` 必须与 `triage`/`plan`/`implement`/`review` 使用的密钥分离；安装模板默认提供使用 `EXTERNAL_FEEDBACK_API_KEY` 的 `feedback` profile。
 5. 运行 `node .github/scripts/bmad-gh-autopilot.mjs --check` 校验策略，再用 `plan --dry-run` 审阅计划。`observe`/`--dry-run` 保持零 GitHub/工单树写入。
+
+## 迁移与启用顺序
+
+1. 先升级到包含未接纳隔离、共享提案契约与显式接纳的版本，并确认旧 `intake`/`triage`/Autopilot/Story Build 会跳过 `feedback:*` 标签和可信 feedback marker，且缺失 `[external_feedback]` 时保持旧行为。
+2. 验证完成后，再把 `assets/issue-templates/*.yml` 安装到 `.github/ISSUE_TEMPLATE/` 并创建 `feedback:new`、`feedback:proposed`、`feedback:needs-clarification`；Issue Forms 与状态标签不得带类型提示标签，也不得使用 `--force` 覆盖已有标签颜色。
+3. 在仓库本地 `_bmad/custom/gh-autopilot.toml` 中配置独立 feedback model profile/密钥与显式接纳允许列表，先以 `enabled = false` 或 `observe` 验证零写入，再显式打开。安装模板保持 `external_feedback.enabled = false`、全局 `mode = "observe"` 与 `auto_merge = false`。
+4. 仓库专属启用不进入 `skills/` 分发模板；迁移不得自动改写历史 issue、人工标签或版本号。
 
 ## 来源、状态与隔离
 
@@ -57,10 +64,11 @@ description: 'Use when enabling, auditing, or installing external feedback Issue
 - **确定性写回：** `node .github/scripts/feedback-pipeline.mjs writeback` 不接收模型密钥，重新读取新鲜 issue/comments 与工单树，使用共享 planner 复核 schema、allowlist、来源哈希、策略哈希、模型身份、版本、目标引用与状态标签 allowlist；执行前再次读取状态，标签切换与 append-only 评论失败时只回滚本次 feedback 标签。写回 job 仅授予 `contents: read` 与 `issues: write`，不授予 `contents: write` 或模型密钥。
 - **人工 BMAD 双路径：** 人工路径使用宿主模型生成相同语义 JSON，通过 `feedback-pipeline.mjs prepare` 或 `prepareManualFeedbackProposal` 走同一校验与渲染器，再以 `writeback --manual-host` 落盘；人工修订后重新生成 `proposal_hash`，旧评论永不覆盖。
 - **测量与零写入：** plan、collect、analyze 与 writeback 报告均输出 `proposals`、`classifications`、`skipped`、`model_retries`、`schema_rejections`、`model_profile`、`model_role`。模型失败、超时、非 JSON、未知/控制字段、越界或引用失败只重试模型，耗尽后结构化为 `skipped`，不产生规则回退或部分写入；`enabled = false`、`observe` 与 `--dry-run` 保持零 GitHub/工单树写入。
-- **显式接纳：** 只有真实维护者命令评论且 `author_association` 位于 `[external_feedback.acceptance].author_associations`（默认 `OWNER`/`MEMBER`，`COLLABORATOR` 必须显式配置，外部关联永不接纳）时才执行；接纳只复核非语义硬边界，不调用模型、不重新分类/去重/摘要或推断归属。成功后在独立 `backlog` 暂存 `refined:false` 工单，写入 tracker 映射与 GitHub 镜像后再切换 `refined:true`，审计字段包含 actor、author_association、source、source_issue、accepted_at、proposal_hash、proposal_version、schema_version、model_profile、model_role、requested_type、target 与 ticket_ref；失败或中断保持不可执行且可重试。
+- **显式接纳：** 只有真实维护者命令评论且 `author_association` 位于 `[external_feedback.acceptance].author_associations`（默认 `OWNER`/`MEMBER`，`COLLABORATOR` 必须显式配置，外部关联永不接纳）时才执行；接纳只复核非语义硬边界，不调用模型、不重新分类/去重/摘要或推断归属。成功后在独立 `backlog` 或已映射现有 epic 暂存 `refined:false` 工单，写入 `tracker_id`/`remote`/`tracker_status`/`assignee`/`after`/`covers` 与 GitHub 父子 issue、blocked-by、initiative milestone 及类型/风险/`hitl`/状态标签后再切换 `refined:true`；映射成功后移除 `feedback:*` 状态标签。审计字段包含 actor、author_association、source、source_issue、accepted_at、proposal_hash、proposal_version、schema_version、model_profile、model_role、requested_type、target 与 ticket_ref；失败或中断保持不可执行且可重试。
+- **接纳后隔离：** 原始外部 issue 保留为来源记录，本地工单是事实源；标题、正文、评论、标签、复现/环境或依赖的远端修改不会回写本地工单，Autopilot/Story Sync 会报告冲突并保持本地状态，内容同步默认拒绝覆盖来源 issue（仅显式 `--allow-external-update` 才允许人工写回）。未接纳 issue 的关闭、拒绝、去重关闭不建单、不新增 `feedback:*` 终止标签；重开后必须由配置模型重新生成新提案，模型失败不回退规则结果。
 
 ## 配置边界
 
 策略模板 `[external_feedback]` 默认 `enabled = false`，并定义 `status_labels`、`author_associations`、`[external_feedback.acceptance].author_associations`、`max_body_chars`、`max_comments`、`max_per_run`、`max_per_author_open` 与 `[[external_feedback.templates]]`。状态标签不得与已有类型标签、工单状态标签、triage opt-in 或 Autopilot 内部标签重叠；模板只声明来源结构，接纳允许列表默认只包含 `OWNER`/`MEMBER`。
 
-本 skill 提供共享提案契约、隔离模型运行、写回交接、Story 8.1 的独立 `backlog` 显式接纳与分类型事务落地；现有 epic 归属、接纳后外部变更隔离与策略迁移仍由后续 Epic 8 story 实现。
+本 skill 提供共享提案契约、隔离模型运行、写回交接、显式接纳、现有 epic/backlog 归属、协作镜像、接纳后外部变更隔离、策略与迁移分发以及 OKR-8 指标。

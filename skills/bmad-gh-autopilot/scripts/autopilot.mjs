@@ -4049,11 +4049,24 @@ function createGitHub({ repo = '', checkoutRepo = '', sensitiveEnvNames = [] } =
       const removeLabels = [...new Set(changes.removeLabels ?? [])];
       const addAssignees = [...new Set(changes.addAssignees ?? [])];
       const removeAssignees = [...new Set(changes.removeAssignees ?? [])];
+      const addBlockedBy = [...new Set((changes.addBlockedBy ?? []).map(Number))].filter(
+        (item) => Number.isInteger(item) && item > 0,
+      );
+      const removeBlockedBy = [...new Set((changes.removeBlockedBy ?? []).map(Number))].filter(
+        (item) => Number.isInteger(item) && item > 0,
+      );
+      const parent =
+        changes.parent === undefined || changes.parent === null ? null : Number(changes.parent);
+      const milestone = String(changes.milestone ?? '').trim();
       if (
         !addLabels.length &&
         !removeLabels.length &&
         !addAssignees.length &&
-        !removeAssignees.length
+        !removeAssignees.length &&
+        !addBlockedBy.length &&
+        !removeBlockedBy.length &&
+        !parent &&
+        !milestone
       ) {
         return false;
       }
@@ -4063,12 +4076,19 @@ function createGitHub({ repo = '', checkoutRepo = '', sensitiveEnvNames = [] } =
       for (const label of removeLabels) args.push('--remove-label', label);
       for (const login of addAssignees) args.push('--add-assignee', login);
       for (const login of removeAssignees) args.push('--remove-assignee', login);
+      if (parent) args.push('--parent', String(parent));
+      if (milestone) args.push('--milestone', milestone);
+      for (const item of addBlockedBy) args.push('--add-blocked-by', String(item));
+      for (const item of removeBlockedBy) args.push('--remove-blocked-by', String(item));
       gh(args);
       editLocalIssue(issuesCache.get(Number(number)), {
         addLabels,
         removeLabels,
         addAssignees,
         removeAssignees,
+        ...(parent ? { parent } : {}),
+        ...(milestone ? { milestone } : {}),
+        ...(addBlockedBy.length ? { addBlockedBy } : {}),
       });
       return true;
     },
@@ -5464,6 +5484,7 @@ function externalFeedbackReportBase(policy, externalFeedbackEnabled) {
     marked: [],
     isolated: [],
     skipped: [],
+    closed_unaccepted: [],
     analysis_candidates: [],
     acceptance: {
       configured: Boolean(externalFeedbackEnabled),
@@ -5646,6 +5667,15 @@ function executePlan(options = {}) {
   }
   const issuesByNumber = new Map(issues.map((issue) => [Number(issue.number), issue]));
   const externalFeedbackNumbers = new Set();
+  const acceptedFeedbackNumbers = new Set();
+  for (const issue of issues) {
+    const trustedFeedback = summaryFor(issue).markers.feedback.filter(
+      (marker) => marker?.external !== false,
+    );
+    if (trustedFeedback.some((marker) => marker?.accepted === true)) {
+      acceptedFeedbackNumbers.add(Number(issue.number));
+    }
+  }
   if (externalFeedbackEnabled) {
     const feedbackPolicy = policy.external_feedback;
     const analysisCandidates = [];
@@ -5667,7 +5697,16 @@ function executePlan(options = {}) {
       if (unacceptedMarkers.length > 0) {
         countedFeedbackIssues.add(number);
       }
-      if (!isOpen) continue;
+      if (!isOpen) {
+        report.external_feedback.closed_unaccepted.push({
+          issue: number,
+          state_reason: issue.stateReason ?? null,
+          action: 'no_ticket',
+          audit: 'closed_unaccepted_feedback',
+          applied: false,
+        });
+        continue;
+      }
       const authorLogin = normalizeLogin(
         issue.author?.login ?? unacceptedMarkers.at(-1)?.author_login ?? '',
       );
@@ -5937,6 +5976,7 @@ function executePlan(options = {}) {
   const approvedIssues = new Set();
   const retryIssues = new Set();
   const acceptedIssues = new Set();
+  const droppedIssues = new Set();
   const modelOverrides = new Map();
   const pendingStatusCommands = [];
   const profileNames = new Set(Object.keys(policy.models.profiles));
@@ -5994,6 +6034,7 @@ function executePlan(options = {}) {
         };
         if (acceptance.status === 'accepted') {
           externalFeedbackNumbers.delete(Number(issue.number));
+          acceptedFeedbackNumbers.add(Number(issue.number));
           report.commands.accepted.push({
             issue: Number(issue.number),
             comment_id: commentId,
@@ -6010,6 +6051,7 @@ function executePlan(options = {}) {
           appendAction(report, { type: 'feedback_acceptance_accepted', ...acceptanceAction });
         } else if (acceptance.status === 'noop') {
           externalFeedbackNumbers.delete(Number(issue.number));
+          acceptedFeedbackNumbers.add(Number(issue.number));
           processedInThisRun.add(commentId);
           report.external_feedback.acceptance.accepted.push(acceptanceAction);
           appendAction(report, { type: 'feedback_acceptance_noop', ...acceptanceAction });
@@ -6036,7 +6078,11 @@ function executePlan(options = {}) {
         continue;
       }
       const authorized = isCommandAuthorized(association, policy.consume.command_users);
-      if (externalFeedbackNumbers.has(Number(issue.number))) {
+      const externalDrop =
+        externalFeedbackNumbers.has(Number(issue.number)) &&
+        authorized &&
+        parsed.command === 'drop';
+      if (externalFeedbackNumbers.has(Number(issue.number)) && !externalDrop) {
         report.commands.ignored.push({
           issue: Number(issue.number),
           comment_id: commentId,
@@ -6281,6 +6327,7 @@ function executePlan(options = {}) {
           );
         }
       } else if (parsed.command === 'drop') {
+        droppedIssues.add(Number(issue.number));
         if (applied) {
           github.close(issue.number, 'not planned');
           github.comment(
@@ -6899,6 +6946,229 @@ function executePlan(options = {}) {
 
     const reconciledMergedPr = mergedIssues.get(number) ?? null;
     const autoMergedPr = autoMergedIssues.get(number) ?? null;
+    if (acceptedFeedbackNumbers.has(number)) {
+      const feedbackState = sharedFeedbackAcceptance.evaluateAcceptedFeedbackChange({
+        issue,
+        comments: issue.comments ?? [],
+        options: {
+          viewerLogin,
+          trustedLogins: markerTrust.trustedLogins,
+          policy,
+        },
+      });
+      const issueOpen = String(issue.state ?? '').toUpperCase() === 'OPEN';
+      const localStatus = String(ticket.tracker_status ?? '').toLowerCase();
+      if (issueOpen) {
+        if (policy.consume.auto_merge && autoMergedPr) {
+          const completed = completeMergedIssue({
+            issue,
+            ticket,
+            prNumber: autoMergedPr,
+            source: 'merged_pr',
+          });
+          if (completed) continue;
+        }
+        if (feedbackState.changed) {
+          report.lifecycle.push({
+            type: 'external_feedback_change_conflict',
+            issue: number,
+            ticket_ref: ticket.ref,
+            action: 'warn_pause',
+            local_state: localStatus || null,
+            source_hash: feedbackState.current_source_hash,
+            applied: canMutateGitHub,
+          });
+          appendAction(report, {
+            type: 'external_feedback_change_conflict',
+            issue: number,
+            action: 'warn_pause',
+            applied: canMutateGitHub,
+          });
+          if (canMutateGitHub) {
+            if (!normalizedLabelSet(issue).has(INTERNAL_PAUSED_LABEL)) {
+              github.editIssue(number, { addLabels: [INTERNAL_PAUSED_LABEL] });
+            }
+            if (
+              !auditMarkerExists(
+                summary,
+                'external-feedback-change',
+                'source_hash',
+                feedbackState.current_source_hash,
+              )
+            ) {
+              github.comment(
+                number,
+                markerComment(
+                  'audit',
+                  {
+                    kind: 'external-feedback-change',
+                    issue: number,
+                    source_hash: feedbackState.current_source_hash,
+                    action: 'warn_pause',
+                  },
+                  [
+                    '### 已暂停：外部来源内容发生变化',
+                    '',
+                    '这个已接纳 issue 在接纳后被外部修改。Autopilot 保持本地工单正文、类型、风险、hitl、依赖与状态不变，并暂停后续自动处理。',
+                    '',
+                    '请维护者确认是否需要更新本地工单；确认后评论 `/bmad resume` 继续。',
+                  ].join('\n'),
+                ),
+              );
+            }
+          }
+          continue;
+        }
+        if (['done', 'dropped'].includes(localStatus)) {
+          report.lifecycle.push({
+            type: 'external_feedback_reopen_conflict',
+            issue: number,
+            ticket_ref: ticket.ref,
+            action: 'preserve_local',
+            local_state: localStatus,
+            applied: canMutateGitHub,
+          });
+          if (canMutateGitHub && !normalizedLabelSet(issue).has(INTERNAL_PAUSED_LABEL)) {
+            github.editIssue(number, { addLabels: [INTERNAL_PAUSED_LABEL] });
+            github.comment(
+              number,
+              markerComment(
+                'audit',
+                { kind: 'external-feedback-reopen', issue: number, local_state: localStatus },
+                [
+                  '### 外部来源重开未改写本地状态',
+                  '',
+                  '这个已接纳 issue 已被重新打开，但本地工单状态保持不变。请维护者显式确认后再恢复处理。',
+                ].join('\n'),
+              ),
+            );
+          }
+          continue;
+        }
+        // Accepted external tickets keep the local tree as source of truth. Remote label,
+        // assignee and body edits never flow back into local frontmatter or body.
+        continue;
+      }
+
+      const reason = String(issue.stateReason ?? 'COMPLETED').toUpperCase();
+      if (['NOT_PLANNED', 'DUPLICATE'].includes(reason)) {
+        if (droppedIssues.has(number)) {
+          if (ticket.tracker_status !== 'dropped') {
+            mirrorItem.tracker_status = 'dropped';
+            addMirrorItem(containerPath, mirrorItem);
+          }
+          const remove = [
+            ...new Set([
+              ...statusLabelsOn(issue, statusLabels),
+              ...issueLabels(issue).filter((label) => INTERNAL_LABELS.has(label.toLowerCase())),
+            ]),
+          ];
+          if (remove.length && canMutateGitHub) github.editIssue(number, { removeLabels: remove });
+          report.lifecycle.push({
+            type: 'not_planned_close',
+            issue: number,
+            ticket_ref: ticket.ref,
+            explicit_drop: true,
+            external_feedback: true,
+            applied: canMutateGitHub,
+          });
+          report.cleanup_suggestions.push({
+            issue: number,
+            ref: ticket.ref,
+            branches: branchPatterns(ticket),
+            reason: 'dropped',
+          });
+        } else {
+          report.lifecycle.push({
+            type: 'external_feedback_close_conflict',
+            issue: number,
+            ticket_ref: ticket.ref,
+            action: 'preserve_local',
+            local_state: localStatus || null,
+            state_reason: reason,
+            applied: false,
+          });
+        }
+        continue;
+      }
+
+      let mergedPr = autoMergedPr ?? reconciledMergedPr;
+      if (!mergedPr) {
+        try {
+          mergedPr = github.mergedPrForIssue(number);
+        } catch {
+          mergedPr = null;
+        }
+      }
+      const explicitAccept = acceptedIssues.has(number) || summary.accepted;
+      const alreadyDone = ticket.tracker_status === 'done';
+      if (mergedPr || explicitAccept) {
+        if (!alreadyDone) {
+          mirrorItem.tracker_status = 'done';
+          addMirrorItem(containerPath, mirrorItem);
+        }
+        const remove = statusLabelsOn(issue, statusLabels);
+        if (remove.length && canMutateGitHub) github.editIssue(number, { removeLabels: remove });
+        report.lifecycle.push({
+          type: 'completed_close',
+          issue: number,
+          ticket_ref: ticket.ref,
+          merged_pr: mergedPr ? Number(mergedPr) : null,
+          accepted: Boolean(explicitAccept),
+          external_feedback: true,
+          ...(alreadyDone && !mergedPr && !explicitAccept ? { already_synced: true } : {}),
+          applied: canMutateGitHub,
+        });
+        if (!alreadyDone) {
+          report.cleanup_suggestions.push({
+            issue: number,
+            ref: ticket.ref,
+            branches: branchPatterns(ticket),
+            reason: 'done',
+          });
+        }
+      } else if (alreadyDone) {
+        report.lifecycle.push({
+          type: 'completed_close',
+          issue: number,
+          ticket_ref: ticket.ref,
+          merged_pr: null,
+          accepted: false,
+          external_feedback: true,
+          already_synced: true,
+          applied: false,
+        });
+      } else {
+        report.lifecycle.push({
+          type: 'unmerged_close',
+          issue: number,
+          ticket_ref: ticket.ref,
+          action: 'warn_pause',
+          external_feedback: true,
+          applied: canMutateGitHub,
+        });
+        if (canMutateGitHub) {
+          github.editIssue(number, { addLabels: [INTERNAL_PAUSED_LABEL] });
+          if (!auditMarkerExists(summary, 'unmerged-close', 'issue', number)) {
+            github.comment(
+              number,
+              markerComment(
+                'audit',
+                { kind: 'unmerged-close', issue: number },
+                [
+                  '### 需要确认关闭结果',
+                  '',
+                  '这个已接纳的外部反馈 issue 以“已完成”关闭，但没有找到已合并的 PR，因此本地工单状态保持不变。',
+                  '',
+                  '如果这是预期结果，请维护者评论 `/bmad accept` 接受这次关闭；否则请重新打开 issue，或先合并对应 PR。',
+                ].join('\n'),
+              ),
+            );
+          }
+        }
+      }
+      continue;
+    }
     if (policy.consume.auto_merge && autoMergedPr && String(issue.state).toUpperCase() === 'OPEN') {
       const completed = completeMergedIssue({
         issue,
@@ -7925,6 +8195,13 @@ function executePlan(options = {}) {
   }
 
   report.epics_complete = findEpicCompletion(rows, newlyFinished);
+  if (report.external_feedback?.metrics) {
+    report.external_feedback.metrics.okr8 = sharedFeedbackAcceptance.buildOkr8Metrics({
+      acceptance: report.external_feedback.acceptance,
+      externalFeedback: report.external_feedback,
+      lifecycle: report.lifecycle,
+    });
+  }
   report.cleanup_suggestions = [
     ...new Map(
       report.cleanup_suggestions.map((item) => [

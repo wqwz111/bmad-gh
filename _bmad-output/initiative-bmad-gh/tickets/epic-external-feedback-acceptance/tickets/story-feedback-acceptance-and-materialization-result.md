@@ -1,6 +1,6 @@
 ---
 title: "显式接纳闸门与分类型事务性落地"
-type: story
+type: feature
 ticket: 1
 created: '2026-12-28'
 status: built
@@ -12,6 +12,8 @@ review_source: direct-self-review
 ---
 
 # 显式接纳闸门与分类型事务性落地
+
+覆盖需求 E08-REQ-01、E08-REQ-02、E08-REQ-03、E08-REQ-04，约束 INV-5、INV-7、INV-8，推进 OKR-8。
 
 ## Summary
 

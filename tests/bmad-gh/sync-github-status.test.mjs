@@ -379,6 +379,66 @@ describe('planSync', () => {
     expect(plan.synced[0]).toMatchObject({ from: 'done', to: 'in-progress' });
   });
 
+  it('keeps accepted external feedback local state unchanged on remote label edits and reopens', () => {
+    const openEdit = planSync(
+      [ticket({ accepted_feedback: true })],
+      issuesOf(openIssue(11, 'in-progress')),
+      options(),
+    );
+    expect(openEdit.mirror.size).toBe(0);
+    expect(openEdit.synced).toEqual([]);
+
+    const reopened = planSync(
+      [ticket({ accepted_feedback: true, tracker_status: 'done', state: 'done' })],
+      issuesOf(openIssue(11, 'backlog')),
+      options(),
+    );
+    expect(reopened.mirror.size).toBe(0);
+    expect(reopened.needsDecision).toEqual([
+      {
+        ref: '1.1',
+        title: 'Add to cart',
+        tracker_id: '11',
+        reason: 'external_feedback_reopen_conflict',
+      },
+    ]);
+  });
+
+  it('requires merged PR or explicit acceptance before completing accepted external feedback', () => {
+    const notPlanned = planSync(
+      [ticket({ accepted_feedback: true })],
+      issuesOf(closedIssue(11, 'NOT_PLANNED')),
+      options(),
+    );
+    expect(notPlanned.mirror.size).toBe(0);
+    expect(notPlanned.needsDecision[0]).toMatchObject({
+      reason: 'external_feedback_not_planned_close',
+    });
+
+    const unmerged = planSync(
+      [ticket({ accepted_feedback: true, tracker_status: 'review' })],
+      issuesOf(closedIssue(11, 'COMPLETED', 'review')),
+      options({ mergedPrFor: () => null }),
+    );
+    expect(unmerged.mirror.size).toBe(0);
+    expect(unmerged.needsDecision[0]).toMatchObject({ reason: 'external_feedback_unmerged_close' });
+
+    const accepted = planSync(
+      [ticket({ accepted_feedback: true, tracker_status: 'review' })],
+      issuesOf(closedIssue(11, 'COMPLETED', 'review')),
+      options({ mergedPrFor: () => null, accepted: new Set([11]) }),
+    );
+    expect(accepted.synced[0]).toMatchObject({ to: 'done', pr: 'manual-close' });
+
+    const merged = planSync(
+      [ticket({ accepted_feedback: true, tracker_status: 'review' })],
+      issuesOf(closedIssue(11, 'COMPLETED', 'review')),
+      options({ mergedPrFor: () => '42' }),
+    );
+    expect(merged.synced[0]).toMatchObject({ to: 'done', pr: '42' });
+    expect(merged.labelRemovals).toEqual([{ number: 11, labels: ['review'] }]);
+  });
+
   it('skips unpublished tickets and reports issues that no longer exist', () => {
     const plan = planSync(
       [ticket({ tracker_id: '' }), ticket({ ref: '1.2', tracker_id: '99' })],

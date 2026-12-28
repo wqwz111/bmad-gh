@@ -320,6 +320,45 @@ function issueContentHash(issue) {
     .digest('hex');
 }
 
+function feedbackSourceHash(issue, comments = []) {
+  const normalize = (value) => String(value ?? '').replace(/\r\n?/g, '\n');
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        title: normalize(issue.title),
+        body: normalize(issue.body),
+        comments: comments.map((comment) =>
+          normalize(typeof comment === 'string' ? comment : comment?.body),
+        ),
+      }),
+    )
+    .digest('hex');
+}
+
+function acceptedFeedbackComment(issue, sourceHash, ticketRef = '1.1') {
+  return botComment(
+    9000 + Number(issue.number),
+    [
+      marker('feedback', {
+        version: 1,
+        issue: issue.number,
+        external: true,
+        accepted: true,
+        template_id: 'bug',
+        source_hash: sourceHash,
+        ticket_ref: ticketRef,
+      }),
+      `<!-- bmad-gh-feedback:accept ${JSON.stringify({
+        source_issue: issue.number,
+        requested_type: 'bug',
+        source_hash: sourceHash,
+        ticket_ref: ticketRef,
+        accepted_at: NOW,
+      })} -->`,
+    ].join('\n'),
+  );
+}
+
 function visibleComment(body) {
   return String(body ?? '')
     .replace(/<!--[\s\S]*?-->/g, '')
@@ -5040,6 +5079,252 @@ describe('autopilot CLI boundary', () => {
           markerData(comment.body, 'feedback')?.accepted === false,
       ),
     ).toHaveLength(0);
+  });
+
+  it('keeps accepted external ticket content and labels isolated from external edits and pauses', () => {
+    const issue = openIssue(141, {
+      title: 'Accepted external feedback',
+      body: bugFormBody(),
+      author: { login: 'external-user' },
+      authorAssociation: 'NONE',
+      labels: [{ name: 'bug' }, { name: 'backlog' }],
+    });
+    const sourceHash = feedbackSourceHash(issue, []);
+    issue.comments = [acceptedFeedbackComment(issue, sourceHash)];
+    const fixture = makeFixture({
+      policyOverrides: { mode: 'auto', intake: typedIntake(), external_feedback: feedbackPolicy() },
+      issues: [issue],
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-accepted-feedback.md',
+          title: 'Accepted external feedback',
+          tracker_id: '141',
+          tracker_status: 'backlog',
+          assignee: '',
+          state: 'backlog',
+        },
+      ],
+    });
+    const cfg = fixture.readConfig();
+    cfg.issues[0].body += '\n\n### 环境 / 版本\nWindows 11 external edit';
+    writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
+    const result = fixture.run(['plan', '--now', NOW]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.lifecycle).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'external_feedback_change_conflict',
+          issue: 141,
+          action: 'warn_pause',
+          applied: true,
+        }),
+      ]),
+    );
+    expect(result.json.external_feedback.metrics.okr8).toMatchObject({
+      shared_contract: 'bmad-gh-feedback-acceptance-result/v1',
+      external_change_conflicts: 1,
+    });
+    expect(result.json.selected).toEqual([]);
+    const after = fixture.readConfig();
+    expect(after.issues[0].labels.map((label) => label.name)).toContain('autopilot:paused');
+    expect(after.tickets[0]).toMatchObject({
+      tracker_status: 'backlog',
+      assignee: '',
+    });
+    const audit = after.issues[0].comments.find((comment) =>
+      comment.body.includes('external-feedback-change'),
+    );
+    expect(audit).toBeTruthy();
+    expect(audit.body).not.toContain('Windows 11 external edit');
+  });
+
+  it('preserves accepted external state on unmerged close or reopen and completes only with merged PR', () => {
+    const mk = (state, stateReason, trackerStatus, mergedPrs = {}) => {
+      const issue = openIssue(142, {
+        title: 'Accepted external feedback',
+        body: bugFormBody(),
+        author: { login: 'external-user' },
+        authorAssociation: 'NONE',
+        labels: [{ name: 'bug' }, { name: trackerStatus === 'review' ? 'review' : 'backlog' }],
+        state,
+        stateReason,
+      });
+      const sourceHash = feedbackSourceHash({ ...issue, state: 'OPEN' }, []);
+      issue.comments = [acceptedFeedbackComment(issue, sourceHash)];
+      const fixture = makeFixture({
+        policyOverrides: {
+          mode: 'auto',
+          intake: typedIntake(),
+          external_feedback: feedbackPolicy(),
+        },
+        issues: [issue],
+        tickets: [
+          {
+            ref: '1.1',
+            file: 'story-accepted-feedback.md',
+            title: 'Accepted external feedback',
+            tracker_id: '142',
+            tracker_status: trackerStatus,
+            assignee: '',
+            state: trackerStatus,
+          },
+        ],
+      });
+      const cfg = fixture.readConfig();
+      cfg.mergedPrs = mergedPrs;
+      writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
+      return { fixture, result: fixture.run(['plan', '--now', NOW]) };
+    };
+
+    const notPlanned = mk('CLOSED', 'NOT_PLANNED', 'backlog');
+    expect(notPlanned.result.json.lifecycle).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'external_feedback_close_conflict',
+          issue: 142,
+          action: 'preserve_local',
+        }),
+      ]),
+    );
+    expect(notPlanned.fixture.readConfig().tickets[0].tracker_status).toBe('backlog');
+
+    const unmerged = mk('CLOSED', 'COMPLETED', 'review');
+    expect(unmerged.result.json.lifecycle).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'unmerged_close',
+          issue: 142,
+          external_feedback: true,
+        }),
+      ]),
+    );
+    expect(unmerged.fixture.readConfig().tickets[0].tracker_status).toBe('review');
+    expect(unmerged.result.json.sync.mirrors.some((item) => item.tracker_status === 'done')).toBe(
+      false,
+    );
+
+    const merged = mk('CLOSED', 'COMPLETED', 'review', { 142: 77 });
+    expect(merged.result.json.lifecycle).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'completed_close',
+          issue: 142,
+          merged_pr: 77,
+          external_feedback: true,
+        }),
+      ]),
+    );
+    expect(merged.fixture.readConfig().tickets[0].tracker_status).toBe('done');
+    expect(merged.result.json.sync.mirrors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ tracker_status: 'done' })]),
+    );
+
+    const reopened = mk('OPEN', null, 'done');
+    expect(reopened.result.json.lifecycle).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'external_feedback_reopen_conflict',
+          issue: 142,
+          action: 'preserve_local',
+        }),
+      ]),
+    );
+    expect(reopened.fixture.readConfig().tickets[0].tracker_status).toBe('done');
+    expect(reopened.result.json.sync.mirrors).toEqual([]);
+  });
+
+  it('records unaccepted close/drop without creating tickets or terminal feedback labels', () => {
+    const unreceived = openIssue(143, {
+      title: 'Unaccepted external feedback',
+      body: bugFormBody(),
+      author: { login: 'external-user' },
+      authorAssociation: 'NONE',
+      labels: [{ name: 'feedback:new' }],
+      state: 'CLOSED',
+      stateReason: 'NOT_PLANNED',
+    });
+    unreceived.comments = [
+      botComment(
+        1430,
+        marker('feedback', {
+          version: 1,
+          issue: 143,
+          external: true,
+          accepted: false,
+          template_id: 'bug',
+          source_hash: 'closed',
+        }),
+      ),
+    ];
+    const closedFixture = makeFixture({
+      policyOverrides: { mode: 'auto', intake: typedIntake(), external_feedback: feedbackPolicy() },
+      issues: [unreceived],
+      tickets: [],
+    });
+    const closed = closedFixture.run(['plan', '--now', NOW]);
+    expect(closed.status, closed.stderr).toBe(0);
+    expect(closed.json.external_feedback.closed_unaccepted).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ issue: 143, state_reason: 'NOT_PLANNED', action: 'no_ticket' }),
+      ]),
+    );
+    expect(closed.json.external_feedback.metrics.okr8).toMatchObject({
+      closed_unaccepted: 1,
+    });
+    expect(closedFixture.readConfig().tickets).toEqual([]);
+    expect(
+      closedFixture
+        .readConfig()
+        .issues[0].labels.some((label) =>
+          ['feedback:rejected', 'feedback:duplicate', 'feedback:accepted'].includes(label.name),
+        ),
+    ).toBe(false);
+
+    const dropped = openIssue(144, {
+      title: 'Drop unaccepted external feedback',
+      body: bugFormBody(),
+      author: { login: 'external-user' },
+      authorAssociation: 'NONE',
+      labels: [{ name: 'feedback:new' }],
+    });
+    dropped.comments = [
+      botComment(
+        1440,
+        marker('feedback', {
+          version: 1,
+          issue: 144,
+          external: true,
+          accepted: false,
+          template_id: 'bug',
+          source_hash: 'open',
+        }),
+      ),
+      {
+        id: 1441,
+        body: '/bmad drop',
+        author: { login: 'maintainer' },
+        authorAssociation: 'OWNER',
+        createdAt: '2026-12-24T18:50:00Z',
+      },
+    ];
+    const dropFixture = makeFixture({
+      policyOverrides: { mode: 'auto', intake: typedIntake(), external_feedback: feedbackPolicy() },
+      issues: [dropped],
+      tickets: [],
+    });
+    const drop = dropFixture.run(['plan', '--now', NOW]);
+    expect(drop.status, drop.stderr).toBe(0);
+    expect(drop.json.external_feedback.analysis_candidates).toContain(144);
+    expect(drop.json.commands.accepted).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ issue: 144, command: 'drop', argument: null }),
+      ]),
+    );
+    const afterDrop = dropFixture.readConfig();
+    expect(afterDrop.tickets).toEqual([]);
+    expect(afterDrop.issues[0]).toMatchObject({ state: 'CLOSED', stateReason: 'NOT_PLANNED' });
+    expect(afterDrop.issues[0].labels).toEqual([{ name: 'feedback:new' }]);
   });
 
   it('counts existing marker-backed feedback under the current issue author login', () => {

@@ -281,9 +281,52 @@ describe('planIssueContentSync', () => {
     expect(missing.action).toBe('conflict');
     expect(missing.conflict.code).toBe('baseline_missing');
   });
+
+  it('keeps an accepted external source issue isolated until an explicit override', () => {
+    const snapshot = MODULE.contentSnapshot(base.title, base.body);
+    const isolated = MODULE.planIssueContentSync({
+      local: changedLocal,
+      remote: base,
+      baseline: snapshot,
+      externalSource: true,
+    });
+    expect(isolated.action).toBe('conflict');
+    expect(isolated.conflict.code).toBe('external_feedback_source_isolated');
+
+    const explicit = MODULE.planIssueContentSync({
+      local: changedLocal,
+      remote: base,
+      baseline: snapshot,
+      externalSource: true,
+      allowExternalUpdate: true,
+    });
+    expect(explicit.action).toBe('update');
+  });
 });
 
 describe('sync-issue-content CLI', () => {
+  it('detects accepted external feedback leaves and requires an explicit update override', () => {
+    const fx = fixture();
+    writeFileSync(
+      fx.storyFile,
+      readFileSync(fx.storyFile, 'utf8').replace('---\n', '---\nfeedback_accepted: true\n'),
+    );
+    const isolated = runCli(fx, ['--ticket', '1.1']);
+    expect(isolated.status).toBe(1);
+    expect(isolated.json.items[0]).toMatchObject({
+      action: 'conflict',
+      conflict: { code: 'external_feedback_source_isolated' },
+    });
+    expect(calls(fx.ghLogPath).some((call) => call[0] === 'issue' && call[1] === 'edit')).toBe(
+      false,
+    );
+
+    const explicit = runCli(fx, ['--ticket', '1.1', '--allow-external-update']);
+    expect(explicit.status, explicit.stderr).toBe(0);
+    expect(explicit.json.ok).toBe(true);
+    expect(explicit.json.items[0].conflict).toBeNull();
+  });
+
   it('records a baseline, previews with dry-run, then writes the exact tickets.py body to the external store repo', () => {
     const fx = fixture();
     const initial = runCli(fx, ['--ticket', '1.1']);

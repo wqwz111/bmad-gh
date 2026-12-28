@@ -42,7 +42,7 @@ const ISSUE_NOT_FOUND =
   /could not resolve to an issue|issue (?:#?\d+ )?(?:not found|could not be found)|no issues? match/i;
 const USAGE = `Usage:
   node sync-issue-content.mjs [--dry-run] [--check] [--container DIR] [--ticket REF]
-       [--project-root DIR] [--state-file FILE]
+       [--project-root DIR] [--state-file FILE] [--allow-external-update]
 
 Default mode applies safe updates. --dry-run previews without writing. --check never writes and
 exits 1 when updates or conflicts remain. Conflicts: remote_edited, both_changed, baseline_missing.`;
@@ -63,7 +63,13 @@ function snapshotOf(value) {
  * A baseline is the last successfully synchronized content hash. Without one, identical content
  * is safe (the baseline can be recorded), while different content is a fail-closed conflict.
  */
-export function planIssueContentSync({ local, remote, baseline = null }) {
+export function planIssueContentSync({
+  local,
+  remote,
+  baseline = null,
+  externalSource = false,
+  allowExternalUpdate = false,
+}) {
   const localSnapshot = snapshotOf(local);
   const remoteSnapshot = snapshotOf(remote);
   const baselineSnapshot =
@@ -80,6 +86,17 @@ export function planIssueContentSync({ local, remote, baseline = null }) {
     baseline_needs_update:
       !baselineSnapshot || baselineSnapshot.content_sha256 !== localSnapshot.content_sha256,
   };
+  if (externalSource && !allowExternalUpdate) {
+    return {
+      ...base,
+      action: 'conflict',
+      conflict: {
+        code: 'external_feedback_source_isolated',
+        message:
+          'Accepted external feedback keeps the original GitHub issue as a source record; explicit --allow-external-update is required to write local ticket content back.',
+      },
+    };
+  }
   if (localSnapshot.content_sha256 === remoteSnapshot.content_sha256) {
     return {
       ...base,
@@ -132,7 +149,7 @@ export function planIssueContentSync({ local, remote, baseline = null }) {
 }
 
 function parseOptions(argv) {
-  const booleans = new Set(['--dry-run', '--check', '--help', '-h']);
+  const booleans = new Set(['--dry-run', '--check', '--help', '-h', '--allow-external-update']);
   const values = new Set(['--ticket', '--container', '--project-root', '--state-file']);
   const options = { dryRun: false, check: false, help: false };
   for (let i = 0; i < argv.length; i += 1) {
@@ -140,6 +157,7 @@ function parseOptions(argv) {
     if (booleans.has(arg)) {
       if (arg === '--help' || arg === '-h') options.help = true;
       else if (arg === '--dry-run') options.dryRun = true;
+      else if (arg === '--allow-external-update') options.allowExternalUpdate = true;
       else options.check = true;
       continue;
     }
@@ -338,6 +356,15 @@ export async function runContentSync(argv, { cwd = process.cwd() } = {}) {
       ticket,
     });
     target.content = content;
+    let externalSource = false;
+    try {
+      const leafText = readFileSync(content.file, 'utf-8');
+      externalSource =
+        /^feedback_accepted:\s*true\s*$/m.test(leafText) ||
+        leafText.includes('bmad-gh-feedback:accept ');
+    } catch {
+      externalSource = false;
+    }
     let remoteField = '';
     try {
       remoteField = frontmatterStringField(readFileSync(content.file, 'utf-8'), 'remote');
@@ -373,7 +400,13 @@ export async function runContentSync(argv, { cwd = process.cwd() } = {}) {
       continue;
     }
     const baseline = state.issues[key] ?? null;
-    const plan = planIssueContentSync({ local: content, remote, baseline });
+    const plan = planIssueContentSync({
+      local: content,
+      remote,
+      baseline,
+      externalSource,
+      allowExternalUpdate: options.allowExternalUpdate === true,
+    });
     const item = {
       ref,
       tracker_id: String(number),

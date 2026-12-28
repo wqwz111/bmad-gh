@@ -2756,7 +2756,7 @@ export function planFeedbackProposalWriteback(options = {}) {
   const sameKeyValid = parsed.entries.find(
     (entry) => entry.dedupe_key === incomingKey && entry.valid,
   );
-  if (sameKeyValid) {
+  if (sameKeyValid && options.forceNewProposal !== true) {
     return {
       ...base,
       ok: true,
