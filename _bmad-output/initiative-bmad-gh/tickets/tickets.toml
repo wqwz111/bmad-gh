@@ -45,3 +45,20 @@ title = "受控 GitHub 同步与编排交接"
 description = "以安全正文同步、共享原子 CLI、显式副作用所有权和手动 PR CI 反馈，补齐非 Autopilot 交付闭环并统一 GitHub/CI 语义。"
 covers = ["CAP-6"]
 okrs = ["OKR-6"]
+
+[[epic]]
+id = 7
+slug = "epic-external-idea-intake"
+title = "外部想法安全摄入与可审计提案"
+description = "以受控 Issue Forms、不可信数据边界、确定性分类去重与幂等简体中文提案，让维护者安全发现和评估无写权限用户提交的外部想法，未接纳前不创建工作单或进入消费队列。"
+covers = ["CAP-7"]
+okrs = ["OKR-7"]
+
+[[epic]]
+id = 8
+slug = "epic-external-idea-acceptance"
+title = "外部想法显式接纳与可执行工单闭环"
+description = "以可验证的维护者显式接纳动作事务性创建 refined 工单、映射既有 issue 并隔离外部变更，让 Autopilot 与人工 BMAD 共享同一可执行闭环。"
+covers = ["CAP-8"]
+okrs = ["OKR-8"]
+after = [{ epic = 7, needs = "可信提案、去重与未接纳隔离契约" }]

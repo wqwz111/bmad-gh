@@ -4,7 +4,7 @@ type: initiative
 title: "bmad-gh 插件持续演进"
 parent: ""
 covers: []
-okrs: ["OKR-1", "OKR-2", "OKR-3", "OKR-4", "OKR-5", "OKR-6"]
+okrs: ["OKR-1", "OKR-2", "OKR-3", "OKR-4", "OKR-5", "OKR-6", "OKR-7", "OKR-8"]
 sources: []
 companions: []
 after: []
@@ -15,11 +15,11 @@ risk: high
 
 ## Description
 
-本 initiative 将 bmad-gh 从可用的 BMAD v7 插件推进为具备多宿主兼容验证、可靠 GitHub 同步和可重复发布运营能力的模块。范围覆盖当前 Codex、OpenCode v2 与 BMAD 模块入口，不引入 BMAD v7 之外的兼容承诺。
+本 initiative 将 bmad-gh 从可用的 BMAD v7 插件推进为具备多宿主兼容验证、可靠 GitHub 同步和可重复发布运营能力的模块，并扩展受控的外部想法入口，使无写权限用户提交的 GitHub Issue 经安全提案与维护者显式接纳后进入同一工单树。范围覆盖当前 Codex、OpenCode v2 与 BMAD 模块入口，不引入 BMAD v7 之外的兼容承诺。
 
 ## Outcome
 
-维护者能够在每次变更中自动证明现有宿主技能注册保持可用，并以统一门禁可靠地同步工单状态和准备 0.2.0 发布。
+维护者能够在每次变更中自动证明现有宿主技能注册保持可用，以统一门禁可靠地同步工单状态和准备 0.2.0 发布，并在不可信外部内容与既有交付流程之间保持隔离，把经显式接纳的外部想法转化为可执行工单。
 
 ## OKRs
 
@@ -31,6 +31,8 @@ risk: high
 | OKR-4 | Autopilot 自动合并闭环可靠性 | PR #24 CI 绿灯后没有新的 plan；自动合并后的 issue #5/#22 保持 OPEN，工单停在 `review` | PR 打开与 CI 完成后可靠触发 plan；受控自动合并后关联 issue 关闭且工单在同一运行回写 `done` | 仓库关闭自动关闭设置、长 consume 占用或关闭中断后，下一轮 plan 仍能幂等补齐 | 触发、互斥、关闭与回写边界均由真实行为测试覆盖，且不扩大 plan token 权限 | plan/consume report、fake GitHub 边界测试与工作流契约 | epic-autopilot-lifecycle |
 | OKR-5 | Autopilot 长任务执行与失败恢复的可靠性 | implement 与 review 共享 120 分钟预算，review 被提前截断且超时后丢失全部现场，同时执行两轮完整多代理评审 | 两阶段各有独立且受租约约束的预算，超时与完成时间准确，失败现场保存到隔离恢复分支并由下一轮继续 | 单次独立多代理评审仍启用，恢复严格遵守路径与密钥边界，租约释放和重试幂等均有真实边界证明 | consume 报告、失败标记、恢复分支和端到端 fake Codex/Git/GitHub 测试 | epic-autopilot-runtime-reliability |
 | OKR-6 | GitHub 受控同步、原子 CLI 与外部编排交接的可靠性 | 本地工单修订无法安全回写 issue 正文；缺少共享原子 CLI；Story Build 无显式交接边界；手动 Story 流程无 PR CI 状态入口 | C1–C4 以显式 dry-run、冲突检测、共享模块和结构化输出落地，手动 PR 检查不把 `no-checks` 当绿灯 | skills、Autopilot、C1/C2/C4 全部复用同一 GitHub/CI 语义，外部编排器可只接管约定副作用，失败摘要可安全反馈到下一轮 | 共享 CLI、Autopilot 与手动入口的 fake GitHub/真实临时 Git 测试、BMAD/仓库检查和文档一致性 | epic-github-sync-control |
+| OKR-7 | 外部想法入口、未接纳隔离与提案可审计性 | 无写权限外部用户只能提交普通 GitHub Issue，缺少受控入口、未接纳隔离、分类去重或可审计中文提案 | Issue Forms、来源/限额与未接纳隔离生效，Autopilot 与人工路径均生成可读简体中文提案 | 确定性分类、去重、风险/依赖/归属建议可重复执行且不覆盖人工编辑 | 全程无模型/密钥暴露，observe/dry-run 零写入，滥用与失败路径全部 fail-closed，旧 intake/triage 语义不变 | Autopilot plan/CLI 报告、fake GitHub 与真实临时工单树测试、提案 marker、`tickets.py status/trace` | epic-external-idea-intake |
+| OKR-8 | 外部想法显式接纳到可执行工单的闭环可靠性 | 缺授权接纳闸门、工单树落地、issue 映射与外部变更隔离，人工与 Autopilot 无共享语义 | 默认 OWNER/MEMBER 或配置允许的维护者显式接纳，未授权/歧义/失败 fail-closed，产出 refined 工单与 tracker 映射 | 独立 backlog 与现有 epic 归属、父子/blocked-by/标签/状态镜像、双路径共享核心、重复与并发接纳幂等 | 外部编辑/关闭/重开不静默改写本地工单，策略模板默认关闭或 observe，迁移兼容、最小权限与真实边界测试通过 | 接纳审计 marker 与工单 Notes、GitHub issue/label/blocked-by 校验、CLI 并发/回滚测试、全量检查与 trace | epic-external-idea-acceptance |
 
 ## Capabilities
 
@@ -42,6 +44,8 @@ risk: high
 | CAP-4 | Autopilot 自动合并生命周期：以可靠触发、短暂 plan 互斥和合并后同运行回写完成受控交付闭环 | epic-autopilot-lifecycle | OKR-4 |
 | CAP-5 | Autopilot 长任务执行与失败恢复：以独立阶段预算、准确审计时间和受控 WIP 恢复避免复杂工单重复从零执行 | epic-autopilot-runtime-reliability | OKR-5 |
 | CAP-6 | 受控 GitHub 同步与编排交接：以安全正文同步、共享原子 CLI、显式副作用所有权和手动 PR CI 反馈补齐非 Autopilot 交付闭环 | epic-github-sync-control | OKR-6 |
+| CAP-7 | 外部想法安全入口与可审计提案：以受控 Issue Forms、不可信数据边界、限额与确定性分析/去重，产出幂等且不覆盖人工编辑的简体中文提案 | epic-external-idea-intake | OKR-7 |
+| CAP-8 | 外部想法显式接纳与可执行工单闭环：以可验证维护者动作触发事务性工单落地、协作镜像、消费隔离、外部变更隔离和保守分发 | epic-external-idea-acceptance | OKR-8 |
 
 ## Invariants
 
@@ -52,6 +56,8 @@ risk: high
 - **INV-5 — 显式授权与最小暴露：** Autopilot 分诊 shall 仅在显式 opt-in、作者权限与确定性规则同时满足时修改 issue 或建立工单；模型密钥不得进入 plan 或不可信 issue 执行路径，推送密钥只允许进入 plan/sync checkout 认证，不得进入 plan/consume 引擎进程环境、Codex 子进程或 artifact。
 - **INV-6 — 恢复现场隔离：** Autopilot 保存失败或超时工作现场时 shall 只写入独立恢复分支，不推送未验证改动到工单 PR 分支或 `main`；恢复内容 shall 遵守路径 guardrails，不得包含凭据、模型密钥或忽略文件。
 - **INV-7 — 共享 GitHub 语义：** bmad-gh skills、Autopilot、外部编排器与手动 PR 检查 shall 复用同一 GitHub 原子模块和 CI 评估逻辑，不得维护两套检查状态、仓库解析或失败摘要语义。
+- **INV-8 — 外部想法不可信与显式接纳（延续 INV-5）：** 外部 GitHub Issue 的标题、正文、评论与表单字段 shall 始终作为不可信数据；IF 未获授权维护者通过可验证的显式动作接纳，THEN 系统 shall 不创建、修改或消费对应工单；模型与密钥 shall 不进入外部内容分析、接纳或不受信执行路径。
+- **INV-9 — 接纳后无静默改写：** 接纳后的外部编辑、关闭或重开 shall 不得静默修改本地工单的正文、类型、风险、hitl、依赖或状态；冲突 shall 被显式报告并等待维护者处理。
 
 ## Done when
 
@@ -61,7 +67,10 @@ risk: high
 - OKR-4 达到 Passable：PR 打开、CI 工作流完成与 schedule 均能触发自动合并评估；自动合并后关联 issue 显式关闭并在同一 plan 回写 `done`，且 plan 继续使用最小权限 `GITHUB_TOKEN`。
 - OKR-5 达到 Passable：implement 与 review 拥有独立且受租约约束的预算，超时和完成时间如实记录，失败现场在隔离恢复分支中保留且下一轮可继续，implement 不再重复完整评审，同时 review 仍执行真正的独立多代理评审。
 - OKR-6 达到 Passable：本地工单 title/body 仅经 `tickets.py body` 安全同步到 GitHub Issue，dry-run/check、远端编辑冲突与外部 issue store 均被覆盖；Story Build 支持显式 `ownership`/`stop_after` 并输出结构化副作用；共享原子 CLI 提供 5 个低风险动作；手动 PR CI 入口准确输出 `green|pending|failed|timeout|no-checks` 与安全失败摘要。
-- tickets.py trace 显示零未覆盖需求、OKR 与上下文；本地工单树的父子关系、blocked-by 与工单元数据保持一致。
+- OKR-7 达到 Passable：外部 Issue Forms、来源识别、未接纳隔离、限额与确定性简体中文提案在 Autopilot 与人工路径复用同一契约，超限/恶意/查询失败均 fail-closed，旧 `intake`/`triage` 行为不变。
+- OKR-8 达到 Passable：授权维护者显式接纳可事务性创建 refined `backlog` 或现有 epic 工单并完成 tracker/GitHub 映射，未授权/歧义/失败无部分可执行状态，接纳后的外部编辑、关闭与重开不静默改写本地工单。
+- 外部想法能力通过 `skills/` 分发且安装模板默认关闭或 `observe`；版本 bump、tag、release 与推送仍保留为维护者显式步骤。
+- `tickets.py trace` 显示零未覆盖需求、OKR、不变量与上下文；本地工单树的父子关系、blocked-by 与工单元数据保持一致。
 
 ## Boundaries
 
@@ -69,6 +78,8 @@ risk: high
 - Non-goal: 不引入新的生产宿主声明；参考适配器骨架只提供后续宿主接入的可测试基线。
 - Non-goal: 不改变对 BMAD v7.2.1+ 与 OpenCode v2 的支持边界，也不声明 BMAD v6 兼容。
 - Non-goal: 不在本 initiative 内实际创建 Deploy Key、修改 GitHub 规则集，或启用模型分诊。
+- Non-goal: 不在本 initiative 内启用模型辅助外部想法消化或接纳，也不向外部内容处理路径暴露模型、自动化或部署密钥。
+- Non-goal: 不修改 `_bmad/method/scripts/tickets.py` 的既有命令契约；通用外部想法能力通过 `skills/` 分发并组合既有命令。
 - Touch point: .opencode/plugins/bmad-gh.js — OpenCode v2 技能注册入口；owner: epic-host-compat。
 - Touch point: .github/scripts/bmad-story-sync.mjs — Story Sync 执行入口；owner: epic-sync-release。
 - Touch point: .github/workflows/bmad-gh-autopilot.yml 与 .github/workflows/bmad-story-sync.yml — 可选 Deploy Key 推送认证；owner: epic-sync-release。
@@ -79,12 +90,19 @@ risk: high
 - Touch point: skills/bmad-gh-github-ops/scripts/github-core.mjs 与 github-ops.mjs — 共享 GitHub 原子动作、仓库/PR head 校验与 CI 评估；owner: epic-github-sync-control。
 - Touch point: skills/bmad-gh-story-sync-content/scripts/sync-issue-content.mjs 与 skills/bmad-gh-story-pr-check/scripts/pr-check.mjs — 安全正文同步与手动 PR CI 入口；owner: epic-github-sync-control。
 - Touch point: skills/bmad-gh-story-build/SKILL.md 与 scripts/story-handoff.mjs — 外部编排器所有权/停止点与结构化副作用输出；owner: epic-github-sync-control。
+- Touch point: skills/bmad-gh-idea-intake/（规划新增）— 外部想法的共享确定性分析/接纳核心、Issue Forms 资产与人工 BMAD 入口；owner: epic-external-idea-intake、epic-external-idea-acceptance。
+- Touch point: skills/bmad-gh-autopilot/scripts/autopilot.mjs、.github/scripts/bmad-gh-autopilot.mjs、策略/工作流模板与 _bmad/custom/gh-autopilot.toml — 外部想法 plan 集成、限额、提案/接纳与安全边界；owner: epic-external-idea-intake、epic-external-idea-acceptance。
+- Touch point: skills/bmad-gh-story-init/SKILL.md、skills/bmad-gh-story-sync/、skills/bmad-gh-story-sync-content/ 与 skills/bmad-gh-story-build/SKILL.md — 接纳映射防重复、协作镜像与外部变更隔离；owner: epic-external-idea-acceptance。
+- Touch point: skills/bmod-bmad-gh/、README.md、docs/、tests/ 与 _bmad/method/scripts/tickets.py — 技能分发、迁移说明、契约兼容与全量验证；owner: epic-external-idea-intake、epic-external-idea-acceptance。
 
 ## References
 
 - architecture — docs/architecture.md, 宿主适配层
 - architecture — docs/architecture.md, 扩展新宿主
 - testing — docs/development/testing.md, Story Sync 本地 dry-run
+- reference — docs/reference/autopilot.md, Issue 类型映射与受控分诊
+- reference — docs/reference/configuration.md, Autopilot intake 与分支保护推送
+- guide — docs/guides/ticket-tree.md, 事实源与镜像的职责
 - governance — CONTRIBUTING.md, 版本号一致性与 0.x 语义化
 - governance — docs/development/review.md, BMAD review=high 适用场景
 
@@ -101,3 +119,7 @@ risk: high
 - Decision (2026-12-27): 新增 `epic-github-sync-control`（CAP-6 / OKR-6），将竞品分析确认吸收的 C1–C4 作为一个受控 GitHub 同步与编排交接 epic 交付；C5 暂不推进，C6 暂缓，C7/C8 明确排除。
 - Decision (2026-12-27): 上游 Sofia GitHub store 仅提供写回 `gh issue edit --body-file`，没有安全正文更新或冲突检测契约；C1 复用 `tickets.py body` 与 store 的 repo 解析，不另造正文格式器。
 - Decision (2026-12-27): C2 使用每次调用显式传入的 `ownership`/`stop_after`，不使用持久化 marker 或环境变量静默切换副作用；C3/C4 共享 `skills/bmad-gh-github-ops/scripts/github-core.mjs`。
+- Decision (2026-12-28): 新增 CAP-7/OKR-7/Epic 7 承接外部想法入口、未接纳隔离与可审计提案，新增 CAP-8/OKR-8/Epic 8 承接显式接纳、事务性工单落地、消费隔离与保守分发；不改写已完成 Epic 1–6 的需求与状态。
+- Decision (2026-12-28): 外部想法的自动分析、提案与接纳保持确定性，不在 Autopilot plan 或外部内容路径调用模型、注入模型密钥；通用能力放进规划新增的 `skills/bmad-gh-idea-intake`，Autopilot 安装逐字节一致的脚本副本复用同一实现。
+- Decision (2026-12-28): 未接纳的外部 issue 通过来源标签与门禁与既有 `intake`/`triage` 隔离；`/bmad accept` 既有语义保持不变，外部想法接纳使用独立显式动作，默认仅 `OWNER`/`MEMBER` 可执行。
+- Decision (2026-12-28): 接纳只在共享锁下事务性创建 refined 工单并镜像既有 issue；原始外部 issue 正文保留为来源记录，本地工单是事实源，外部后续编辑/关闭/重开不得静默改写本地工单。
