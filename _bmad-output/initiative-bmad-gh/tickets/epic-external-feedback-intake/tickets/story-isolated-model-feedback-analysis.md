@@ -14,7 +14,7 @@ hitl: true
 risk: high
 tracker_id: "51"
 remote: "https://github.com/wqwz111/bmad-gh/issues/51"
-tracker_status: in-progress
+tracker_status: done
 ---
 
 # 隔离只读模型运行、写回交接与双路径契约
