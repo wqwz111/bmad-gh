@@ -8,13 +8,13 @@ okrs: ["OKR-8"]
 invariants: ["INV-5", "INV-7", "INV-8"]
 context: ["_bmad/method/scripts/tickets.py", "skills/bmad-gh-autopilot/scripts/autopilot.mjs", ".github/scripts/bmad-gh-autopilot.mjs", "skills/bmad-gh-autopilot/assets/gh-autopilot.toml", "_bmad/custom/gh-autopilot.toml", "skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml", ".github/workflows/bmad-gh-autopilot.yml", "skills/bmad-gh-autopilot/SKILL.md", "skills/bmad-gh-story-init/SKILL.md", "skills/bmad-gh-story-sync-content/scripts/sync-issue-content.mjs", "skills/bmad-gh-github-ops/scripts/github-core.mjs", "docs/reference/autopilot.md", "docs/reference/configuration.md", "docs/guides/ticket-tree.md", "docs/development/testing.md", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/sync-github-status.test.mjs", "tests/bmad-gh/sync-issue-content.test.mjs", "tests/bmad-gh/skills.test.mjs"]
 after: []
-assignee: ""
+assignee: "wqwz111"
 refined: true
 hitl: true
 risk: high
 tracker_id: "47"
 remote: "https://github.com/wqwz111/bmad-gh/issues/47"
-tracker_status: backlog
+tracker_status: review
 ---
 
 # 显式接纳闸门与分类型事务性落地
