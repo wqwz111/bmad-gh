@@ -14,7 +14,7 @@ hitl: true
 risk: high
 tracker_id: "45"
 remote: "https://github.com/wqwz111/bmad-gh/issues/45"
-tracker_status: review
+tracker_status: done
 ---
 
 # 外部反馈表单、来源判定与未接纳隔离
