@@ -22,6 +22,7 @@ const RECORD = 'bmod-bmad-gh';
 const EXPECTED_SKILLS = [
   'bmod-bmad-gh',
   'bmad-gh-autopilot',
+  'bmad-gh-feedback-intake',
   'bmad-gh-github-ops',
   'bmad-gh-story-build',
   'bmad-gh-story-context',
@@ -715,7 +716,7 @@ describe('repository hygiene and host boundaries', () => {
       '## 快速开始',
       '### 首个验证命令',
       '## 调用方式',
-      '## 12 个 skill 一览',
+      '## 13 个 skill 一览',
       '## 工作流程',
       '## 文档导航',
       '(docs/README.md)',
@@ -735,6 +736,7 @@ describe('repository hygiene and host boundaries', () => {
       'bmad-gh-story-setup-ci',
       'bmad-gh-story-context',
       'bmad-gh-autopilot',
+      'bmad-gh-feedback-intake',
       'bmad-gh-story-setup-autopilot',
       '## 许可证',
       '## 参考工程',
@@ -761,7 +763,7 @@ describe('repository hygiene and host boundaries', () => {
       'Node.js](https://nodejs.org/) v22+',
       '[`uv`](https://docs.astral.sh/uv/)',
       'BMAD v7.2.1+',
-      '12 个成员 skill',
+      '13 个成员 skill',
       '`package.json` 的 `main`/`exports`',
       'OpenCode 仅支持 v2',
       'BMAD 仅支持 v7',
@@ -816,6 +818,10 @@ describe('repository hygiene and host boundaries', () => {
       'thorough',
       'deepseek-flash',
       'auto_merge',
+      '[external_feedback]',
+      'feedback:new',
+      'feedback-core.mjs',
+      'fail-closed',
     ]) {
       expect(autopilot, token).toContain(token);
     }
@@ -833,6 +839,12 @@ describe('repository hygiene and host boundaries', () => {
       '`--adopt-v2 <path> --dry-run`',
       '与 `--issue` 同用时',
       '`Closes <owner>/<repo>#N`',
+      'external_feedback',
+      'max_body_chars',
+      'max_comments',
+      'max_per_run',
+      'max_per_author_open',
+      '.github/ISSUE_TEMPLATE/',
     ]) {
       expect(configuration, token).toContain(token);
     }
@@ -1061,6 +1073,8 @@ describe('repository-native documentation', () => {
       '## 并行 worktree 开发',
       'modules.bmad-gh.worktree_root',
       '[GitHub 布局](#github-布局)',
+      'feedback:new',
+      '未接纳',
     ]) {
       expect(guide, token).toContain(token);
     }
@@ -1489,6 +1503,7 @@ describe('repository-native documentation', () => {
         '--dry-run',
         'autopilot-policy.test.mjs',
         'autopilot-engine.test.mjs',
+        'feedback-intake.test.mjs',
         'github-ops.test.mjs',
         'sync-issue-content.test.mjs',
         'story-handoff.test.mjs',
@@ -1504,6 +1519,8 @@ describe('repository-native documentation', () => {
         '上游引用',
         'Story Sync',
         'BMAD Autopilot',
+        'feedback:new',
+        '未接纳',
         'auto_merge',
         'CODEX_HOME',
         'review=medium',
@@ -1558,16 +1575,19 @@ describe('repository-native documentation', () => {
         '.github/workflows/ci.yml',
         '.github/workflows/bmad-story-sync.yml',
         'bmad-gh-autopilot',
+        'bmad-gh-feedback-intake',
         'bmad-gh-github-ops',
         'bmad-gh-story-sync-content',
         'bmad-gh-story-pr-check',
         'github-core.mjs',
+        'feedback-core.mjs',
         'story-handoff.mjs',
         'bmad-gh-autopilot.yml',
         '_bmad/custom/gh-autopilot.toml',
         'skills/bmad-gh-story-context/references/bmad-scenarios.md',
         'skills/bmad-gh-autopilot/references/autonomy-model.md',
         '受控无人值守',
+        'external_feedback',
         '扩展新宿主',
         'docs/guides/getting-started.md',
       ],

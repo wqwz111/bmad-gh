@@ -1,0 +1,35 @@
+name: 外部功能建议
+description: 提交产品、工作流或自动化改进建议。
+title: "[Feature]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交内容会作为未接纳外部反馈保存；在维护者显式接纳前不会创建或消费工单。
+        请勿包含凭据或要求自动执行的命令。
+  - type: textarea
+    id: problem
+    attributes:
+      label: 问题
+      description: 当前遇到了什么问题或缺口？
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: 建议方案
+      description: 你希望怎样改进？
+    validations:
+      required: true
+  - type: textarea
+    id: value
+    attributes:
+      label: 预期价值
+      description: 该建议带来的价值或影响。
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 替代方案
+      description: 可选的其他方案或权衡。

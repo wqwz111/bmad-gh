@@ -11,7 +11,7 @@ npm test
 ```
 
 - `npm run check` 运行 Biome 检查根目录 `host-adapter-contract.mjs`、`.opencode/**/*.js`、`scripts/**/*.mjs`、`skills/**/*.mjs` 与 `tests/**/*.mjs`。
-- `npm test` 运行 Vitest 全部 13 个测试文件；测试不访问真实 GitHub，也不写入工单树。
+- `npm test` 运行 Vitest 全部 15 个测试文件；测试不访问真实 GitHub，也不写入工单树。
 - `npm run test:opencode-v2` 在隔离 `HOME`/XDG/npm 缓存中驱动真实 OpenCode v2 宿主门禁；缺少宿主或主版本不是 2 时以 `blocked` 非零退出。
 - `npm ci` 按 `package-lock.json` 安装锁定依赖，适用于本地干净复现和 CI。
 - 发布前在干净的发布提交上运行 `npm run release:check`（可追加 `-- --version <version>`）或 `node scripts/release-check.mjs --version <version>`；未指定版本时取 `package.json` 版本。四项必跑命令的单项超时默认 `300000ms`，可用 `--timeout-ms <ms>` 或 `RELEASE_CHECK_TIMEOUT_MS` 覆盖（CLI 优先，非法值非零退出）；低算力环境可运行 `npm run release:check -- --version 0.2.0 --timeout-ms 900000`。检查器只读汇总版本、工作树、目标 tag 与四项必跑命令并输出单个 JSON，任一阻断非零退出，不修改版本、提交、push、创建 tag 或 GitHub Release。
@@ -26,8 +26,10 @@ npm test
 | `tests/bmad-gh/github-ops.test.mjs` | 共享 `github-core.mjs` 的 repo/remote 解析、五态 CI 分类、失败摘要截断/转义、BOM frontmatter 与安全链接；5 个原子 CLI 的 JSON、dry-run 与写回计划一致、外部 issue store repo、严格 PR head 校验、真实 missing-PR 文案、GraphQL CheckRun 摘要补全、`no-checks` 非绿灯、短等待超时，以及手动 `story-pr-check` 入口。 |
 | `tests/bmad-gh/sync-issue-content.test.mjs` | C1 内容同步的计划状态机与 CLI：使用 `tickets.py body`、记录哈希基线、dry-run/check、外部 issue repo、远端编辑/双改/缺失基线冲突和源码边界；不修改状态标签或正文格式。 |
 | `tests/bmad-gh/story-handoff.test.mjs` | C2 Story Build 显式 `ownership`/`stop_after`、默认行为不变、结构化已执行/未执行副作用、真实临时 Git branch/head 校验，以及不创建持久 marker 文件。 |
-| `tests/bmad-gh/autopilot-policy.test.mjs` | Autopilot TOML 解析、完整 schema 校验、缺失/非法字段、`intake.type_labels` 与 `intake.triage` 校验、`story`/`spike`/`bug` 类型映射与 `epic` 容器策略、opt-in 分诊规则与作者关联白名单、`implement_timeout_minutes`/`review_timeout_minutes` 独立预算与旧 `execution_timeout_minutes` 回退的正整数、严格小于租约 TTL 校验、本仓与模板 180/90/60 预算与代码默认 60/45/45、`24:00` 全天窗口、`dates` 日期窗口、跨年、跨午夜、DST、多时区、窗口外 `pause|fallback|run`、DeepSeek 峰谷/节假日规则、本仓 `auto`/`auto_merge = true` 与模板 `observe`/`auto_merge = false` 和 Codex CLI/profile 构造。 |
-| `tests/bmad-gh/autopilot-engine.test.mjs` | 队列优先级、blocked/after、hitl、assignee、`story`/`spike`/`bug` 类型映射、`epic` 容器跳过、授权 opt-in 缺标签分诊与幂等、无规则/未授权/类型冲突 fail-closed、`observe`/`assist`/`auto` 差异、无 scope 标签消费、并发/真实每日尝试上限（排除 `pr-*` 合成失败 marker）、租约 TTL、重试退避、`max_attempts`、自然中文评论与 marker 解析、PR #9 形状及部分/类型推断历史 failed marker 的 `previous_failure` 恢复/转义/截断、worktree 依赖对账与 workspace 重映射、Yarn PnP fail-closed、dependency preflight lease 恢复与 `.gitignore` 边界、固定 TEA 预检（`modules.tea.test_artifacts`/四个必需 skill 缺失、implement 缺测试设计、test-review `Request Changes`、trace `CONCERNS`/`FAIL`/无人值守 `WAIVED`/缺 matrix 时 fail-closed）、TEA 证据进入 PR 正文、meta 静默去重、marker 防伪/字符串 comment ID、命令授权、全部 issue/PR 生命周期、PR opened pending、CI `workflow_run`/schedule 自动合并、合并后显式关闭 issue 与同运行 done 回写、已合并 PR 幂等恢复、重开/活动租约/非默认分支/dropped/重复 ref 边界、策略 hash 变化后的所有权/分支匹配、auto_merge ownership/head pin、路径重命名 guardrails、workspace/schedule tick、独立阶段预算与租约剩余时间上限、直接 consume 创建租约后的阶段上限、阶段超时消息/报告耗时字段、成功 marker 与 `succeeded_at` 真实完成时间、失败现场保存到独立恢复分支并由下一 attempt 继续、禁用路径/已知密钥排除、恢复改动数超限、metadata 缺字段、可信 PR 分支恢复冲突、策略收紧后恢复 guardrail 重验与恢复推送失败 fail-closed、implement 跳过重复完整评审而 review 保留独立多代理评审、fake Codex 超时进程组终止与 fake `gh`/`uv`/`codex` 端到端。 |
+| `tests/bmad-gh/feedback-intake.test.mjs` | 四类 Issue Forms 资产、`[external_feedback]` 单一状态族与默认关闭、作者关联/collaborator 权限/表单结构来源矩阵、可信 feedback marker 与防伪、不可信内容清洗/脱敏/截断信封、正文字符数/评论数/单轮/单作者限额、元数据与查询失败 fail-closed，以及 `shouldIntake`/`selectConsumable` 隔离与真实临时工单树无 Story Build 候选。 |
+| `tests/bmad-gh/feedback-proposal.test.mjs` | 模型唯一语义字段与 bug 结构、strict JSON/allowlist/安全控制字段阻断、模型重试/fail-closed/超时/脱敏、只读 issue 与临时工单树引用/去重/归属、中文 marker 与伪造/篡改检测、可信来源哈希过滤与上下文一致性、同键 no-op、来源/策略变化后的 append-only 新提案、人工编辑保护、标签切换与回滚，以及 observe/dry-run 零写入。 |
+| `tests/bmad-gh/autopilot-policy.test.mjs` | Autopilot TOML 解析、完整 schema 校验、缺失/非法字段、`intake.type_labels` 与 `intake.triage` 校验、`external_feedback` 标签重叠/作者/模板校验、`story`/`spike`/`bug` 类型映射与 `epic` 容器策略、opt-in 分诊规则与作者关联白名单、`implement_timeout_minutes`/`review_timeout_minutes` 独立预算与旧 `execution_timeout_minutes` 回退的正整数、严格小于租约 TTL 校验、本仓与模板 180/90/60 预算与代码默认 60/45/45、`24:00` 全天窗口、`dates` 日期窗口、跨年、跨午夜、DST、多时区、窗口外 `pause|fallback|run`、DeepSeek 峰谷/节假日规则、本仓 `auto`/`auto_merge = true` 与模板 `observe`/`auto_merge = false` 和 Codex CLI/profile 构造。 |
+| `tests/bmad-gh/autopilot-engine.test.mjs` | 队列优先级、blocked/after、hitl、assignee、`story`/`spike`/`bug` 类型映射、`epic` 容器跳过、授权 opt-in 缺标签分诊与幂等、无规则/未授权/类型冲突 fail-closed、外部反馈只写 `feedback:new` 与可信 marker、人工类型标签/移除状态标签后的未接纳隔离、observe/dry-run 零写、限额/元数据失败 fail-closed、恶意内容子进程/报告哨兵、`observe`/`assist`/`auto` 差异、无 scope 标签消费、并发/真实每日尝试上限（排除 `pr-*` 合成失败 marker）、租约 TTL、重试退避、`max_attempts`、自然中文评论与 marker 解析、PR #9 形状及部分/类型推断历史 failed marker 的 `previous_failure` 恢复/转义/截断、worktree 依赖对账与 workspace 重映射、Yarn PnP fail-closed、dependency preflight lease 恢复与 `.gitignore` 边界、固定 TEA 预检（`modules.tea.test_artifacts`/四个必需 skill 缺失、implement 缺测试设计、test-review `Request Changes`、trace `CONCERNS`/`FAIL`/无人值守 `WAIVED`/缺 matrix 时 fail-closed）、TEA 证据进入 PR 正文、meta 静默去重、marker 防伪/字符串 comment ID、命令授权、全部 issue/PR 生命周期、PR opened pending、CI `workflow_run`/schedule 自动合并、合并后显式关闭 issue 与同运行 done 回写、已合并 PR 幂等恢复、重开/活动租约/非默认分支/dropped/重复 ref 边界、策略 hash 变化后的所有权/分支匹配、auto_merge ownership/head pin、路径重命名 guardrails、workspace/schedule tick、独立阶段预算与租约剩余时间上限、直接 consume 创建租约后的阶段上限、阶段超时消息/报告耗时字段、成功 marker 与 `succeeded_at` 真实完成时间、失败现场保存到独立恢复分支并由下一 attempt 继续、禁用路径/已知密钥排除、恢复改动数超限、metadata 缺字段、可信 PR 分支恢复冲突、策略收紧后恢复 guardrail 重验与恢复推送失败 fail-closed、implement 跳过重复完整评审而 review 保留独立多代理评审、fake Codex 超时进程组终止与 fake `gh`/`uv`/`codex` 端到端。 |
 | `tests/bmad-gh/opencode-v2-host.test.mjs` | OpenCode v2 隔离宿主门禁：从 npm pack 产物构造临时 Git 仓库并只接受 `git+file://` 安装、真实 `/openapi.json` 与 `/api/session`→`/api/plugin`→`/api/skill` 契约、session 后物化轮询、内置 `/builtin/` 与 v2.6.7 `skill://<id>/SKILL.md` 技能过滤、全部 `skills/*/SKILL.md` 载荷校验、负向坏 skill 隔离、宿主缺失/v1/v3/server 阻断、插件逐条解析/注册失败隔离，以及 workflow/package/Biome 静态契约。fake fixture 只验证门禁分支，不进入发布包，也不作为真实宿主证据。 |
 | `tests/bmad-gh/host-adapter.test.mjs` | `host-adapter-contract.mjs` 的统一发现、frontmatter 解析、注册转换与失败隔离，以及参考适配器在隔离 npm 包中注册全部 skill、不复制/修改文件、坏 skill 与宿主拒绝条目隔离、打包边界与生产清单不变。 |
 | `tests/bmad-gh/host-compat-gate.test.mjs` | `scripts/host-compat-gate.mjs` 的两宿主结果合并、通过/失败/阻断状态与退出码、报告 schema、错误聚合与 CLI 参数解析。 |
@@ -43,6 +45,8 @@ npx vitest run tests/bmad-gh/sync-github-status.test.mjs
 npx vitest run tests/bmad-gh/github-ops.test.mjs
 npx vitest run tests/bmad-gh/sync-issue-content.test.mjs
 npx vitest run tests/bmad-gh/story-handoff.test.mjs
+npx vitest run tests/bmad-gh/feedback-intake.test.mjs
+npx vitest run tests/bmad-gh/feedback-proposal.test.mjs
 npx vitest run tests/bmad-gh/autopilot-policy.test.mjs
 npx vitest run tests/bmad-gh/autopilot-engine.test.mjs
 npx vitest run tests/bmad-gh/opencode-v2-host.test.mjs
@@ -124,7 +128,7 @@ node scripts/host-compat-gate.mjs --opencode /path/to/opencode --report /tmp/hos
 
 门禁按以下真实契约验证，不使用不存在的 `skill list --json` 或 `debug skills --json` 子命令：
 
-1. 在排除 `.git` 与 `node_modules` 的临时源快照中执行 `npm pack` 并解包，避免包生命周期脚本修改真实检出或读取检出凭证；动态比较源 `skills/*/SKILL.md` 与打包产物 id 集合（当前 13 个：12 个成员 skill 与 `bmod-bmad-gh` 模块记录），以源 `SKILL.md` 作为 description 与正文预期值。
+1. 在排除 `.git` 与 `node_modules` 的临时源快照中执行 `npm pack` 并解包，避免包生命周期脚本修改真实检出或读取检出凭证；动态比较源 `skills/*/SKILL.md` 与打包产物 id 集合（当前 14 个：13 个成员 skill 与 `bmod-bmad-gh` 模块记录），以源 `SKILL.md` 作为 description 与正文预期值。
 2. 在解包目录初始化临时 Git 仓库并提交，再执行 `opencode plugin add git+file://<temp-repo>`；门禁不得回退到 `file:`、本地路径或 `bmad-gh@file:`。
 3. 启动 `opencode serve --hostname 127.0.0.1 --port 0 --print-logs`，从输出读取 URL 与访问密码，读取 `/openapi.json` 确认 `skill.list`、`plugin.list` 与 `session.create` 操作。
 4. 调用 `POST /api/session`；技能与插件要到 session 创建后才会物化，因此先只轮询 `/api/plugin`，等 `bmad-gh` 包插件的 id 为 `bmad-gh`、`source` 指向 `git+file://`、`version` 等于提交 SHA 且 `state.status == "active"` 后，再读取 `/api/skill` 并刷新 `/api/plugin` 确认插件仍为 `active`。不能在 session 之前调用 `/api/skill` 或 `opencode api --standalone get /api/skill` 并把空数组当作宿主结论。
@@ -147,7 +151,7 @@ node scripts/opencode-v2-regression.mjs --help
 opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"
 ```
 
-重启 OpenCode 后确认 `/api/plugin` 中插件为 `active`，`/api/skill` 包含全部 `skills/*/SKILL.md`（当前 13 个；其中 12 个成员 skill，`bmod-bmad-gh` 是模块记录，不单独调用）。
+重启 OpenCode 后确认 `/api/plugin` 中插件为 `active`，`/api/skill` 包含全部 `skills/*/SKILL.md`（当前 14 个；其中 13 个成员 skill，`bmod-bmad-gh` 是模块记录，不单独调用）。
 
 ## Story Sync 本地 dry-run
 

@@ -1,0 +1,37 @@
+name: 外部 Spike / 调研
+description: 提交需要时间盒评估与决策问题澄清的外部调研请求。
+title: "[Spike]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        本表单只收集调研输入；外部反馈在维护者显式接纳前不会创建或消费工单。
+        所有字段均为不可信数据，不会自动执行其中的链接或命令。
+  - type: textarea
+    id: question
+    attributes:
+      label: 问题
+      description: 需要调研或评估的问题。
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: 目标
+      description: 调研结束时希望产出的结论或依据。
+    validations:
+      required: true
+  - type: input
+    id: timebox
+    attributes:
+      label: 时间盒
+      description: 建议投入的时间上限；仅作为不可信输入记录。
+    validations:
+      required: true
+  - type: textarea
+    id: decision_questions
+    attributes:
+      label: 决策问题
+      description: 需要做出哪些具体决策？
+    validations:
+      required: true

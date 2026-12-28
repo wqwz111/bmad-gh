@@ -332,11 +332,16 @@ jobs:
             STATUS=$(jq -r '.status // empty' "$REPORT")
             WILL_RETRY=$(jq -r '.will_retry // false' "$REPORT")
             RECOVERY_SKIPPED=$(jq -r '.recovery_skipped // empty' "$REPORT")
+            BLOCKED_REASON=$(jq -r '.blocked_reason // empty' "$REPORT")
             if [ "$STATUS" = "succeeded" ] || [ "$STATUS" = "planned" ]; then
               exit 0
             fi
             if [ -n "$RECOVERY_SKIPPED" ]; then
               echo "Recovery was skipped ($RECOVERY_SKIPPED); no issue mutation."
+              exit 0
+            fi
+            if [ "$STATUS" = "blocked" ]; then
+              echo "Consume blocked (${BLOCKED_REASON:-unspecified}); no issue mutation."
               exit 0
             fi
             if [ "$STATUS" = "failed" ] && [ "$WILL_RETRY" = "true" ]; then

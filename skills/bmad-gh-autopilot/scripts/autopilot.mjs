@@ -54,6 +54,24 @@ async function loadSharedGithubCore() {
 
 const sharedGithub = await loadSharedGithubCore();
 
+async function loadSharedFeedbackCore() {
+  for (const specifier of [
+    './feedback-core.mjs',
+    '../../bmad-gh-feedback-intake/scripts/feedback-core.mjs',
+  ]) {
+    try {
+      return await import(specifier);
+    } catch (error) {
+      if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+    }
+  }
+  throw new Error(
+    'feedback-core.mjs was not found beside the Autopilot script or in the shared feedback skill.',
+  );
+}
+
+const sharedFeedback = await loadSharedFeedbackCore();
+
 const DEFAULT_POLICY_PATH = '_bmad/custom/gh-autopilot.toml';
 const DEFAULT_STATUS_LABELS = sharedGithub.DEFAULT_STATUS_LABELS;
 const ROLES = ['triage', 'plan', 'implement', 'review'];
@@ -574,6 +592,7 @@ function defaultPolicyObject() {
         '.github/workflows/bmad-gh-autopilot.yml',
         '.github/scripts/bmad-gh-autopilot.mjs',
         '.github/scripts/github-core.mjs',
+        '.github/scripts/feedback-core.mjs',
         '**/*.pem',
         '**/*.key',
       ],
@@ -593,6 +612,7 @@ function defaultPolicyObject() {
       allow_inflight_finish: true,
       windows: [],
     },
+    external_feedback: sharedFeedback.defaultExternalFeedbackPolicy(),
   };
 }
 
@@ -737,7 +757,17 @@ function validatePolicy(raw) {
 
   checkKeys(
     raw,
-    ['version', 'enabled', 'mode', 'timezone', 'intake', 'consume', 'models', 'schedule'],
+    [
+      'version',
+      'enabled',
+      'mode',
+      'timezone',
+      'intake',
+      'consume',
+      'models',
+      'schedule',
+      'external_feedback',
+    ],
     'policy',
   );
   const version = raw.version ?? 1;
@@ -948,6 +978,50 @@ function validatePolicy(raw) {
       }
       if (triage.mode === 'opt_in' && Array.isArray(rulesRaw) && triage.rules.length === 0) {
         add('intake.triage.rules', 'must contain at least one rule when mode = "opt_in"');
+      }
+    }
+  }
+
+  const feedbackResult = sharedFeedback.normalizeExternalFeedbackPolicy(raw.external_feedback);
+  const externalFeedback = feedbackResult.policy;
+  for (const error of feedbackResult.errors) {
+    const separator = error.indexOf(': ');
+    if (separator > 0) {
+      add(`external_feedback.${error.slice(0, separator)}`, error.slice(separator + 2));
+    } else {
+      add('external_feedback', error);
+    }
+  }
+  if (externalFeedback.enabled) {
+    const feedbackStatusValues = Object.entries(externalFeedback.status_labels);
+    const triageOptInNames = new Set(
+      (triage.opt_in_labels ?? []).map((label) => String(label).toLowerCase()),
+    );
+    for (const [state, label] of feedbackStatusValues) {
+      const key = String(label).toLowerCase();
+      if (INTERNAL_LABELS.has(key)) {
+        add(
+          `external_feedback.status_labels.${state}`,
+          `label ${JSON.stringify(label)} cannot be an internal label`,
+        );
+      }
+      if (defaultStatusLabelNames.has(key)) {
+        add(
+          `external_feedback.status_labels.${state}`,
+          `label ${JSON.stringify(label)} cannot overlap ticket status label`,
+        );
+      }
+      if (typeAliasOwners.has(key)) {
+        add(
+          `external_feedback.status_labels.${state}`,
+          `label ${JSON.stringify(label)} overlaps intake.type_labels`,
+        );
+      }
+      if (triageOptInNames.has(key)) {
+        add(
+          `external_feedback.status_labels.${state}`,
+          `label ${JSON.stringify(label)} overlaps intake.triage.opt_in_labels`,
+        );
       }
     }
   }
@@ -1404,6 +1478,7 @@ function validatePolicy(raw) {
     timezone: raw.timezone,
     intake: normalizedIntake,
     consume,
+    external_feedback: externalFeedback,
     models: { roles, profiles },
     schedule: {
       tick,
@@ -1867,6 +1942,7 @@ function readAutopilotMarkers(comments = [], options = {}) {
     ignored: [],
     triage: [],
     audits: [],
+    feedback: [],
   };
   for (const comment of comments ?? []) {
     const body = typeof comment?.body === 'string' ? comment.body : '';
@@ -1920,6 +1996,7 @@ function readAutopilotMarkers(comments = [], options = {}) {
       else if (kind === 'ignored') result.ignored.push(entry);
       else if (kind === 'triage') result.triage.push(entry);
       else if (kind === 'audit') result.audits.push(entry);
+      else if (kind === 'feedback') result.feedback.push(entry);
     }
   }
   return result;
@@ -2010,8 +2087,27 @@ function triageCommentText(type, label) {
   ].join('\n');
 }
 
-function shouldIntake(issue, policy) {
+function feedbackMarkerText(statusLabel) {
+  const renderedLabel = inlineCodeText(statusLabel, 80, 'feedback:new');
+  return [
+    '### 已登记外部反馈',
+    '',
+    `这个 issue 已进入未接纳外部反馈隔离区，当前状态为 ${renderedLabel}。在维护者显式接纳前，不会创建或消费工单。`,
+  ].join('\n');
+}
+
+function shouldIntake(issue, policy, context = {}) {
   if (!issue || issue.state === 'CLOSED') return false;
+  if (policy.external_feedback?.enabled) {
+    if (context?.externalFeedback === true) return false;
+    if (
+      (context?.feedbackMarkers ?? []).some(
+        (marker) => marker?.external !== false && marker?.accepted !== true,
+      )
+    ) {
+      return false;
+    }
+  }
   const intake = policy.intake;
   if (intake.mode === 'off') return false;
   const labels = normalizedLabelSet(issue);
@@ -2025,6 +2121,79 @@ function shouldIntake(issue, policy) {
   if (intake.triage?.mode === 'opt_in') return false;
   if (intake.require_labels.length > 0) return true;
   return issueLabels(issue).some((name) => !INTERNAL_LABELS.has(name.toLowerCase()));
+}
+
+function evaluateFeedbackConsumeGate({ issue, policy, github, markerTrust, comments }) {
+  if (!policy.external_feedback?.enabled) return { blocked: false, reason: null };
+  const number = Number(issue.number);
+  let issueComments = comments ?? issue.comments;
+  if (!Array.isArray(issueComments)) {
+    try {
+      issueComments = github.comments(number);
+    } catch {
+      return { blocked: true, reason: 'comment_metadata_unavailable' };
+    }
+  }
+  const trustedMarkers = readAutopilotMarkers(issueComments, markerTrust).feedback.filter(
+    (marker) => marker?.external !== false,
+  );
+  if (trustedMarkers.some((marker) => marker?.accepted === true)) {
+    return { blocked: false, reason: null };
+  }
+  const labels = sharedFeedback.feedbackLabelsOn(issue, policy.external_feedback.status_labels);
+  const rawBody = String(issue.body ?? '');
+  const bodyTooLong = Array.from(rawBody).length > policy.external_feedback.max_body_chars;
+  const form = bodyTooLong
+    ? null
+    : sharedFeedback.parseIssueForm(rawBody, policy.external_feedback.templates);
+  if (trustedMarkers.length === 0 && labels.length === 0 && !form && !bodyTooLong) {
+    return { blocked: false, reason: null };
+  }
+
+  let metadata = null;
+  let metadataError = null;
+  if (trustedMarkers.length === 0) {
+    try {
+      const association = String(issue.authorAssociation ?? github.issueAuthorAssociation(number))
+        .trim()
+        .toUpperCase();
+      const authorLogin = issue.author?.login ?? null;
+      metadata = {
+        author_association: association,
+        author_permission:
+          association === 'MANNEQUIN' ||
+          !policy.external_feedback.author_associations.includes(association)
+            ? 'none'
+            : (issue.authorPermission ?? github.issueAuthorPermission(authorLogin)),
+        author_login: authorLogin,
+      };
+    } catch (error) {
+      metadataError = sharedFeedback.classifyFeedbackQueryError(
+        error,
+        'source_metadata_lookup_failed',
+      );
+    }
+  }
+  const evaluation = sharedFeedback.evaluateFeedbackCandidate({
+    issue,
+    comments: issueComments,
+    policy: policy.external_feedback,
+    metadata,
+    metadata_error: metadataError,
+    trusted_markers: trustedMarkers,
+    accepted: false,
+    processed_count: 0,
+    author_open_count: 0,
+    now: new Date().toISOString(),
+    secrets: autopilotSecretValues(policy),
+  });
+  if (!evaluation.isolated) return { blocked: false, reason: null };
+  return {
+    blocked: true,
+    reason: evaluation.external
+      ? 'unaccepted_external_feedback'
+      : (evaluation.reason ?? 'external_feedback_isolated'),
+  };
 }
 
 function parseRepo(repo) {
@@ -2492,12 +2661,14 @@ function selectConsumable({
   modelOverrides = new Map(),
   statusLabels = DEFAULT_STATUS_LABELS,
   trustedLogins = [],
+  externalFeedbackNumbers = new Set(),
 }) {
   const nowDate = parseNow(now);
   const nowMs = nowDate.getTime();
   const issueMap = new Map((issues ?? []).map((issue) => [Number(issue.number), issue]));
   const approved = new Set([...approvedIssues].map(Number));
   const retry = new Set([...retryIssues].map(Number));
+  const unacceptedExternalFeedback = new Set([...externalFeedbackNumbers].map(Number));
   const consume = policy.consume;
   const candidates = [];
 
@@ -2529,7 +2700,13 @@ function selectConsumable({
     };
 
     if (String(issueData.state).toUpperCase() !== 'OPEN') whyNot('issue_closed');
-    else if (row.status === 'blocked' || (row.waiting_on?.length ?? 0) > 0 || row.blocked_reason) {
+    else if (unacceptedExternalFeedback.has(issueNumber)) {
+      whyNot('unaccepted_external_feedback');
+    } else if (
+      row.status === 'blocked' ||
+      (row.waiting_on?.length ?? 0) > 0 ||
+      row.blocked_reason
+    ) {
       whyNot('blocked');
     } else if (!statusAllowed({ ...row, ready_to_start: true }, consume.statuses)) {
       whyNot('status');
@@ -2784,6 +2961,15 @@ function assertIssueLabelsAvoidStatusLabels(policy, statusLabels) {
       throw new Error(
         `Policy intake.triage.opt_in_labels label ${JSON.stringify(label)} overlaps configured ticket status label.`,
       );
+    }
+  }
+  if (policy.external_feedback?.enabled) {
+    for (const [state, label] of Object.entries(policy.external_feedback.status_labels ?? {})) {
+      if (statusNames.has(String(label).toLowerCase())) {
+        throw new Error(
+          `Policy external_feedback.status_labels.${state} label ${JSON.stringify(label)} overlaps configured ticket status label.`,
+        );
+      }
     }
   }
 }
@@ -3612,6 +3798,7 @@ function createGitHub({ repo = '', checkoutRepo = '', sensitiveEnvNames = [] } =
   let viewerLookedUp = false;
   const mergedCache = new Map();
   const authorAssociationCache = new Map();
+  const authorPermissionCache = new Map();
   const checkoutIdentity = () => {
     if (checkoutIdentityCache) return checkoutIdentityCache;
     const data = parseJson(
@@ -3715,17 +3902,44 @@ function createGitHub({ repo = '', checkoutRepo = '', sensitiveEnvNames = [] } =
         '-f',
         'query=query($owner: String!, $repo: String!, $num: Int!) { repository(owner: $owner, name: $repo) { issue(number: $num) { authorAssociation } } }',
         '--jq',
-        '.data.repository.issue.authorAssociation // "NONE"',
+        '.data.repository.issue.authorAssociation',
       ]).trim();
-      const association = String(out || 'NONE').toUpperCase();
+      const association = String(out).trim().toUpperCase();
+      if (!AUTHOR_ASSOCIATIONS.has(association)) {
+        throw new Error('GitHub issue author association is unavailable.');
+      }
       authorAssociationCache.set(key, association);
       return association;
+    },
+    issueAuthorPermission(login) {
+      const normalizedLogin = String(login ?? '').trim();
+      if (!normalizedLogin) throw new Error('GitHub issue author login is unavailable.');
+      const key = normalizeLogin(normalizedLogin);
+      if (authorPermissionCache.has(key)) return authorPermissionCache.get(key);
+      const target = targetRepo();
+      const out = gh([
+        'api',
+        ...(target.host ? ['--hostname', target.host] : []),
+        `repos/${target.owner}/${target.name}/collaborators/${encodeURIComponent(normalizedLogin)}/permission`,
+        '--jq',
+        '.permission',
+      ]).trim();
+      const permission = String(out).trim().toLowerCase();
+      if (!['admin', 'maintain', 'write', 'triage', 'read', 'none'].includes(permission)) {
+        throw new Error('GitHub issue author permission is unavailable.');
+      }
+      authorPermissionCache.set(key, permission);
+      return permission;
     },
     comments(number) {
       const issue = this.issue(number);
       if (Array.isArray(issue.comments)) return issue.comments;
       const out = gh(['issue', 'view', String(number), ...issueRepoArgs(), '--json', 'comments']);
-      issue.comments = parseJson(out, 'gh issue view comments').comments ?? [];
+      const parsed = parseJson(out, 'gh issue view comments');
+      if (!Array.isArray(parsed.comments)) {
+        throw new Error('GitHub issue comments are unavailable.');
+      }
+      issue.comments = parsed.comments;
       return issue.comments;
     },
     ensureLabels(names, { issueRepo = true } = {}) {
@@ -5190,6 +5404,14 @@ function executePlan(options = {}) {
     epics_complete: [],
     cleanup_suggestions: [],
     warnings: [],
+    external_feedback: {
+      enabled: Boolean(policy.external_feedback?.enabled),
+      processed: 0,
+      labeled: [],
+      marked: [],
+      isolated: [],
+      skipped: [],
+    },
   };
 
   if (!policy.enabled) {
@@ -5260,9 +5482,40 @@ function executePlan(options = {}) {
   };
   const summaryFor = (issue) => issueRunSummary(issue, nowMs, markerTrust);
   const statusLabels = storeConfig.statusLabels;
-  const issues = github.listIssues();
+  const externalFeedbackEnabled = Boolean(policy.external_feedback?.enabled);
+  let issues;
+  try {
+    issues = github.listIssues();
+  } catch (error) {
+    if (!externalFeedbackEnabled) throw error;
+    const reason = sharedFeedback.classifyFeedbackQueryError(error, 'github_query_failed');
+    report.warnings.push(
+      'External feedback GitHub issue query failed; no issue, comment or ticket writes were performed.',
+    );
+    report.external_feedback.skipped.push({
+      scope: 'github_issue_list',
+      reason,
+      applied: false,
+    });
+    return report;
+  }
   for (const issue of issues) {
-    if (!Array.isArray(issue.comments)) issue.comments = github.comments(issue.number);
+    if (Array.isArray(issue.comments)) continue;
+    try {
+      issue.comments = github.comments(issue.number);
+    } catch (error) {
+      if (!externalFeedbackEnabled) throw error;
+      report.warnings.push(
+        `External feedback comment query failed for issue #${issue.number}; no issue, comment or ticket writes were performed.`,
+      );
+      report.external_feedback.skipped.push({
+        scope: 'github_comments',
+        issue: Number(issue.number),
+        reason: 'comment_metadata_unavailable',
+        applied: false,
+      });
+      return report;
+    }
   }
   if (options.issueNumber) {
     const wanted = github.issue(options.issueNumber);
@@ -5270,6 +5523,241 @@ function executePlan(options = {}) {
       issues.push(wanted);
   }
   const issuesByNumber = new Map(issues.map((issue) => [Number(issue.number), issue]));
+  const externalFeedbackNumbers = new Set();
+  if (externalFeedbackEnabled) {
+    const feedbackPolicy = policy.external_feedback;
+    const openAuthorCounts = new Map();
+    const countedFeedbackIssues = new Set();
+    for (const issue of issues) {
+      const isOpen = String(issue.state).toUpperCase() === 'OPEN';
+      const allFeedbackMarkers = summaryFor(issue).markers.feedback.filter(
+        (marker) => marker?.external !== false,
+      );
+      const acceptedMarker = allFeedbackMarkers.some((marker) => marker?.accepted === true);
+      const unacceptedMarkers = allFeedbackMarkers.filter((marker) => marker?.accepted !== true);
+      const existingLabels = sharedFeedback.feedbackLabelsOn(issue, feedbackPolicy.status_labels);
+      if (acceptedMarker || (unacceptedMarkers.length === 0 && existingLabels.length === 0)) {
+        continue;
+      }
+      const number = Number(issue.number);
+      externalFeedbackNumbers.add(number);
+      if (unacceptedMarkers.length > 0) {
+        countedFeedbackIssues.add(number);
+      }
+      if (!isOpen) continue;
+      const authorLogin = normalizeLogin(
+        issue.author?.login ?? unacceptedMarkers.at(-1)?.author_login ?? '',
+      );
+      if (authorLogin) {
+        openAuthorCounts.set(authorLogin, (openAuthorCounts.get(authorLogin) || 0) + 1);
+        countedFeedbackIssues.add(number);
+      }
+    }
+
+    const orderedIssues = [...issues]
+      .filter((issue) => String(issue.state).toUpperCase() === 'OPEN')
+      .sort(
+        (left, right) =>
+          issueCreatedMs(left) - issueCreatedMs(right) ||
+          Number(left.number) - Number(right.number),
+      );
+    let processedFeedback = 0;
+    const knownSecrets = autopilotSecretValues(policy);
+    for (const issue of orderedIssues) {
+      const number = Number(issue.number);
+      const labels = sharedFeedback.feedbackLabelsOn(issue, feedbackPolicy.status_labels);
+      const allFeedbackMarkers = summaryFor(issue).markers.feedback.filter(
+        (marker) => marker?.external !== false,
+      );
+      const unacceptedMarkers = allFeedbackMarkers.filter((marker) => marker?.accepted !== true);
+      const acceptedMarker = allFeedbackMarkers.some((marker) => marker?.accepted === true);
+      const bodyTooLong =
+        Array.from(String(issue.body ?? '')).length > feedbackPolicy.max_body_chars;
+      const form = bodyTooLong
+        ? null
+        : sharedFeedback.parseIssueForm(issue.body, feedbackPolicy.templates);
+      if (allFeedbackMarkers.length === 0 && labels.length === 0 && !form && !bodyTooLong) {
+        continue;
+      }
+
+      const authorLogin = issue.author?.login ?? unacceptedMarkers.at(-1)?.author_login ?? null;
+      const authorKey = normalizeLogin(authorLogin);
+      const baseContext = {
+        issue,
+        comments: issue.comments,
+        policy: feedbackPolicy,
+        trusted_markers: allFeedbackMarkers,
+        accepted: acceptedMarker && allFeedbackMarkers.some((marker) => marker?.accepted === true),
+        processed_count: processedFeedback,
+        author_open_count: authorKey ? openAuthorCounts.get(authorKey) || 0 : 0,
+        now: nowIso,
+        secrets: knownSecrets,
+      };
+      let evaluation;
+      if (allFeedbackMarkers.length > 0) {
+        evaluation = sharedFeedback.evaluateFeedbackCandidate(baseContext);
+      } else {
+        let metadata = null;
+        let metadataError = null;
+        try {
+          const association = String(
+            issue.authorAssociation ?? github.issueAuthorAssociation(number),
+          )
+            .trim()
+            .toUpperCase();
+          if (!feedbackPolicy.author_associations.includes(association)) {
+            metadata = {
+              author_association: association,
+              author_permission: 'none',
+              author_login: authorLogin,
+            };
+          } else {
+            const permission =
+              association === 'MANNEQUIN'
+                ? 'none'
+                : (issue.authorPermission ?? github.issueAuthorPermission(authorLogin));
+            metadata = {
+              author_association: association,
+              author_permission: permission,
+              author_login: authorLogin,
+            };
+          }
+        } catch (error) {
+          metadataError = sharedFeedback.classifyFeedbackQueryError(
+            error,
+            'source_metadata_lookup_failed',
+          );
+        }
+        evaluation = sharedFeedback.evaluateFeedbackCandidate({
+          ...baseContext,
+          metadata,
+          metadata_error: metadataError,
+        });
+      }
+
+      if (evaluation.isolated) externalFeedbackNumbers.add(number);
+      if (
+        evaluation.isolated &&
+        evaluation.external &&
+        authorKey &&
+        !countedFeedbackIssues.has(number)
+      ) {
+        countedFeedbackIssues.add(number);
+        openAuthorCounts.set(authorKey, (openAuthorCounts.get(authorKey) || 0) + 1);
+      }
+
+      if (evaluation.action === 'label_and_mark' || evaluation.action === 'mark') {
+        const applied = canMutateGitHub;
+        processedFeedback += 1;
+        if (applied) {
+          let labelApplied = !evaluation.should_add_label;
+          let markerApplied = false;
+          if (evaluation.should_add_label) {
+            try {
+              github.editIssue(number, { addLabels: [evaluation.status_label] });
+              labelApplied = true;
+            } catch {
+              report.external_feedback.skipped.push({
+                issue: number,
+                reason: 'label_update_failed',
+                applied: false,
+              });
+              appendAction(report, {
+                type: 'external_feedback_skip',
+                issue: number,
+                reason: 'label_update_failed',
+                applied: false,
+              });
+            }
+          }
+          if (labelApplied) {
+            try {
+              github.comment(
+                number,
+                markerComment(
+                  'feedback',
+                  evaluation.marker,
+                  feedbackMarkerText(evaluation.status_label),
+                ),
+              );
+              markerApplied = true;
+            } catch {
+              report.external_feedback.skipped.push({
+                issue: number,
+                reason: 'marker_comment_failed',
+                applied: false,
+              });
+              report.warnings.push(
+                `External feedback marker failed for issue #${number}; the marker will be retried next plan.`,
+              );
+            }
+            if (evaluation.should_add_label || markerApplied) {
+              const bucket = evaluation.should_add_label ? 'labeled' : 'marked';
+              report.external_feedback[bucket].push({
+                issue: number,
+                status_label: evaluation.status_label,
+                template_id: evaluation.template_id,
+                applied: true,
+                marker_applied: markerApplied,
+              });
+              appendAction(report, {
+                type: 'external_feedback_label',
+                issue: number,
+                action: evaluation.action,
+                status_label: evaluation.status_label,
+                template_id: evaluation.template_id,
+                applied: true,
+                marker_applied: markerApplied,
+              });
+            }
+          }
+        } else {
+          const bucket = evaluation.should_add_label ? 'labeled' : 'marked';
+          report.external_feedback[bucket].push({
+            issue: number,
+            status_label: evaluation.status_label,
+            template_id: evaluation.template_id,
+            applied: false,
+            marker_applied: false,
+          });
+          appendAction(report, {
+            type: 'external_feedback_label',
+            issue: number,
+            action: evaluation.action,
+            status_label: evaluation.status_label,
+            template_id: evaluation.template_id,
+            applied: false,
+            marker_applied: false,
+          });
+        }
+      } else if (evaluation.action === 'skip') {
+        report.external_feedback.skipped.push({
+          issue: number,
+          reason: evaluation.reason,
+          applied: false,
+        });
+        appendAction(report, {
+          type: 'external_feedback_skip',
+          issue: number,
+          reason: evaluation.reason,
+          applied: false,
+        });
+      } else if (evaluation.external && evaluation.isolated) {
+        report.external_feedback.isolated.push({
+          issue: number,
+          reason: evaluation.reason ?? 'isolated_external_feedback',
+          applied: false,
+        });
+        appendAction(report, {
+          type: 'external_feedback_isolated',
+          issue: number,
+          reason: evaluation.reason ?? 'isolated_external_feedback',
+          applied: false,
+        });
+      }
+    }
+    report.external_feedback.processed = processedFeedback;
+  }
   const mergedPrIsCurrentForIssue = ({ issueNumber, mergedAt }) => {
     const issue = issuesByNumber.get(Number(issueNumber));
     if (!issue) return true;
@@ -5298,6 +5786,7 @@ function executePlan(options = {}) {
         issueRepo: ticketRepo,
         checkoutRepo,
       })) {
+        if (externalFeedbackNumbers.has(Number(issueNumber))) continue;
         if (!mergedPrIsCurrentForIssue({ issueNumber, mergedAt: eventPr.mergedAt })) continue;
         mergedIssues.set(Number(issueNumber), Number(eventPr.number));
       }
@@ -5328,7 +5817,20 @@ function executePlan(options = {}) {
       if (summary.processedCommandIds.has(commentId) || processedInThisRun.has(commentId)) continue;
       const actor = comment.author?.login ?? '';
       const association = comment.authorAssociation ?? 'NONE';
-      if (!isCommandAuthorized(association, policy.consume.command_users)) {
+      const authorized = isCommandAuthorized(association, policy.consume.command_users);
+      if (externalFeedbackNumbers.has(Number(issue.number))) {
+        report.commands.ignored.push({
+          issue: Number(issue.number),
+          comment_id: commentId,
+          command: parsed.command,
+          argument: parsed.argument ?? null,
+          actor,
+          author_association: association,
+          reason: authorized ? 'unaccepted_external_feedback' : 'unauthorized',
+        });
+        continue;
+      }
+      if (!authorized) {
         report.commands.ignored.push({
           issue: Number(issue.number),
           comment_id: commentId,
@@ -5634,6 +6136,15 @@ function executePlan(options = {}) {
   for (const issue of issues) {
     const number = Number(issue.number);
     if (issue.state !== 'OPEN' || ticketsByTracker.has(number)) continue;
+    if (externalFeedbackNumbers.has(number)) {
+      appendAction(report, {
+        type: 'triage_skip',
+        issue: number,
+        reason: 'unaccepted_external_feedback',
+        applied: false,
+      });
+      continue;
+    }
     const resolved = resolveIssueType(issue, policy);
     if (resolved.conflict) {
       appendAction(report, {
@@ -5807,7 +6318,9 @@ function executePlan(options = {}) {
     (issue) =>
       issue.state === 'OPEN' &&
       !ticketsByTracker.has(Number(issue.number)) &&
-      shouldIntake(issueForIntake(issue), policy),
+      shouldIntake(issueForIntake(issue), policy, {
+        externalFeedback: externalFeedbackNumbers.has(Number(issue.number)),
+      }),
   );
   if (intakeCandidates.length > 0 && (!canMutateGitHub || policy.mode === 'observe' || dryRun)) {
     for (const issue of intakeCandidates) {
@@ -5985,6 +6498,7 @@ function executePlan(options = {}) {
         checkoutRepo,
       })) {
         const issueNumber = Number(rawIssueNumber);
+        if (externalFeedbackNumbers.has(issueNumber)) continue;
         const ticket = ticketsByTracker.get(issueNumber);
         const issue = issuesByNumber.get(issueNumber);
         if (!ticket || !issue) continue;
@@ -6037,6 +6551,7 @@ function executePlan(options = {}) {
   };
   const completeMergedIssue = ({ issue, ticket, prNumber, source = 'merged_pr' }) => {
     const number = Number(issue.number);
+    if (externalFeedbackNumbers.has(number)) return false;
     const previousStatus = String(ticket.tracker_status ?? '');
     if (
       String(issue.state ?? '').toUpperCase() !== 'OPEN' ||
@@ -6121,6 +6636,7 @@ function executePlan(options = {}) {
 
   for (const issue of issues) {
     const number = Number(issue.number);
+    if (externalFeedbackNumbers.has(number)) continue;
     const ticket = ticketsByTracker.get(number);
     if (!ticket) {
       if (issue.state === 'CLOSED') {
@@ -6418,6 +6934,7 @@ function executePlan(options = {}) {
   // --- Expired leases ----------------------------------------------------
   for (const issue of issues) {
     const number = Number(issue.number);
+    if (externalFeedbackNumbers.has(number)) continue;
     const summary = summaryFor(issue);
     const activeLease = summary.activeLease;
     const latestLease = summary.latestOpenLease;
@@ -6548,6 +7065,7 @@ function executePlan(options = {}) {
       nowMs + policy.consume.retry_backoff_minutes * 60_000,
     ).toISOString();
     for (const number of relatedIssues) {
+      if (externalFeedbackNumbers.has(number)) continue;
       const issue = issuesByNumber.get(number);
       const ticket = ticketsByTracker.get(number);
       if (!issue || !ticket) continue;
@@ -6651,6 +7169,7 @@ function executePlan(options = {}) {
   // --- Deferred /bmad status commands -----------------------------------
   for (const pending of pendingStatusCommands) {
     const number = Number(pending.issue.number);
+    if (externalFeedbackNumbers.has(number)) continue;
     const ticket = ticketsByTracker.get(number);
     const summary = summaryFor(pending.issue);
     const text = buildStatusComment({
@@ -6725,6 +7244,7 @@ function executePlan(options = {}) {
       modelOverrides,
       statusLabels,
       trustedLogins: markerTrust.trustedLogins,
+      externalFeedbackNumbers,
     });
     report.queue = selection.queue;
     report.selected = selection.selected.map(({ ticket, issue_data, ...rest }) => rest);
@@ -6791,6 +7311,16 @@ function executePlan(options = {}) {
         linkedIssue = ticket?.tracker_id ? Number(ticket.tracker_id) : null;
       }
       if (!ticket || !linkedIssue) continue;
+      if (externalFeedbackNumbers.has(Number(linkedIssue))) {
+        report.prs.push({
+          number: Number(pr.number),
+          issue: Number(linkedIssue),
+          ci: evaluateCi(pr),
+          action: 'skip',
+          reasons: ['unaccepted_external_feedback'],
+        });
+        continue;
+      }
       const issue = issuesByNumber.get(linkedIssue) ?? null;
       const summary = issue ? summaryFor(issue) : null;
       if (summary?.activeLease) {
@@ -9243,10 +9773,24 @@ async function consumeIssue(options = {}) {
   } catch {
     viewerLogin = null;
   }
-  const summary = issueRunSummary(issue, nowMs, {
+  const markerTrust = {
     commandUsers: policy.consume.command_users,
     trustedLogins: viewerLogin ? [viewerLogin] : [],
+  };
+  const summary = issueRunSummary(issue, nowMs, markerTrust);
+  const feedbackGate = evaluateFeedbackConsumeGate({
+    issue,
+    policy,
+    github,
+    markerTrust,
+    comments: issue.comments,
   });
+  if (feedbackGate.blocked) {
+    report.status = 'blocked';
+    report.blocked_reason = feedbackGate.reason;
+    report.applied = false;
+    return report;
+  }
   const previousFailure = summary.previousFailure
     ? previousFailurePromptPayload(summary.previousFailure)
     : null;
@@ -10663,6 +11207,33 @@ function renderSummary(report) {
     }
     lines.push('');
   }
+  if (report.external_feedback?.enabled) {
+    const feedback = report.external_feedback;
+    lines.push('## 外部反馈边界', '', `- 已处理: ${feedback.processed ?? 0}`);
+    if ((feedback.labeled ?? []).length > 0) {
+      lines.push(
+        `- 标记外部反馈状态: ${feedback.labeled
+          .map((item) => `#${item.issue}${item.status_label ? ` (${item.status_label})` : ''}`)
+          .join(', ')}`,
+      );
+    }
+    if ((feedback.marked ?? []).length > 0) {
+      lines.push(
+        `- 已登记可信 marker: ${feedback.marked.map((item) => `#${item.issue}`).join(', ')}`,
+      );
+    }
+    if ((feedback.isolated ?? []).length > 0) {
+      lines.push(
+        `- 未接纳隔离: ${feedback.isolated.map((item) => `#${item.issue} (${item.reason})`).join(', ')}`,
+      );
+    }
+    if ((feedback.skipped ?? []).length > 0) {
+      lines.push(
+        `- 已跳过: ${feedback.skipped.map((item) => `${item.issue ? `#${item.issue}` : item.scope} (${item.reason})`).join(', ')}`,
+      );
+    }
+    lines.push('');
+  }
   if ((report.epics_complete ?? []).length > 0) {
     lines.push('## 完成的 epic', '');
     for (const epic of report.epics_complete) lines.push(`- ${epic.container}/${epic.epic}`);
@@ -10908,7 +11479,7 @@ async function main(argv = process.argv.slice(2)) {
     });
     writeReportIfRequested(report, options);
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-    return report.status === 'failed' ? 1 : 0;
+    return ['failed', 'blocked'].includes(report.status) ? 1 : 0;
   }
   process.stdout.write(usage());
   return options.command === 'help' ? 0 : 1;

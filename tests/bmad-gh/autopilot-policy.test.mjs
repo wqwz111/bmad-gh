@@ -401,6 +401,7 @@ describe('autopilot policy schema', () => {
     delete consume.forbid_paths;
     const policy = validatePolicy({ ...basePolicy(), consume });
     expect(policy.consume.forbid_paths).toContain('.github/scripts/github-core.mjs');
+    expect(policy.consume.forbid_paths).toContain('.github/scripts/feedback-core.mjs');
     expect(policy.consume.forbid_paths).toContain('.github/scripts/bmad-gh-autopilot.mjs');
   });
 
@@ -1779,5 +1780,112 @@ describe('Codex model profile rendering', () => {
         }
       },
     );
+  });
+});
+
+describe('external feedback policy schema', () => {
+  it('defaults disabled in templates, repository policy and legacy policies', () => {
+    const template = loadPolicy(TEMPLATE, { projectRoot: REPO_ROOT }).policy;
+    const repository = loadPolicy(LOCAL_POLICY, { projectRoot: REPO_ROOT }).policy;
+    const legacy = validatePolicy(basePolicy());
+    for (const policy of [template, repository, legacy]) {
+      expect(policy.external_feedback).toMatchObject({
+        enabled: false,
+        status_labels: {
+          new: 'feedback:new',
+          proposed: 'feedback:proposed',
+          needs_clarification: 'feedback:needs-clarification',
+        },
+        author_associations: ['NONE', 'CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER'],
+        max_body_chars: 12000,
+        max_comments: 50,
+        max_per_run: 10,
+        max_per_author_open: 3,
+      });
+      expect(policy.external_feedback.templates.map((item) => item.id)).toEqual([
+        'bug',
+        'feature',
+        'spike',
+        'other',
+      ]);
+    }
+    expect(template.consume.forbid_paths).toContain('.github/scripts/feedback-core.mjs');
+    expect(repository.consume.forbid_paths).toContain('.github/scripts/feedback-core.mjs');
+  });
+
+  it('rejects overlapping feedback labels and unsafe source metadata or limits', () => {
+    const base = basePolicy();
+    for (const label of ['story', 'backlog', 'triage', 'autopilot:paused']) {
+      expectPolicyError(
+        {
+          ...base,
+          external_feedback: {
+            enabled: true,
+            status_labels: {
+              new: label,
+              proposed: 'feedback:proposed',
+              needs_clarification: 'feedback:needs-clarification',
+            },
+          },
+        },
+        /overlap|collision|feedback/i,
+      );
+    }
+    expectPolicyError(
+      {
+        ...base,
+        external_feedback: { enabled: true, author_associations: ['OWNER'] },
+      },
+      /OWNER|owner|member/i,
+    );
+    expectPolicyError(
+      {
+        ...base,
+        external_feedback: { enabled: true, max_body_chars: 0 },
+      },
+      /max_body_chars|positive/i,
+    );
+    expectPolicyError(
+      {
+        ...base,
+        external_feedback: {
+          enabled: true,
+          templates: [
+            { id: 'bug', required_headings: ['复现步骤'] },
+            { id: 'bug', required_headings: ['预期行为'] },
+          ],
+        },
+      },
+      /duplicate|template/i,
+    );
+    expectPolicyError(
+      {
+        ...base,
+        external_feedback: {
+          enabled: true,
+          templates: [{ id: 'bug', required_headings: ['复现步骤'], type: 'bug' }],
+        },
+      },
+      /unknown|type/i,
+    );
+  });
+
+  it('does not reserve feedback labels while the capability is disabled', () => {
+    const raw = basePolicy();
+    raw.intake = {
+      ...raw.intake,
+      type_labels: {
+        story: ['story'],
+        spike: ['spike'],
+        bug: ['feedback:new'],
+        epic: ['epic'],
+      },
+    };
+    const disabled = validatePolicy({
+      ...raw,
+      external_feedback: { enabled: false },
+    });
+    expect(disabled.external_feedback.enabled).toBe(false);
+    expectPolicyError({ ...raw, external_feedback: { enabled: true } }, /overlap|feedback/i);
   });
 });

@@ -28,6 +28,8 @@
 | `story` | 类型标签，表示 story 类型工单。 |
 | `spike` | 类型标签，表示调研工单。 |
 | `bug` | 类型标签，表示缺陷工单。 |
+| `feedback:new`、`feedback:proposed`、`feedback:needs-clarification` | 外部反馈的可配置单一状态族，只表达未接纳提案生命周期；每 issue 至多一个，不能作为来源或授权依据，也不替代 `story`/`spike`/`bug`/`epic`/`triage` 类型标签。 |
+| 未接纳外部反馈 | 通过外部 Issue Forms 提交、尚无维护者显式接纳映射的 GitHub issue；内容按不可信数据封装，不创建、不选中、不消费工单，Story Build 看不到候选。 |
 | Story Sync | `bmad-gh-story-sync` 及其脚本/CI，把 GitHub issue 状态与 assignee 镜像回工单树，并同步/清理 GitHub 状态标签；在本地运行时还会清理已合并 PR 的 worktree，CI 只回写工单并推送提交。 |
 | Story Build | `bmad-gh-story-build`，选择就绪工单、领取 issue、创建 worktree、调用 `bmad-build`，并在最后自动调用 Story Open PR 创建关闭 issue 的 PR。 |
 | Story Open PR | `bmad-gh-story-open-pr`，推送工单分支、创建或更新 PR、写入 `Closes #N` 并应用共享标签；通常由 Story Build 自动调用，也可手工执行。 |

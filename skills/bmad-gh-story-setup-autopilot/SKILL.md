@@ -5,7 +5,7 @@ description: 'Use when installing the optional BMAD Autopilot workflow into the 
 
 # Story Setup Autopilot：安装可选自动消费流程
 
-本 skill 用于把 BMAD Autopilot 安装到当前仓库。它沿用 Story Setup CI 的同类模式：只做安装入口与检查，真正的策略模板、脚本和工作流由 `bmad-gh-autopilot` skill 提供，共享 GitHub/CI 逻辑来自 `bmad-gh-github-ops`，不在本 skill 复制实现。
+本 skill 用于把 BMAD Autopilot 安装到当前仓库。它沿用 Story Setup CI 的同类模式：只做安装入口与检查，真正的策略模板、脚本和工作流由 `bmad-gh-autopilot` skill 提供，共享 GitHub/CI 逻辑来自 `bmad-gh-github-ops`，外部反馈非语义边界核心来自 `bmad-gh-feedback-intake`，不在本 skill 复制实现。
 
 ## 前置条件
 
@@ -19,8 +19,9 @@ Autopilot consume 固定执行 TEA 门禁：仓库还必须在 `_bmad/config.tom
    - `.github/workflows/bmad-gh-autopilot.yml`
    - `.github/scripts/bmad-gh-autopilot.mjs`
    - `.github/scripts/github-core.mjs`
+   - `.github/scripts/feedback-core.mjs`
    - `_bmad/custom/gh-autopilot.toml`
-3. workflow、`bmad-gh-autopilot.mjs` 与 `github-core.mjs` 已存在且字节一致时不重复写入；内容不同时必须展示差异并询问是否覆盖。其他仓库首次安装时只允许按实际 CI 工作流名称调整 `workflow_run.workflows`（不得加入 `BMAD Autopilot`）；本仓库 dogfood 副本必须与模板逐字节一致。已有策略文件 `_bmad/custom/gh-autopilot.toml` 默认保留，不因 `mode`、说明注释、窗口或模型自定义而进入字节覆盖确认；只有维护者明确要求从模板刷新时才展示差异并等待确认。用户拒绝时停止覆盖并保留原文件。
+3. workflow、`bmad-gh-autopilot.mjs`、`github-core.mjs` 与 `feedback-core.mjs` 已存在且字节一致时不重复写入；内容不同时必须展示差异并询问是否覆盖。其他仓库首次安装时只允许按实际 CI 工作流名称调整 `workflow_run.workflows`（不得加入 `BMAD Autopilot`）；本仓库 dogfood 副本必须与模板逐字节一致。已有策略文件 `_bmad/custom/gh-autopilot.toml` 默认保留，不因 `mode`、说明注释、窗口或模型自定义而进入字节覆盖确认；只有维护者明确要求从模板刷新时才展示差异并等待确认。用户拒绝时停止覆盖并保留原文件。
 4. 确认 `_bmad/scripts/resolve_config.py`、`_bmad/method/scripts/tickets.py` 与 `_bmad/custom/ticketing-store-config.toml` 已由 Git 跟踪。缺少任一文件时明确指出，workflow 会在运行时失败。
 5. 提醒维护者配置 GitHub Actions 权限、触发、TEA 与密钥：
    - 确认 `_bmad/config.toml` 的 `[modules.tea].test_artifacts` 指向工作树内目录（默认 `{project-root}/_bmad-output/test-artifacts`），不要把 TEA 产物写入源码目录；workflow 会固定安装 `bmad-tea@bmad` 4.10.3，但不会替消费仓库生成该配置，也不会自动接受 waiver。
@@ -30,7 +31,8 @@ Autopilot consume 固定执行 TEA 门禁：仓库还必须在 `_bmad/config.tom
    - 默认 DeepSeek profile 需要 secret `DEEPSEEK_API_KEY`；OpenAI profile 需要 `OPENAI_API_KEY`；其他 profile 按 `api_key_env` 名称添加 secret 并注入 consume 步骤环境。需要让 Autopilot PR/push 触发其他 workflow 时，配置可选 secret `AUTOPILOT_GITHUB_TOKEN`（PAT 或 GitHub App token）；不要把它命名为 `api_key_env`。
    - 当 `main` 启用“必须 PR + 必需检查 + 对话解决”等完整分支保护时，配置可选 secret `TICKET_SYNC_DEPLOY_KEY`：在仓库 Deploy Key 中安装仅有该仓库写权限的公钥，把对应 SSH 私钥存入 Actions secret，并将该 Deploy Key 加入 `Protect main` 规则集 bypass。未配置时 workflow 保持现有 `GITHUB_TOKEN`/HTTPS 行为；该 secret 只在 plan checkout 的 `ssh-key` 认证中使用，不进入 consume、Codex 或 artifact。
    - 模型密钥只注入 consume job；plan 引擎环境不传模型密钥或 `AUTOPILOT_GITHUB_TOKEN`，`TICKET_SYNC_DEPLOY_KEY` 仅用于 checkout 的 `ssh-key` 认证。自动合并后 plan 使用现有 `GITHUB_TOKEN` 显式关闭匹配默认分支 issue 并在同一运行回写 `done`，不依赖仓库自动关闭 issue 设置或第二次 workflow。
-6. 安装后的策略模板默认 `enabled = true`、`mode = "observe"`、`auto_merge = false`、`require_ci_green = true`、`consume.scope_labels = []`、`lease_ttl_minutes = 180`、`implement_timeout_minutes = 90`、`review_timeout_minutes = 60`（旧策略可用 `execution_timeout_minutes` 作为每阶段回退），并包含北京时间 DeepSeek 峰谷窗口。`[intake.type_labels]` 显式映射 `story`/`spike`/`bug` 叶子类型与 `epic` 容器类型；`[intake.triage]` 默认 `mode = "opt_in"`，只对带显式 opt-in 标签、作者关联为 `OWNER`/`MEMBER` 且确定性规则唯一命中的无类型 issue 补标签，不调用模型；`epic` 永不自动建成叶子工单。模板不需要自定义 `bmad` 标签。保守默认（`observe`）不会改 issue、不会 consume，交付也停在 PR 等待人工合并。先配置 `DEEPSEEK_API_KEY`、审阅 guardrails 并运行：
+   - 外部反馈入口默认 `external_feedback.enabled = false`。如要启用，由维护者审阅作者关联、限额与模板结构，将 `bmad-gh-feedback-intake/assets/issue-templates/*.yml` 复制到 `.github/ISSUE_TEMPLATE/`，创建 `feedback:new`、`feedback:proposed`、`feedback:needs-clarification` 状态标签，再显式启用策略；`observe`/dry-run 始终零写入。
+6. 安装后的策略模板默认 `enabled = true`、`mode = "observe"`、`auto_merge = false`、`require_ci_green = true`、`consume.scope_labels = []`、`lease_ttl_minutes = 180`、`implement_timeout_minutes = 90`、`review_timeout_minutes = 60`（旧策略可用 `execution_timeout_minutes` 作为每阶段回退），并包含北京时间 DeepSeek 峰谷窗口；`[external_feedback]` 默认 `enabled = false`。`[intake.type_labels]` 显式映射 `story`/`spike`/`bug` 叶子类型与 `epic` 容器类型；`[intake.triage]` 默认 `mode = "opt_in"`，只对带显式 opt-in 标签、作者关联为 `OWNER`/`MEMBER` 且确定性规则唯一命中的无类型 issue 补标签，不调用模型；`epic` 永不自动建成叶子工单。模板不需要自定义 `bmad` 标签。保守默认（`observe`）不会改 issue、不会 consume，交付也停在 PR 等待人工合并。先配置 `DEEPSEEK_API_KEY`、审阅 guardrails 并运行：
    ```bash
    node .github/scripts/bmad-gh-autopilot.mjs --check
    node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-28T04:30:00Z

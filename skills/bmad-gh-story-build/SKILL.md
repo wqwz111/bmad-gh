@@ -142,6 +142,13 @@ A non-zero exit: show its error and HALT. From the output take:
    alone.
 3. **Not finished:** if `{state}` is `done` or `dropped`, HALT and say so — unless the user's request carries new
    intent for this ticket (for example "address these review findings"); then continue.
+4. **External feedback isolation:** run the shared guard before claiming:
+   ```bash
+   node "{skill-root}/scripts/feedback-guard.mjs" --issue {issue_number} --project-root "{project-root}"
+   ```
+   Exit 0 continues; any non-zero exit (including `blocked: true` with `unaccepted_external_feedback`) means the issue
+   is not accepted for Story Build. Print the JSON reason and HALT without claiming, labelling, creating a worktree or
+   touching the ticket tree. The guard respects disabled `[external_feedback]` and trusted `accepted: true` markers.
 
 ---
 

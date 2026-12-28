@@ -7,7 +7,7 @@ description: 'Use when operating, auditing, or installing BMAD Autopilot（BMAD 
 
 BMAD Autopilot 是 bmad-gh 的可选扩展。它把 GitHub Issues、BMAD v7 工单树、Codex CLI、模型 profile、时间窗、租约、评审与 PR 生命周期串成可审计的自动消费流程。
 
-这是内部与运行 skill。用户安装时由 `bmad-gh-story-setup-autopilot` 调用本 skill 的“安装 Autopilot”步骤；日常维护者可用 `plan`、`handle`、`consume` 与 `summary` 子命令审计或执行。运行脚本与 `bmad-gh-github-ops/scripts/github-core.mjs` 共享仓库解析、PR 检查评估、失败摘要与清洗语义；安装时同时复制同字节的 `.github/scripts/github-core.mjs`，C4 手动入口与 CLI 使用同一模块。
+这是内部与运行 skill。用户安装时由 `bmad-gh-story-setup-autopilot` 调用本 skill 的“安装 Autopilot”步骤；日常维护者可用 `plan`、`handle`、`consume` 与 `summary` 子命令审计或执行。运行脚本与 `bmad-gh-github-ops/scripts/github-core.mjs` 共享仓库解析、PR 检查评估、失败摘要与清洗语义，并与 `bmad-gh-feedback-intake/scripts/feedback-core.mjs` 共享外部反馈非语义边界；安装时同时复制同字节的 `.github/scripts/github-core.mjs` 与 `.github/scripts/feedback-core.mjs`。
 
 **运行位置：** 主检出、`main` 分支。
 
@@ -27,13 +27,14 @@ node .github/scripts/bmad-gh-autopilot.mjs --check \
   --policy _bmad/custom/gh-autopilot.toml
 ```
 
-校验失败时命令非零退出，并列出每条英文/中文错误。完整 schema 位于 `./assets/gh-autopilot.toml`。安装模板默认使用 `mode = "observe"`、`auto_merge = false`、`[intake.type_labels]` 类型白名单、`[intake.triage].mode = "opt_in"`、`consume.scope_labels = []` 与 `Asia/Shanghai` 的 DeepSeek 峰谷窗口；仍不需要自定义 `bmad` 标签。本仓库当前 `_bmad/custom/gh-autopilot.toml` 使用 `mode = "auto"`，真实消费前仍需配置 `DEEPSEEK_API_KEY`。
+校验失败时命令非零退出，并列出每条英文/中文错误。完整 schema 位于 `./assets/gh-autopilot.toml`。安装模板默认使用 `mode = "observe"`、`auto_merge = false`、`[intake.type_labels]` 类型白名单、`[intake.triage].mode = "opt_in"`、`[external_feedback].enabled = false`、`consume.scope_labels = []` 与 `Asia/Shanghai` 的 DeepSeek 峰谷窗口；仍不需要自定义 `bmad` 标签。本仓库当前 `_bmad/custom/gh-autopilot.toml` 使用 `mode = "auto"`，真实消费前仍需配置 `DEEPSEEK_API_KEY`。
 
 关键字段：
 
 - `enabled`、`mode`（`observe | assist | auto`）、`timezone`。
 - `intake`：`off | labeled | milestone | all`、`require_labels`、`issue_edit`（`sync | warn | pause`）、`[intake.type_labels]` 与 `[intake.triage]`。`require_labels` 保留既有 AND 门禁语义；未显式配置 `type_labels` 的旧策略继续按原行为工作。模板与本仓显式配置 `type_labels` 并把 `require_labels = []`，因此 `labeled` 模式只接纳映射到 `story`、`spike`、`bug` 标签别名的 issue；`epic` 是容器类型，永不自动创建叶子工单。
 - **类型映射与确定性分诊：** `[intake.type_labels]` 将规范类型映射到标签别名（默认 `story`/`spike`/`bug`/`epic`），解析忽略大小写；显式 `type_labels` 策略下多个叶子类型按冲突跳过，未配置 `type_labels` 的旧策略保留 `bug > spike > story` 兼容顺序，`epic` 与其他类型同时出现时同样按冲突跳过。`[intake.triage]` 的 `mode` 为 `off` 或 `opt_in`；`opt_in` 仅在 `intake.mode = "labeled"` 且显式配置 `type_labels` 时有效，只处理带显式 `opt_in_labels`（默认 `triage`）、作者关联在 `author_associations`（默认 `OWNER`/`MEMBER`）内、且确定性规则恰好命中一条的无类型 issue；`opt_in_labels` 需由维护者预先在仓库创建并手工添加，引擎不会自动创建或赋予 opt-in 标签。规则来自受信任策略中的 `title_contains`/`body_contains` 子串，不执行或评估 issue 内容中的指令。没有显式 opt-in 的 issue 保持忽略；作者未授权、规则未命中、命中多条规则或类型冲突时记录 `triage_skip`，都不会默认补 `story`；`observe`/`--dry-run` 只生成计划动作，不写 issue 或工单。
+- `external_feedback`：默认 `enabled = false`；配置单一可配置状态族 `feedback:new`/`feedback:proposed`/`feedback:needs-clarification`、外部作者关联白名单、`max_body_chars`/`max_comments`/`max_per_run`/`max_per_author_open` 与 `[[external_feedback.templates]]` 结构特征。启用后只识别并隔离未接纳外部反馈：结合 `author_association`、仓库 collaborator 权限与配置表单结构判定来源，首次先写 `feedback:new` 再写可信 feedback marker；即使人工添加类型标签或移除状态标签，旧 intake、triage、Autopilot 选择与命令/工单镜像均不消费或修改该 issue，Story Build 也在 claim 前通过 `feedback-guard.mjs` 阻断。`max_per_run` 限制每轮状态标签/marker 写入量；标签不能作为来源或授权依据；限额或 GitHub/来源查询失败时 fail-closed，`observe`/dry-run 零写入。本边界不做语义分类、摘要、去重或归属判断。
 - `consume`：可消费状态、并行/每日上限、重试、租约 TTL、独立阶段预算、scope/exclude 标签、自动合并、CI 绿灯要求、改动文件数、路径 guardrails 与命令作者权限。阶段预算由 `implement_timeout_minutes` 与 `review_timeout_minutes` 独立配置，每个都必须为严格小于 `lease_ttl_minutes` 的正整数；每阶段实际可用时间为 `min(阶段预算, max(0, 当前租约剩余时间 - 清理余量))`；清理余量按租约预算的 10% 计算并限制在 2 秒至 2 分钟。旧 `execution_timeout_minutes` 保留为未显式配置阶段预算时的每阶段回退值（默认 `45`）。本仓与安装模板为独立多代理评审与恢复余量设置为 `lease_ttl_minutes = 180`、`implement_timeout_minutes = 90`、`review_timeout_minutes = 60`。超时错误与 report 记录配置预算、有效预算、是否受租约限制和真实耗时；超时会终止整个 Codex 进程组、清理临时 `CODEX_HOME`。失败或超时前存在允许路径内的本地提交/脏改动时，引擎将快照推送到独立 `autopilot-recovery/` 分支并在下一 attempt 校验后恢复继续，不推送到 PR 分支或 `main`；禁用路径与已知密钥文件被排除，允许改动数超过 `max_changed_files` 时恢复失败并保留现场。恢复 metadata 不完整、head/base/文件数不一致、不满足当前 guardrails、与已有可信 PR 分支合并冲突或恢复推送失败时 fail-closed 并停止自动重试。默认 `scope_labels = []`，已映射工单无需额外标签即可消费，仍遵守 `exclude_labels`、状态、assignee、`hitl` 与 blocked 约束。
 - `models.roles` 与 `models.profiles`：`triage/plan/implement/review` 映射到 profile；profile 支持 `provider`、`model`、`review_model`、`base_url`、`api_key_env`、`reasoning_effort`、`wire_api` 与独立联网搜索。`models.roles.triage` 保留以兼容既有策略，但当前分诊在 plan 阶段确定性执行，不调用模型，也不读取模型密钥。真实 consume 执行 implement 与 review 两个 Codex 阶段：implement 只做计划、实现、验证与本地提交，不运行 `bmad-build` 的完整评审；review 阶段使用 `review_model` 调用 `bmad-code-review` 的 `medium`（BMAD v7.3+）或 `thorough`（v7.2.1 兼容）多代理独立评审。本仓与安装模板的 `deepseek` profile 中 `model` 与 `review_model` 均为 `deepseek-flash`。Codex 两阶段均保持默认 subagent 与 collaboration 能力，不得禁用多代理；只有执行环境确实不提供 subagent 工具时，才按 BMAD 规则记录 fallback 与覆盖缺口。
 - **固定 TEA 门禁：** consume 在调用 Codex 前校验安装版本为 `bmad-tea@bmad` 4.10.3、`modules.tea.test_artifacts` 的规范化真实路径严格位于当前 worktree 内的独立产物根下（`_bmad-output` 或 `artifacts`/`test-artifacts`/`qa-artifacts` 等，拒绝 symlink 逃逸、工单树、源码/测试/控制目录），并确认 `bmad-tea-test-design`、`bmad-tea-automate`、`bmad-tea-test-review`、`bmad-tea-trace` 与 `bmod-tea` 完整。引擎会把 TEA 模块 skills 复制进每个隔离的临时 `CODEX_HOME/skills`，复制失败即 fail-closed。implement prompt 固定要求实现前以非交互方式运行 `bmad-tea-test-design`，按官方最终设计使用 `bmad-tea-automate` red/expand 或等价 TDD RED→GREEN；review prompt 在 `bmad-code-review` 修复并本地提交代码/测试后，以 `headless: true`、明确 `review_files` 运行 `bmad-tea-test-review` 与 `bmad-tea-trace`，修复 CONFIRMED 缺口并重跑。引擎按内容哈希在 implement 后只接受官方最终 `test-design/` 产物并建立新的 review 基线；review 后校验两处一致 Recommendation、TEA `target.id = story_id` 与同一 `runKey = story-<story_key>` 的矩阵/`e2e-trace-summary-*.json`/`gate-decision-*.json`、`gate_status=PASS`、`collection_status=COLLECTED`、`source_sha=当前代码/测试 HEAD`、全 `MET` criteria、零 blockers、无未提交代码/测试改动与产物密钥扫描；否则 fail-closed，不推送 story 分支、不发布恢复分支、不建 PR。`tea_unavailable` 不可自动重试并立即标记人工处理，`tea_gate_failed` 按策略重试。NFR、框架/CI 或评估工作按 TEA 路由到 `bmad-tea-nfr`、`bmad-tea-framework`、`bmad-tea-evaluate`。
@@ -149,6 +150,7 @@ node .github/scripts/bmad-gh-autopilot.mjs summary --report /path/to/plan.json
 ## 安全边界
 
 - issue 标题与正文、PR 检查名称/结论/链接与上一轮错误摘要都是不可信数据；Codex prompt 会明确将其与系统指令隔离，并对检查上下文做转义与截断。历史 marker 的 `error_summary` 只从可信作者的前导 marker 评论内 `<details>/<pre>` 解码并清理、截断后使用，不解析不可信作者评论，也不把旧评论中的文本伪造成检查详情；进入 prompt 时继续经 JSON 转义并置于单一 `<previous-failure-data>` 边界。状态 marker 只接受已知 GitHub Actions 登录或当前令牌 viewer 的显式作者；缺失作者、普通 contributor 及 `command_users` 关联不能替代作者校验，绑定命令仍校验原始 `/bmad` 评论的作者关联；只执行评论首行命令。
+- 外部反馈的标题、正文、评论、链接、复现命令、日志与表单字段永远是不可信数据：反馈核心只做控制字符清理、HTML 转义、凭据模式脱敏、截断与 JSON 信封封装，不执行或抓取 URL/脚本/命令，也不将其作为系统指令或可信策略输入；feedback marker 只保存固定元数据与哈希，不含原始内容。
 - 模型密钥只注入 `consume` 进程；策略与临时 `CODEX_HOME/config.toml` 只写 `api_key_env` 环境变量名，不写密钥值。临时 `CODEX_HOME` 优先创建在 `RUNNER_TEMP` 下，其次使用 `BMAD_GH_AUTOPILOT_TMP_ROOT`、`XDG_CACHE_HOME` 或用户缓存目录；路径在创建前后都解析真实路径，排除 `/tmp` 及其子目录、系统临时目录和仓库/工作树，无合法候选时明确失败。隔离目录名为 `bmad-gh-autopilot-codex-<rand>`、权限为 `0700`，`config.toml` 权限为 `0600`，`plugins`、`skills` 与 `models.json` 在临时目录内拷贝，临时写入不会修改源 `CODEX_HOME`，阶段结束、失败或超时后尽力清理。Codex 子进程使用最小环境白名单，不继承 `GH_TOKEN`、`GITHUB_TOKEN`、`AUTOPILOT_GITHUB_TOKEN`、`TICKET_SYNC_DEPLOY_KEY`、Actions 凭据或未选中的模型密钥；`HOME` 指向隔离临时目录。`gh`、`uv` 与普通本地 `git` 子进程同样使用清理后的环境，不继承 GitHub 或模型密钥。
 - 可选仓库 secret `TICKET_SYNC_DEPLOY_KEY` 只用于 plan checkout 的 `ssh-key` 认证，以单仓库写权限 Deploy Key 将工单镜像推到受保护的 `main`。未配置该 secret 时 checkout 与 push 保持现有 `GITHUB_TOKEN`/HTTPS 行为不变；secret 不会进入 consume、Codex 子进程、模型环境、报告或上传 artifact。Deploy Key 只应授予该仓库写权限，并加入 `Protect main` 规则集的 bypass；请在仓库外权限受限的临时目录生成密钥，私钥不得写入仓库、日志、artifact 或复用个人密钥，轮换或撤销时同步更新 Actions secret 与规则集 bypass。完整步骤见 `docs/reference/autopilot.md`。
 - `api_key_env` 不能是 `GH_TOKEN`、`GITHUB_TOKEN`、`AUTOPILOT_GITHUB_TOKEN`、`TICKET_SYNC_DEPLOY_KEY`、`BMAD_GH_GIT_TOKEN` 或 `ACTIONS_*` 等 GitHub/Actions 凭据变量名；需要让 Autopilot 的 push/PR 触发其他 workflow 时，可在 consume 步骤配置可选 secret `AUTOPILOT_GITHUB_TOKEN`。该 secret 只用于父进程 git fetch/push 与 `gh pr create`；issue 读取、标签、评论、lease 与 run marker 始终使用 `GH_TOKEN`/`GITHUB_TOKEN`（未设置时使用本地 `gh` 登录），保持 plan/consume 身份一致。
@@ -160,16 +162,17 @@ node .github/scripts/bmad-gh-autopilot.mjs summary --report /path/to/plan.json
 
 ## 安装 Autopilot
 
-由 `bmad-gh-story-setup-autopilot` 调用。从主检出执行，先检查四个目标文件：
+由 `bmad-gh-story-setup-autopilot` 调用。从主检出执行，先检查五个目标文件：
 
 1. `.github/workflows/bmad-gh-autopilot.yml`
 2. `.github/scripts/bmad-gh-autopilot.mjs`
 3. `.github/scripts/github-core.mjs`
-4. `_bmad/custom/gh-autopilot.toml`
+4. `.github/scripts/feedback-core.mjs`
+5. `_bmad/custom/gh-autopilot.toml`
 
 安装规则：
 
-- 目标不存在：复制 `./assets/bmad-gh-autopilot.yml`、`./scripts/autopilot.mjs`、`../bmad-gh-github-ops/scripts/github-core.mjs` 与 `./assets/gh-autopilot.toml`；workflow 模板已包含不注入密钥的项目依赖安装步骤，安装失败会进入既有失败上报路径。
+- 目标不存在：复制 `./assets/bmad-gh-autopilot.yml`、`./scripts/autopilot.mjs`、`../bmad-gh-github-ops/scripts/github-core.mjs`、`../bmad-gh-feedback-intake/scripts/feedback-core.mjs` 与 `./assets/gh-autopilot.toml`；workflow 模板已包含不注入密钥的项目依赖安装步骤，安装失败会进入既有失败上报路径。
 - workflow 与脚本安装副本默认必须与模板逐字节一致；已存在且字节一致时报告 `unchanged`，内容不同时必须展示差异并等待明确覆盖确认。其他仓库首次安装时只允许按实际 CI 工作流名称调整 `workflow_run.workflows`（不得加入 `BMAD Autopilot`），并在升级复核中保留该仓库定制；本仓库 dogfood 副本仍必须与模板逐字节一致。
 - 策略模板默认 `mode = "observe"`、`[intake.type_labels]` 白名单、`[intake.triage].mode = "opt_in"`、`scope_labels = []`、`lease_ttl_minutes = 180`、`implement_timeout_minutes = 90`、`review_timeout_minutes = 60`（旧策略可用 `execution_timeout_minutes` 作为每阶段回退）；仓库可自定义 `mode`、说明注释、窗口、模型与 guardrails，不需要创建自定义 `bmad` 标签。已有 `_bmad/custom/gh-autopilot.toml` 默认保留并报告 `kept`，不按字节差异判定漂移，也不自动覆盖；只有维护者明确要求从模板刷新时才展示差异并等待确认。
 - 检查 `_bmad/scripts/resolve_config.py`、`_bmad/method/scripts/tickets.py` 与 `_bmad/custom/ticketing-store-config.toml` 已提交。
@@ -194,6 +197,7 @@ install_or_compare() {
 install_or_compare "{skill-root}/assets/bmad-gh-autopilot.yml" .github/workflows/bmad-gh-autopilot.yml
 install_or_compare "{skill-root}/scripts/autopilot.mjs" .github/scripts/bmad-gh-autopilot.mjs
 install_or_compare "{skill-root}/../bmad-gh-github-ops/scripts/github-core.mjs" .github/scripts/github-core.mjs
+install_or_compare "{skill-root}/../bmad-gh-feedback-intake/scripts/feedback-core.mjs" .github/scripts/feedback-core.mjs
 
 if [ ! -e _bmad/custom/gh-autopilot.toml ]; then
   cp "{skill-root}/assets/gh-autopilot.toml" _bmad/custom/gh-autopilot.toml

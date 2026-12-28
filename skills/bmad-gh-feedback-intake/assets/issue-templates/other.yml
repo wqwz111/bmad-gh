@@ -1,0 +1,21 @@
+name: 其他外部反馈
+description: 提交不属于缺陷、功能建议或 Spike 的外部反馈。
+title: "[Feedback]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        所有外部反馈在显式接纳前都处于隔离状态，不会自动创建或消费工单。
+        请勿粘贴凭据或依赖系统自动执行的内容。
+  - type: textarea
+    id: question
+    attributes:
+      label: 问题
+      description: 请描述反馈内容。
+    validations:
+      required: true
+  - type: textarea
+    id: additional_context
+    attributes:
+      label: 补充信息
+      description: 其他上下文；链接和命令仅作为不可信文本处理。

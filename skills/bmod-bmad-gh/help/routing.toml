@@ -70,6 +70,13 @@ when = "Audit an Autopilot queue, time window, lease, command approval, or consu
 recommend = "bmad-gh-autopilot"
 why = "Runs policy checks, dry-run plans, lifecycle handlers, and summaries without bypassing guardrails."
 
+[[routes]]
+kind = "intent"
+when = "启用或审计外部反馈 Issue Forms、可信来源判定、feedback:* 状态标签、未接纳隔离或模型提案共享契约"
+recommend = "bmad-gh-feedback-intake"
+alt = ["bmad-gh-autopilot"]
+why = "提供四类 Issue Forms、共享反馈核心、模型提案共享契约与 fail-closed 隔离；隔离模型运行时与显式接纳属于后续 story。"
+
 [[slots]]
 module = "method"
 when = "Building tickets as GitHub PRs, several agents in parallel"

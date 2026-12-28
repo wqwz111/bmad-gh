@@ -81,6 +81,7 @@ forbid_paths = [
   ".github/workflows/bmad-gh-autopilot.yml",
   ".github/scripts/bmad-gh-autopilot.mjs",
   ".github/scripts/github-core.mjs",
+  ".github/scripts/feedback-core.mjs",
   "**/*.pem",
   "**/*.key",
 ]
@@ -89,6 +90,36 @@ max_daily_runs = 20
 command_users = "maintainers"
 accept_unmerged_close = false
 ci_timeout_minutes = 60
+
+[external_feedback]
+# 外部反馈入口默认关闭；维护者确认作者关联、状态标签、Issue Forms 与限额后再显式启用。
+enabled = false
+author_associations = ["NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER"]
+max_body_chars = 12000
+max_comments = 50
+max_per_run = 10
+max_per_author_open = 3
+
+[external_feedback.status_labels]
+new = "feedback:new"
+proposed = "feedback:proposed"
+needs_clarification = "feedback:needs-clarification"
+
+[[external_feedback.templates]]
+id = "bug"
+required_headings = ["复现步骤", "预期行为", "实际行为", "环境 / 版本", "日志 / 堆栈", "严重程度提示"]
+
+[[external_feedback.templates]]
+id = "feature"
+required_headings = ["问题", "建议方案", "预期价值", "替代方案"]
+
+[[external_feedback.templates]]
+id = "spike"
+required_headings = ["问题", "目标", "时间盒", "决策问题"]
+
+[[external_feedback.templates]]
+id = "other"
+required_headings = ["问题", "补充信息"]
 
 [models.roles]
 # triage 角色保留以兼容既有 schema；当前分诊在 plan 阶段确定性执行，不调用模型。

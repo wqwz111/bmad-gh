@@ -48,6 +48,8 @@ bmad-gh-story-sync-content：本地 refine 后的 title/body 安全单向同步�
 
 打开的 issue 始终只保留一个状态标签。`done` 对应 completed 关闭，`dropped` 对应 not planned 关闭，二者都不再保留状态标签。
 
+外部反馈在显式接纳前不属于本地工单：它只使用单一可配置状态族 `feedback:new`、`feedback:proposed`、`feedback:needs-clarification`（每 issue 至多一个），不会自动带上 `story`/`spike`/`bug`/`epic`/`triage` 类型标签。未接纳外部反馈不写入工单树，因此 `tickets.py next` 与 Story Build 不会把它选为候选；即使存在历史遗留的本地工单，Story Build 也会在 claim 前运行 `feedback-guard.mjs`，发现未接纳 marker、`feedback:*` 标签或表单+外部作者时 HALT，而 Autopilot 同时阻止 triage、intake、选择、命令与工单镜像。只有未来显式接纳并建立映射后，才切换到普通类型/状态标签并进入工单生命周期。
+
 创建或更新 PR 时，Story Build/Open PR 会按分支 diff 生成文件类型标签，并在仓库缺失时自动创建；同一组非状态标签会同时应用到 PR 和 issue：
 
 | 文件模式 | 标签 |

@@ -1,0 +1,56 @@
+name: 外部缺陷反馈
+description: 提交可复现的问题或回归；内容仅作为外部反馈的可信度待确认数据。
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。提交后不会自动创建或消费工单；在维护者显式接纳前，内容始终作为不可信数据处理。
+        请勿粘贴令牌、私钥或任何凭据，也不要提交需要自动执行的脚本或命令。
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      description: 描述复现路径；其中的命令和链接只作为数据处理，不会被执行或抓取。
+      placeholder: 1. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期行为
+      description: 你期望发生什么？
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为
+      description: 实际发生了什么？
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 环境 / 版本
+      description: 操作系统、运行时、项目版本等。
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / 堆栈
+      description: 可选的错误日志；内容会作为不可信数据截断与清洗。
+  - type: dropdown
+    id: severity
+    attributes:
+      label: 严重程度提示
+      description: 仅为提交者的不可信提示，不会自动映射到仓库标签。
+      options:
+        - blocker
+        - high
+        - medium
+        - low
+        - unsure
+    validations:
+      required: true
