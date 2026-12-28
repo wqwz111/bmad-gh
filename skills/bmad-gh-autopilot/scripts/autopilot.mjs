@@ -72,6 +72,24 @@ async function loadSharedFeedbackCore() {
 
 const sharedFeedback = await loadSharedFeedbackCore();
 
+async function loadSharedFeedbackAcceptance() {
+  for (const specifier of [
+    './feedback-acceptance.mjs',
+    '../../bmad-gh-feedback-intake/scripts/feedback-acceptance.mjs',
+  ]) {
+    try {
+      return await import(specifier);
+    } catch (error) {
+      if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+    }
+  }
+  throw new Error(
+    'feedback-acceptance.mjs was not found beside the Autopilot script or in the shared feedback skill.',
+  );
+}
+
+const sharedFeedbackAcceptance = await loadSharedFeedbackAcceptance();
+
 const DEFAULT_POLICY_PATH = '_bmad/custom/gh-autopilot.toml';
 const DEFAULT_STATUS_LABELS = sharedGithub.DEFAULT_STATUS_LABELS;
 const ROLES = ['triage', 'plan', 'implement', 'review'];
@@ -1971,7 +1989,7 @@ function parseBmadCommand(body) {
     .find(Boolean);
   if (!firstLine) return null;
   const match = firstLine.match(
-    /^\/bmad\s+(status|run|pause|resume|retry|drop|accept|model)(?:\s+(\S+))?\s*$/,
+    /^\/bmad\s+(status|run|pause|resume|retry|drop|accept-feedback|accept|model)(?:\s+(\S+))?\s*$/,
   );
   if (!match) return null;
   if (match[1] === 'model' && !match[2]) return null;
@@ -5447,6 +5465,14 @@ function externalFeedbackReportBase(policy, externalFeedbackEnabled) {
     isolated: [],
     skipped: [],
     analysis_candidates: [],
+    acceptance: {
+      configured: Boolean(externalFeedbackEnabled),
+      author_associations: [...(feedback.acceptance?.author_associations ?? ['OWNER', 'MEMBER'])],
+      processed: 0,
+      accepted: [],
+      rejected: [],
+      dry_run: [],
+    },
     metrics: {
       proposals: 0,
       classifications: {},
@@ -5931,6 +5957,84 @@ function executePlan(options = {}) {
       if (summary.processedCommandIds.has(commentId) || processedInThisRun.has(commentId)) continue;
       const actor = comment.author?.login ?? '';
       const association = comment.authorAssociation ?? 'NONE';
+      if (parsed.command === 'accept-feedback') {
+        report.external_feedback.acceptance.processed += 1;
+        const acceptance = sharedFeedbackAcceptance.acceptFeedbackProposal({
+          projectRoot,
+          outputFolder: bmad.outputFolder(),
+          backlogPath: resolveTicketContainer(bmad.outputFolder(), 'backlog'),
+          issue,
+          comments: issue.comments ?? [],
+          policy,
+          bmad,
+          github,
+          requestedType: parsed.argument,
+          commandCommentId: comment.id,
+          now: nowIso,
+          mode: policy.mode,
+          dryRun,
+          viewerLogin,
+          trustedLogins: markerTrust.trustedLogins,
+          commandUsers: policy.consume.command_users,
+          storeStatusLabels: statusLabels,
+          secrets: autopilotSecretValues(policy),
+        });
+        const acceptanceAction = {
+          issue: Number(issue.number),
+          comment_id: commentId,
+          command: 'accept-feedback',
+          requested_type: parsed.argument ?? null,
+          actor,
+          author_association: association,
+          ok: acceptance.ok,
+          status: acceptance.status,
+          reason: acceptance.reason,
+          ticket_ref: acceptance.ticket?.ref ?? null,
+          applied: acceptance.status === 'accepted',
+        };
+        if (acceptance.status === 'accepted') {
+          externalFeedbackNumbers.delete(Number(issue.number));
+          report.commands.accepted.push({
+            issue: Number(issue.number),
+            comment_id: commentId,
+            command: parsed.command,
+            argument: parsed.argument ?? null,
+            actor,
+            author_association: association,
+          });
+          processedInThisRun.add(commentId);
+          for (const file of acceptance.changed_files ?? []) {
+            addChangedFile(report, projectRoot, file);
+          }
+          report.external_feedback.acceptance.accepted.push(acceptanceAction);
+          appendAction(report, { type: 'feedback_acceptance_accepted', ...acceptanceAction });
+        } else if (acceptance.status === 'noop') {
+          externalFeedbackNumbers.delete(Number(issue.number));
+          processedInThisRun.add(commentId);
+          report.external_feedback.acceptance.accepted.push(acceptanceAction);
+          appendAction(report, { type: 'feedback_acceptance_noop', ...acceptanceAction });
+        } else if (acceptance.status === 'dry_run') {
+          report.external_feedback.acceptance.dry_run.push(acceptanceAction);
+          appendAction(report, { type: 'feedback_acceptance_dry_run', ...acceptanceAction });
+        } else {
+          report.commands.ignored.push({
+            issue: Number(issue.number),
+            comment_id: commentId,
+            command: parsed.command,
+            argument: parsed.argument ?? null,
+            actor,
+            author_association: association,
+            reason: acceptance.reason ?? acceptance.status,
+          });
+          report.external_feedback.acceptance.rejected.push(acceptanceAction);
+          appendAction(report, {
+            type: 'feedback_acceptance_rejected',
+            ...acceptanceAction,
+            no_side_effects: acceptance.no_side_effects !== false,
+          });
+        }
+        continue;
+      }
       const authorized = isCommandAuthorized(association, policy.consume.command_users);
       if (externalFeedbackNumbers.has(Number(issue.number))) {
         report.commands.ignored.push({

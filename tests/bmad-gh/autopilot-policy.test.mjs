@@ -1797,6 +1797,7 @@ describe('external feedback policy schema', () => {
           needs_clarification: 'feedback:needs-clarification',
         },
         author_associations: ['NONE', 'CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER'],
+        acceptance: { author_associations: ['OWNER', 'MEMBER'] },
         max_body_chars: 12000,
         max_comments: 50,
         max_per_run: 10,
@@ -1811,6 +1812,8 @@ describe('external feedback policy schema', () => {
     }
     expect(template.consume.forbid_paths).toContain('.github/scripts/feedback-core.mjs');
     expect(repository.consume.forbid_paths).toContain('.github/scripts/feedback-core.mjs');
+    expect(template.consume.forbid_paths).toContain('.github/scripts/feedback-acceptance.mjs');
+    expect(repository.consume.forbid_paths).toContain('.github/scripts/feedback-acceptance.mjs');
   });
 
   it('rejects overlapping feedback labels and unsafe source metadata or limits', () => {
@@ -1838,6 +1841,37 @@ describe('external feedback policy schema', () => {
       },
       /OWNER|owner|member/i,
     );
+    for (const association of ['NONE', 'CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER']) {
+      expectPolicyError(
+        {
+          ...base,
+          external_feedback: {
+            enabled: true,
+            acceptance: { author_associations: ['OWNER', association] },
+          },
+        },
+        /external|never|acceptance/i,
+      );
+    }
+    const withFeedback = structuredClone(base);
+    withFeedback.models.profiles.feedback = {
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      api_key_env: 'EXTERNAL_FEEDBACK_API_KEY',
+    };
+    withFeedback.models.roles.feedback_analysis = 'feedback';
+    const collaborator = validatePolicy({
+      ...withFeedback,
+      external_feedback: {
+        enabled: true,
+        acceptance: { author_associations: ['OWNER', 'MEMBER', 'COLLABORATOR'] },
+      },
+    });
+    expect(collaborator.external_feedback.acceptance.author_associations).toEqual([
+      'OWNER',
+      'MEMBER',
+      'COLLABORATOR',
+    ]);
     expectPolicyError(
       {
         ...base,

@@ -805,6 +805,7 @@ describe('repository hygiene and host boundaries', () => {
       '## Autopilot 测试与排障',
       '/bmad status',
       '/bmad accept',
+      '/bmad accept-feedback',
       'gh-autopilot.toml',
       'bmad-gh-autopilot.yml',
       'DEEPSEEK_API_KEY',
@@ -821,6 +822,7 @@ describe('repository hygiene and host boundaries', () => {
       '[external_feedback]',
       'feedback:new',
       'feedback-core.mjs',
+      'feedback-acceptance.mjs',
       'fail-closed',
     ]) {
       expect(autopilot, token).toContain(token);
@@ -844,6 +846,7 @@ describe('repository hygiene and host boundaries', () => {
       'max_comments',
       'max_per_run',
       'max_per_author_open',
+      '[external_feedback.acceptance]',
       '.github/ISSUE_TEMPLATE/',
     ]) {
       expect(configuration, token).toContain(token);
@@ -1581,6 +1584,7 @@ describe('repository-native documentation', () => {
         'bmad-gh-story-pr-check',
         'github-core.mjs',
         'feedback-core.mjs',
+        'feedback-acceptance.mjs',
         'story-handoff.mjs',
         'bmad-gh-autopilot.yml',
         '_bmad/custom/gh-autopilot.toml',

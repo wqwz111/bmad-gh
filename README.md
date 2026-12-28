@@ -47,7 +47,7 @@ BMAD v7 的 Sofia（`bmad-agent-po`）负责拆分和发布工单，`bmad-build`
 - 面向 OpenCode v2 的 npm/git 插件，通过 `setup(ctx)` 的 `ctx.skill.transform` 注册全部 skill。
 - 可安装到 BMAD v7 项目中的模块记录（`bmod-bmad-gh`）和 13 个成员 skill，其中 Autopilot 与外部反馈入口是可选扩展。
 
-每个 skill 目录都自带 `SKILL.md` 与 `bmod.toml`；除共享 `bmad-gh-github-ops/scripts/` 模块（`github-core.mjs` 与 `github-ops.mjs`）及 `bmad-gh-feedback-intake/scripts/` 模块（`feedback-core.mjs`、`feedback-proposal.mjs`、`feedback-analysis.mjs` 与 `feedback-pipeline.mjs`）外，不依赖跨 skill 的文件引用。Story Build 的只读反馈守卫在默认策略文件不存在时直接放行，仅在存在策略时动态加载共享反馈与策略解析模块。
+每个 skill 目录都自带 `SKILL.md` 与 `bmod.toml`；除共享 `bmad-gh-github-ops/scripts/` 模块（`github-core.mjs` 与 `github-ops.mjs`）及 `bmad-gh-feedback-intake/scripts/` 模块（`feedback-core.mjs`、`feedback-proposal.mjs`、`feedback-analysis.mjs`、`feedback-pipeline.mjs` 与 `feedback-acceptance.mjs`）外，不依赖跨 skill 的文件引用。Story Build 的只读反馈守卫在默认策略文件不存在时直接放行，仅在存在策略时动态加载共享反馈与策略解析模块。
 
 ## 调用方式
 
@@ -77,7 +77,7 @@ Codex CLI 和 OpenCode v2 都会把已安装的 skill 暴露为可按名称调�
 | `bmad-gh-github-ops` | 任意 GitHub 上下文 | 共享 GitHub/CI 模块与 5 个原子 JSON 动作：`find-issue`、`ensure-issue-ref`、`update-status`、`pr-checks`、`comment`；严格校验 repo 与 PR head。 |
 | `bmad-gh-story-setup-ci` | 主检出、`main` | 安装 `.github/workflows/bmad-story-sync.yml` 和同步脚本副本，让 issue 关闭时自动运行同一条同步逻辑。 |
 | `bmad-gh-story-context` | 任意工单分支上下文 | 内部解析 BMAD 路径、worktree 根目录、Sofia store 配置和分支所属工单；不直接面向用户。 |
-| `bmad-gh-feedback-intake` | 主检出、`main` | 提供四类外部 Issue Forms、可信来源判定、单一 `feedback:*` 状态标签、不可信内容封装、未接纳隔离、隔离只读模型分析、三段写回交接与人工/Autopilot 共享提案契约（schema/allowlist、状态机、中文 marker、幂等写回）；不实现规则式语义分析。 |
+| `bmad-gh-feedback-intake` | 主检出、`main` | 提供四类外部 Issue Forms、可信来源判定、单一 `feedback:*` 状态标签、不可信内容封装、未接纳隔离、隔离只读模型分析、三段写回交接、人工/Autopilot 共享提案契约与 `/bmad accept-feedback` 非语义接纳核心（授权复核、审计、锁与独立 backlog 两阶段落地）；不实现规则式语义分析。 |
 | `bmad-gh-autopilot` | 主检出、`main` | 内部/运行 skill：校验 `_bmad/custom/gh-autopilot.toml`，执行 plan/handle/consume/summary，管理独立阶段预算、失败恢复分支、时间窗、租约、命令授权与 PR 生命周期。 |
 | `bmad-gh-story-setup-autopilot` | 主检出、`main` | 安装 skill：检测既有文件、处理覆盖确认、说明权限与密钥，并安装可选的 Autopilot workflow、脚本和策略模板。 |
 

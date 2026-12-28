@@ -40,6 +40,19 @@ export const DEFAULT_EXTERNAL_FEEDBACK_AUTHOR_ASSOCIATIONS = Object.freeze([
   'FIRST_TIMER',
 ]);
 
+export const DEFAULT_EXTERNAL_FEEDBACK_ACCEPTANCE_AUTHOR_ASSOCIATIONS = Object.freeze([
+  'OWNER',
+  'MEMBER',
+]);
+
+const NEVER_ACCEPTANCE_ASSOCIATIONS = new Set([
+  'NONE',
+  'CONTRIBUTOR',
+  'FIRST_TIME_CONTRIBUTOR',
+  'FIRST_TIMER',
+  'MANNEQUIN',
+]);
+
 export const DEFAULT_FEEDBACK_TEMPLATES = Object.freeze([
   Object.freeze({
     id: 'bug',
@@ -111,6 +124,9 @@ export function defaultExternalFeedbackPolicy() {
     enabled: false,
     status_labels: { ...DEFAULT_FEEDBACK_STATUS_LABELS },
     author_associations: [...DEFAULT_EXTERNAL_FEEDBACK_AUTHOR_ASSOCIATIONS],
+    acceptance: {
+      author_associations: [...DEFAULT_EXTERNAL_FEEDBACK_ACCEPTANCE_AUTHOR_ASSOCIATIONS],
+    },
     templates: DEFAULT_FEEDBACK_TEMPLATES.map(copyTemplate),
     analysis: { ...DEFAULT_EXTERNAL_FEEDBACK_ANALYSIS },
     ...DEFAULT_EXTERNAL_FEEDBACK_LIMITS,
@@ -182,6 +198,54 @@ function normalizeAnalysis(raw, errors) {
   return analysis;
 }
 
+function normalizeAcceptance(raw, errors) {
+  const acceptance = {
+    author_associations: [...DEFAULT_EXTERNAL_FEEDBACK_ACCEPTANCE_AUTHOR_ASSOCIATIONS],
+  };
+  if (raw === undefined) return acceptance;
+  if (!isObject(raw)) {
+    errors.push('acceptance: must be a table');
+    return acceptance;
+  }
+  for (const key of Object.keys(raw)) {
+    if (key !== 'author_associations') {
+      errors.push(`acceptance.${key}: unknown key (未知字段)`);
+    }
+  }
+  if (raw.author_associations === undefined) return acceptance;
+  acceptance.author_associations = [];
+  if (!Array.isArray(raw.author_associations) || raw.author_associations.length === 0) {
+    errors.push(
+      'acceptance.author_associations: must be a non-empty array of repository author associations',
+    );
+    return acceptance;
+  }
+  for (let index = 0; index < raw.author_associations.length; index++) {
+    const item = raw.author_associations[index];
+    if (typeof item !== 'string' || !item.trim()) {
+      errors.push(`acceptance.author_associations[${index}]: must be a non-empty string`);
+      continue;
+    }
+    const association = item.trim().toUpperCase();
+    if (!KNOWN_AUTHOR_ASSOCIATIONS.has(association)) {
+      errors.push(
+        `acceptance.author_associations[${index}]: unsupported author association ${JSON.stringify(item)}`,
+      );
+      continue;
+    }
+    if (NEVER_ACCEPTANCE_ASSOCIATIONS.has(association)) {
+      errors.push(
+        `acceptance.author_associations[${index}]: ${association} is an external association and can never accept feedback`,
+      );
+      continue;
+    }
+    if (!acceptance.author_associations.includes(association)) {
+      acceptance.author_associations.push(association);
+    }
+  }
+  return acceptance;
+}
+
 export function normalizeExternalFeedbackPolicy(raw) {
   const defaults = defaultExternalFeedbackPolicy();
   if (raw === undefined) return { policy: defaults, errors: [] };
@@ -193,6 +257,7 @@ export function normalizeExternalFeedbackPolicy(raw) {
     'enabled',
     'status_labels',
     'author_associations',
+    'acceptance',
     'templates',
     'analysis',
     ...Object.keys(DEFAULT_EXTERNAL_FEEDBACK_LIMITS),
@@ -329,12 +394,14 @@ export function normalizeExternalFeedbackPolicy(raw) {
   }
 
   const limits = normalizeLimits(raw, errors);
+  const acceptance = normalizeAcceptance(raw.acceptance, errors);
   const analysis = normalizeAnalysis(raw.analysis, errors);
   return {
     policy: {
       enabled,
       status_labels: statusLabels,
       author_associations: authorAssociations,
+      acceptance,
       templates,
       analysis,
       ...limits,
