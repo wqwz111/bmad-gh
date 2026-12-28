@@ -14,7 +14,7 @@ hitl: true
 risk: high
 tracker_id: "46"
 remote: "https://github.com/wqwz111/bmad-gh/issues/46"
-tracker_status: backlog
+tracker_status: review
 ---
 
 # 模型驱动的反馈分析、去重与幂等提案
