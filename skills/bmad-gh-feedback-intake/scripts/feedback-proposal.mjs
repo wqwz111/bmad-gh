@@ -38,6 +38,16 @@ export const FEEDBACK_PROPOSAL_LIMITS = Object.freeze({
   max_regression_acceptance: 30,
 });
 
+const SCHEMA_REJECTION_CODES = new Set([
+  'model_output_not_text',
+  'model_output_empty',
+  'model_output_too_large',
+  'model_output_not_json',
+  'model_output_not_object',
+  'schema_invalid',
+  'security_blocked_field',
+]);
+
 const KNOWN_BOT_LOGINS = new Set(['github-actions', 'github-actions[bot]']);
 const MODEL_PROFILE_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const MODEL_ROLE_RE = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -179,6 +189,28 @@ function sha256Canonical(value) {
 
 export function hashFeedbackPolicy(policy) {
   return sha256Canonical(policy ?? null);
+}
+
+export function buildOkr7Metrics({
+  proposal = null,
+  attempts = [],
+  skipped = false,
+  modelProfile = null,
+  modelRole = null,
+} = {}) {
+  const attemptList = Array.isArray(attempts) ? attempts : [];
+  const classifications = {};
+  if (proposal?.classification) classifications[proposal.classification] = 1;
+  return {
+    proposals: proposal ? 1 : 0,
+    classifications,
+    skipped: skipped || !proposal ? 1 : 0,
+    model_retries: Math.max(0, attemptList.length - 1),
+    schema_rejections: attemptList.filter((attempt) => SCHEMA_REJECTION_CODES.has(attempt?.code))
+      .length,
+    model_profile: modelProfile ?? null,
+    model_role: modelRole ?? null,
+  };
 }
 
 function isSha256(value) {
@@ -1984,6 +2016,25 @@ export function buildFeedbackProposalModelInput(options = {}) {
       validationIssue('issue', 'issue_mismatch', 'issue does not match the untrusted envelope'),
     );
   }
+  const sourceHash = options.sourceHash ?? options.source_hash;
+  if (sourceHash !== undefined && !isSha256(sourceHash)) {
+    errors.push(
+      validationIssue('source_hash', 'invalid_source_hash', 'source_hash must be SHA-256 hex'),
+    );
+  } else if (
+    sourceHash !== undefined &&
+    isObject(envelope) &&
+    isSha256(envelope.content_sha256) &&
+    sourceHash !== envelope.content_sha256
+  ) {
+    errors.push(
+      validationIssue(
+        'source_hash',
+        'source_hash_mismatch',
+        'source_hash must match envelope.content_sha256',
+      ),
+    );
+  }
   if (errors.length > 0) return validationFailure('invalid_context', errors);
   const references = normalizeProposalReferences(options.references ?? {});
   const maxOutputChars = options.maxOutputChars ?? FEEDBACK_PROPOSAL_LIMITS.max_output_chars;
@@ -2810,13 +2861,14 @@ export function planFeedbackProposalWriteback(options = {}) {
   };
 }
 
-function invalidPlanResult(plan) {
+function invalidPlanResult(plan, code = 'invalid_plan', message = 'writeback plan is invalid') {
   return {
     schema_version: 1,
     ok: false,
     applied: false,
     status: 'failed',
-    error: { code: 'invalid_plan', message: 'writeback plan is invalid' },
+    reason: code,
+    error: { code, message },
     writes: [],
     planned_actions: plan.actions,
   };
@@ -2837,26 +2889,55 @@ function sameLabelSet(left, right) {
   );
 }
 
-function validWritebackPlan(plan) {
+function writebackPlanError(plan, options = {}) {
+  const invalid = (code = 'invalid_plan', message = 'writeback plan is invalid') => ({
+    code,
+    message,
+  });
   if (!isObject(plan) || !normalizeIssueNumber(plan.issue) || !Array.isArray(plan.actions)) {
-    return false;
+    return invalid();
   }
-  if (plan.actions.length === 0) return false;
+  if (
+    options.expectedIssue !== undefined &&
+    normalizeIssueNumber(options.expectedIssue) !== normalizeIssueNumber(plan.issue)
+  ) {
+    return invalid(
+      'plan_context_mismatch',
+      'writeback plan issue does not match the expected issue',
+    );
+  }
+  const allowedLabels = Array.isArray(options.allowedLabels)
+    ? new Set(options.allowedLabels.map((label) => String(label).trim().toLowerCase()))
+    : null;
+  if (plan.actions.length === 0) return invalid();
   let sawLabelAction = false;
   let sawCommentAction = false;
   for (let index = 0; index < plan.actions.length; index++) {
     const action = plan.actions[index];
-    if (!isObject(action)) return false;
+    if (!isObject(action)) return invalid();
     if (action.type === 'set_feedback_status') {
-      if (sawLabelAction || sawCommentAction) return false;
-      if (!validLabelList(action.add_labels) || !validLabelList(action.remove_labels)) return false;
-      if (action.add_labels.length === 0 && action.remove_labels.length === 0) return false;
+      if (sawLabelAction || sawCommentAction) return invalid();
+      if (!validLabelList(action.add_labels) || !validLabelList(action.remove_labels)) {
+        return invalid();
+      }
+      if (
+        allowedLabels &&
+        [...action.add_labels, ...action.remove_labels].some(
+          (label) => !allowedLabels.has(String(label).trim().toLowerCase()),
+        )
+      ) {
+        return invalid(
+          'label_not_allowed',
+          'writeback plan contains a label outside the policy allowlist',
+        );
+      }
+      if (action.add_labels.length === 0 && action.remove_labels.length === 0) return invalid();
       if (
         action.add_labels.some((label) =>
           action.remove_labels.some((removed) => removed.toLowerCase() === label.toLowerCase()),
         )
       ) {
-        return false;
+        return invalid();
       }
       if (
         !isObject(action.rollback) ||
@@ -2865,24 +2946,33 @@ function validWritebackPlan(plan) {
         !sameLabelSet(action.rollback.add_labels, action.remove_labels) ||
         !sameLabelSet(action.rollback.remove_labels, action.add_labels)
       ) {
-        return false;
+        return invalid();
       }
       sawLabelAction = true;
       continue;
     }
-    if (action.type !== 'append_proposal_comment') return false;
-    if (sawCommentAction || index !== plan.actions.length - 1) return false;
-    if (typeof action.body !== 'string' || action.body.length === 0) return false;
+    if (action.type !== 'append_proposal_comment') return invalid();
+    if (sawCommentAction || index !== plan.actions.length - 1) return invalid();
+    if (typeof action.body !== 'string' || action.body.length === 0) return invalid();
     if (
       action.proposal_hash !== undefined &&
       action.proposal_hash !== null &&
       !isSha256(action.proposal_hash)
     ) {
-      return false;
+      return invalid();
+    }
+    if (
+      options.expectedProposalHash !== undefined &&
+      action.proposal_hash !== options.expectedProposalHash
+    ) {
+      return invalid(
+        'proposal_hash_mismatch',
+        'writeback plan comment hash does not match the expected proposal hash',
+      );
     }
     sawCommentAction = true;
   }
-  return sawCommentAction;
+  return sawCommentAction ? null : invalid();
 }
 
 export async function executeFeedbackProposalWriteback(options = {}) {
@@ -2914,7 +3004,10 @@ export async function executeFeedbackProposalWriteback(options = {}) {
       planned_actions: plan.actions,
     };
   }
-  if (!validWritebackPlan(plan)) return invalidPlanResult(plan);
+  const planError = writebackPlanError(plan, options);
+  if (planError) {
+    return invalidPlanResult(plan, planError.code, planError.message);
+  }
   if (!github || typeof github.editIssue !== 'function' || typeof github.comment !== 'function') {
     return {
       schema_version: 1,

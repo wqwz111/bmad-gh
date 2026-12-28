@@ -169,8 +169,12 @@ function workflowStepBlock(workflow, marker) {
   const start = workflow.indexOf(marker);
   if (start < 0) return '';
   const lineStart = workflow.lastIndexOf('\n', start) + 1;
-  const next = workflow.indexOf('\n      - ', start + marker.length);
-  return workflow.slice(lineStart, next < 0 ? workflow.length : next);
+  const nextStep = workflow.indexOf('\n      - ', start + marker.length);
+  const jobTail = workflow.slice(start + marker.length);
+  const jobMatch = jobTail.match(/\n {2}[A-Za-z0-9_-]+:\s*\n/);
+  const nextJob = jobMatch ? start + marker.length + jobMatch.index : -1;
+  const next = Math.min(...[nextStep, nextJob].filter((value) => value >= 0), workflow.length);
+  return workflow.slice(lineStart, next);
 }
 
 function runGitAuthSelectionStep(workflow, name, remoteUrl) {
@@ -1247,7 +1251,11 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       planFailureStart,
       template.indexOf('\n  consume:', planFailureStart),
     );
-    const consumeFailureStep = template.slice(consumeFailureStart);
+    const nextFeedbackJob = template.indexOf('\n  feedback-collect:', consumeFailureStart);
+    const consumeFailureStep = template.slice(
+      consumeFailureStart,
+      nextFeedbackJob < 0 ? template.length : nextFeedbackJob,
+    );
 
     expect(planFailureStep).toContain('Structured plan report exists');
     expect(planFailureStep).toContain('计划与同步没有完成');
@@ -1808,7 +1816,11 @@ describe('external feedback intake skill contracts', () => {
       'author_association',
       '不可信',
       'fail-closed',
-      '不实现模型语义分析',
+      '不实现规则式语义分析',
+      'feedback-analysis.mjs',
+      'feedback-pipeline.mjs',
+      'EXTERNAL_FEEDBACK_API_KEY',
+      '无工具',
     ]) {
       expect(feedbackSkill, token).toContain(token);
     }

@@ -28,7 +28,7 @@ epic = ["epic", "type:epic"]
 
 [intake.triage]
 # off | opt_in；opt_in 仅在 intake.mode = "labeled" 且显式配置 type_labels 时有效，只对带显式 opt_in_labels、作者关联在白名单内且恰好命中一条规则的无类型 issue 执行确定性分诊。
-# 分诊在 plan 阶段执行，不调用模型；模型密钥仍然只注入 consume。
+# 分诊在 plan 阶段执行，不调用模型；consume 模型密钥与外部反馈分析密钥分别隔离注入各自 job。
 mode = "opt_in"
 opt_in_labels = ["triage"]
 author_associations = ["OWNER", "MEMBER"]
@@ -88,6 +88,9 @@ forbid_paths = [
   ".github/scripts/bmad-gh-autopilot.mjs",
   ".github/scripts/github-core.mjs",
   ".github/scripts/feedback-core.mjs",
+  ".github/scripts/feedback-proposal.mjs",
+  ".github/scripts/feedback-analysis.mjs",
+  ".github/scripts/feedback-pipeline.mjs",
   "**/*.pem",
   "**/*.key",
 ]
@@ -105,6 +108,13 @@ max_body_chars = 12000
 max_comments = 50
 max_per_run = 10
 max_per_author_open = 3
+
+[external_feedback.analysis]
+# 外部反馈语义分析专用 profile；启用时 profile 与 api_key_env 必须存在且与其他模型角色分离。
+model_profile = "feedback"
+max_attempts = 2
+timeout_seconds = 60
+max_output_chars = 64000
 
 [external_feedback.status_labels]
 new = "feedback:new"
@@ -133,6 +143,7 @@ triage = "deepseek"
 plan = "deepseek"
 implement = "deepseek"
 review = "deepseek"
+feedback_analysis = "feedback"
 
 [models.profiles.deepseek]
 provider = "deepseek"
@@ -143,6 +154,15 @@ api_key_env = "DEEPSEEK_API_KEY"
 reasoning_effort = "high"
 wire_api = "responses"
 supports_standalone_web_search = true
+
+[models.profiles.feedback]
+provider = "deepseek"
+model = "deepseek-flash"
+base_url = "https://api.deepseek.com/"
+api_key_env = "EXTERNAL_FEEDBACK_API_KEY"
+reasoning_effort = "high"
+wire_api = "responses"
+supports_standalone_web_search = false
 
 [schedule]
 tick = "*/30 * * * *"

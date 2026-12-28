@@ -25,6 +25,7 @@ const PRIVILEGED_PERMISSIONS = new Set(['admin', 'maintain', 'write', 'triage'])
 const VALID_PERMISSIONS = new Set([...PRIVILEGED_PERMISSIONS, 'read', 'none']);
 const STATUS_KEYS = ['new', 'proposed', 'needs_clarification'];
 const MAX_LABEL_LENGTH = 50;
+const MAX_ANALYSIS_OUTPUT_CHARS = 64000;
 
 export const DEFAULT_FEEDBACK_STATUS_LABELS = Object.freeze({
   new: 'feedback:new',
@@ -69,6 +70,13 @@ export const DEFAULT_EXTERNAL_FEEDBACK_LIMITS = Object.freeze({
   max_per_author_open: 3,
 });
 
+export const DEFAULT_EXTERNAL_FEEDBACK_ANALYSIS = Object.freeze({
+  model_profile: null,
+  max_attempts: 2,
+  timeout_seconds: 60,
+  max_output_chars: 64000,
+});
+
 function isObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -104,6 +112,7 @@ export function defaultExternalFeedbackPolicy() {
     status_labels: { ...DEFAULT_FEEDBACK_STATUS_LABELS },
     author_associations: [...DEFAULT_EXTERNAL_FEEDBACK_AUTHOR_ASSOCIATIONS],
     templates: DEFAULT_FEEDBACK_TEMPLATES.map(copyTemplate),
+    analysis: { ...DEFAULT_EXTERNAL_FEEDBACK_ANALYSIS },
     ...DEFAULT_EXTERNAL_FEEDBACK_LIMITS,
   };
 }
@@ -134,6 +143,45 @@ function normalizeLimits(raw, errors) {
   return limits;
 }
 
+function normalizeAnalysis(raw, errors) {
+  const analysis = { ...DEFAULT_EXTERNAL_FEEDBACK_ANALYSIS };
+  if (raw === undefined) return analysis;
+  if (!isObject(raw)) {
+    errors.push('analysis: must be a table');
+    return analysis;
+  }
+  for (const key of Object.keys(raw)) {
+    if (!['model_profile', 'max_attempts', 'timeout_seconds', 'max_output_chars'].includes(key)) {
+      errors.push(`analysis.${key}: unknown key (未知字段)`);
+    }
+  }
+  if (raw.model_profile === null) {
+    analysis.model_profile = null;
+  } else if (raw.model_profile !== undefined) {
+    if (
+      typeof raw.model_profile !== 'string' ||
+      !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(raw.model_profile.trim())
+    ) {
+      errors.push('analysis.model_profile: must be a lowercase model profile id');
+    } else {
+      analysis.model_profile = raw.model_profile.trim();
+    }
+  }
+  for (const key of ['max_attempts', 'timeout_seconds', 'max_output_chars']) {
+    if (raw[key] === undefined) continue;
+    if (!Number.isInteger(raw[key]) || raw[key] <= 0) {
+      errors.push(`analysis.${key}: must be a positive integer`);
+      continue;
+    }
+    if (key === 'max_output_chars' && raw[key] > MAX_ANALYSIS_OUTPUT_CHARS) {
+      errors.push(`analysis.max_output_chars: must be at most ${MAX_ANALYSIS_OUTPUT_CHARS}`);
+      continue;
+    }
+    analysis[key] = raw[key];
+  }
+  return analysis;
+}
+
 export function normalizeExternalFeedbackPolicy(raw) {
   const defaults = defaultExternalFeedbackPolicy();
   if (raw === undefined) return { policy: defaults, errors: [] };
@@ -146,6 +194,7 @@ export function normalizeExternalFeedbackPolicy(raw) {
     'status_labels',
     'author_associations',
     'templates',
+    'analysis',
     ...Object.keys(DEFAULT_EXTERNAL_FEEDBACK_LIMITS),
   ];
   for (const key of Object.keys(raw)) {
@@ -280,12 +329,14 @@ export function normalizeExternalFeedbackPolicy(raw) {
   }
 
   const limits = normalizeLimits(raw, errors);
+  const analysis = normalizeAnalysis(raw.analysis, errors);
   return {
     policy: {
       enabled,
       status_labels: statusLabels,
       author_associations: authorAssociations,
       templates,
+      analysis,
       ...limits,
     },
     errors,

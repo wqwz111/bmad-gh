@@ -38,6 +38,7 @@ jobs:
       max_parallel: ${{ steps.plan.outputs.max_parallel }}
       has_issues: ${{ steps.plan.outputs.has_issues }}
       matrix: ${{ steps.plan.outputs.matrix }}
+      feedback_collect: ${{ steps.plan.outputs.feedback_collect }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -84,11 +85,19 @@ jobs:
             HAS_ISSUES=false
           fi
           MATRIX=$(jq -c '{include: [.selected[] | {issue, run_id, attempt, model_profile}]}' "$REPORT")
+          FEEDBACK_ANALYSIS=$(jq -r '.external_feedback.analysis.configured // false' "$REPORT")
+          FEEDBACK_CANDIDATES=$(jq '.external_feedback.analysis_candidates // [] | length' "$REPORT")
+          if [ "$FEEDBACK_ANALYSIS" = "true" ] && [ "$FEEDBACK_CANDIDATES" -gt 0 ]; then
+            FEEDBACK_COLLECT=true
+          else
+            FEEDBACK_COLLECT=false
+          fi
           {
             echo "mode=$MODE"
             echo "max_parallel=$MAX_PARALLEL"
             echo "has_issues=$HAS_ISSUES"
             echo "matrix=$MATRIX"
+            echo "feedback_collect=$FEEDBACK_COLLECT"
           } >> "$GITHUB_OUTPUT"
           node .github/scripts/bmad-gh-autopilot.mjs summary --report "$REPORT" >> "$GITHUB_STEP_SUMMARY"
 
@@ -363,3 +372,148 @@ jobs:
           fi
           ensure_failed_label
           gh issue edit "$ISSUE_NUMBER" --add-label "autopilot:failed" || true
+
+  feedback-collect:
+    needs: plan
+    if: needs.plan.outputs.feedback_collect == 'true'
+    permissions:
+      contents: read
+      issues: read
+    runs-on: ubuntu-latest
+    outputs:
+      has_requests: ${{ steps.collect.outputs.has_requests }}
+      matrix: ${{ steps.collect.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: lts/*
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: autopilot-plan-${{ github.run_id }}
+          path: ${{ runner.temp }}/autopilot-plan
+
+      - name: Collect untrusted feedback input
+        id: collect
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          INPUT_DIR="$RUNNER_TEMP/feedback-analysis-input"
+          node .github/scripts/feedback-pipeline.mjs collect \
+            --policy _bmad/custom/gh-autopilot.toml \
+            --plan-report "$RUNNER_TEMP/autopilot-plan/bmad-gh-autopilot-plan.json" \
+            --output-dir "$INPUT_DIR" \
+            --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          mkdir -p "$INPUT_DIR/runner"
+          cp .github/scripts/feedback-analysis.mjs \
+            .github/scripts/feedback-proposal.mjs \
+            .github/scripts/feedback-core.mjs \
+            "$INPUT_DIR/runner/"
+          REQUESTS=$(jq '.requests | length' "$INPUT_DIR/manifest.json")
+          MATRIX=$(jq -c '{include: [.requests[] | {issue}]}' "$INPUT_DIR/manifest.json")
+          if [ "$REQUESTS" -gt 0 ]; then HAS_REQUESTS=true; else HAS_REQUESTS=false; fi
+          {
+            echo "has_requests=$HAS_REQUESTS"
+            echo "matrix=$MATRIX"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: autopilot-feedback-input-${{ github.run_id }}
+          path: ${{ runner.temp }}/feedback-analysis-input
+          retention-days: 14
+
+  feedback-analyze:
+    needs: [plan, feedback-collect]
+    if: needs.feedback-collect.outputs.has_requests == 'true'
+    permissions: {}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: bmad-gh-feedback-analyze-${{ github.repository }}-${{ matrix.issue }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      max-parallel: 256
+      matrix: ${{ fromJSON(needs.feedback-collect.outputs.matrix) }}
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: lts/*
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: autopilot-feedback-input-${{ github.run_id }}
+          path: ${{ runner.temp }}/feedback-input
+
+      - name: Analyze untrusted feedback in isolation
+        env:
+          EXTERNAL_FEEDBACK_API_KEY: ${{ secrets.EXTERNAL_FEEDBACK_API_KEY }}
+        run: |
+          env -i \
+            PATH="$PATH" \
+            HOME="$HOME" \
+            TMPDIR="$RUNNER_TEMP" \
+            EXTERNAL_FEEDBACK_API_KEY="$EXTERNAL_FEEDBACK_API_KEY" \
+            node "$RUNNER_TEMP/feedback-input/runner/feedback-analysis.mjs" analyze \
+            --input "$RUNNER_TEMP/feedback-input/issues/${{ matrix.issue }}.json" \
+            --output "$RUNNER_TEMP/feedback-proposal-${{ matrix.issue }}.json" \
+            --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: autopilot-feedback-proposal-${{ matrix.issue }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/feedback-proposal-${{ matrix.issue }}.json
+          retention-days: 14
+
+  feedback-writeback:
+    needs: [plan, feedback-collect, feedback-analyze]
+    if: needs.feedback-collect.outputs.has_requests == 'true'
+    permissions:
+      contents: read
+      issues: write
+    runs-on: ubuntu-latest
+    concurrency:
+      group: bmad-gh-feedback-writeback-${{ github.repository }}-${{ matrix.issue }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      max-parallel: 256
+      matrix: ${{ fromJSON(needs.feedback-collect.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: lts/*
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: autopilot-feedback-proposal-${{ matrix.issue }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/feedback-proposal
+
+      - name: Write back validated proposal
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node .github/scripts/feedback-pipeline.mjs writeback \
+            --policy _bmad/custom/gh-autopilot.toml \
+            --proposal "$RUNNER_TEMP/feedback-proposal/feedback-proposal-${{ matrix.issue }}.json" \
+            --output "$RUNNER_TEMP/feedback-writeback-${{ matrix.issue }}.json" \
+            --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: autopilot-feedback-writeback-${{ matrix.issue }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/feedback-writeback-${{ matrix.issue }}.json
+          retention-days: 14
