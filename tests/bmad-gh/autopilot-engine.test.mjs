@@ -5826,7 +5826,7 @@ describe('autopilot CLI boundary', () => {
       issues: [unaccepted, accepted, formOnly, internalForm],
       tickets: [],
     });
-    const runGuard = (fixture, issue) =>
+    const runGuard = (fixture, issue, extraEnv = {}) =>
       spawnSync(
         process.execPath,
         [FEEDBACK_GUARD, '--issue', String(issue), '--project-root', fixture.project],
@@ -5836,6 +5836,7 @@ describe('autopilot CLI boundary', () => {
             ...process.env,
             PATH: [fixture.bin, process.env.PATH].join(delimiter),
             FAKE_AUTOPILOT_CONFIG: fixture.cfgPath,
+            ...extraEnv,
           },
           encoding: 'utf-8',
         },
@@ -5875,27 +5876,31 @@ describe('autopilot CLI boundary', () => {
     });
     const workspaceConfig = workspace.readConfig();
     workspaceConfig.storeLayers = [{ tickets: { store: 'github', repo: 'acme/planning' } }];
+    workspaceConfig.issueRepo = 'acme/planning';
     writeFileSync(workspace.cfgPath, JSON.stringify(workspaceConfig, null, 2));
-    const workspaceAllowed = runGuard(workspace, 213);
+    const workspaceAllowed = runGuard(workspace, 213, {
+      GITHUB_ACTIONS: 'true',
+      TICKET_ISSUE_TOKEN: 'issue-token-sentinel',
+    });
     expect(workspaceAllowed.status, workspaceAllowed.stderr).toBe(0);
-    expect(
-      workspace
-        .readConfig()
-        .calls.some(
-          (call) =>
-            call.cmd === 'gh' &&
-            JSON.stringify(call.args) ===
-              JSON.stringify([
-                'issue',
-                'view',
-                '213',
-                '--json',
-                'number,body,labels,comments,author,url',
-                '-R',
-                'acme/planning',
-              ]),
-        ),
-    ).toBe(true);
+    const workspaceIssueView = workspace
+      .readConfig()
+      .calls.find(
+        (call) =>
+          call.cmd === 'gh' &&
+          JSON.stringify(call.args) ===
+            JSON.stringify([
+              'issue',
+              'view',
+              '213',
+              '--json',
+              'number,body,labels,comments,author,url',
+              '-R',
+              'acme/planning',
+            ]),
+      );
+    expect(workspaceIssueView).toBeTruthy();
+    expect(workspaceIssueView.ghToken).toBe('issue-token-sentinel');
 
     const disabled = makeFixture({
       policyOverrides: {
