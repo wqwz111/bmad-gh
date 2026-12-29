@@ -142,3 +142,4 @@ risk: high
 - Decision (2026-12-29): 新增 `epic-cross-repo-issues`（CAP-9 / OKR-9 / INV-10–INV-12），以统一 `[tickets] repo` 解析、代码/issue 仓库边界、跨仓 PR 关闭与合并证明、Story Sync workflow/事件桥、Autopilot 跨仓生命周期与外部反馈复用支持独立 issue 源仓库。
 - Decision (2026-12-29): 同一项目只绑定一个 issue 源仓库，跨项目/workspace 可分别配置；跨仓自动化以代码仓库为主执行点，issue 仓库关闭/命令事件通过最小 `repository_dispatch` 桥或 schedule/manual 触发，issue 与代码令牌分离。
 - Decision (2026-12-29): 外部反馈继续复用既有模型唯一语义分析、未接纳隔离与 `/bmad accept-feedback`，不新增第二套反馈入口；旧数值来源 marker 仅在 `remote` 与当前 issue 仓库匹配时兼容。
+- Completion (2026-12-29): Epic 9（独立仓库 Issue 源支持）已完成，Story 9.1–9.4（#62–#65，PR #68–#71）均已合并并完成；OKR-9 达到 Passable，E09-REQ-01 至 E09-REQ-17 全部覆盖，收尾回顾见 [epic-cross-repo-issues-retro.md](tickets/epic-cross-repo-issues/epic-cross-repo-issues-retro.md)。
