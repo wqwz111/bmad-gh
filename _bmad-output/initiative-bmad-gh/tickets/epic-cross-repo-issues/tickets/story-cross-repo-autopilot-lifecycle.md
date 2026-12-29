@@ -13,7 +13,7 @@ hitl: true
 risk: high
 tracker_id: "64"
 remote: "https://github.com/wqwz111/bmad-gh/issues/64"
-tracker_status: in-progress
+tracker_status: review
 assignee: "wqwz111"
 ---
 
