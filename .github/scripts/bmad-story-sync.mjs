@@ -6,6 +6,8 @@
  * Usage:
  *   node sync-github-status.mjs [--dry-run] [--accept-closed <n,n>] [--adopt-v2 <github-issue-map.json>]
  *   node sync-github-status.mjs --issue <n> [--event-repo <owner/repo>]
+ *   node sync-github-status.mjs --workflow-plan [--event-path <file>]
+ *   node sync-github-status.mjs --dispatch [--event-path <file>] [--dry-run]
  *
  * Run from the project root (the main checkout's folder holding `_bmad/`). Prints one JSON report on
  * stdout; progress goes to stderr. `changed_files` lists the ticket files it wrote: commit those and
@@ -21,7 +23,14 @@
  *
  * `--issue` syncs one issue and nothing else: the `bmad-story-sync` GitHub Actions workflow runs it
  * when an issue closes. `--event-repo` names the repository the event came from; when the store keeps
- * its issues in another repository, the issue is not a ticket's and the run is skipped.
+ * its issues in another repository, the issue is not a ticket's and the run is skipped. `--workflow-plan`
+ * resolves the code/issue boundary and validates a GitHub Actions event without calling GitHub;
+ * `--dispatch` validates a repository_dispatch client payload, re-reads the live issue, and only syncs
+ * a closed-completed ticket in the configured issue repository.
+ *
+ * Cross-repo issue calls use TICKET_ISSUE_TOKEN when present. In GitHub Actions, a missing issue token
+ * fails closed before any GitHub call and GITHUB_TOKEN is never used for the external issue repository.
+ * Code-repository PR queries and pushes use the checkout/code token (GH_TOKEN or GITHUB_TOKEN).
  *
  * `--adopt-v2` first links the issues recorded in a legacy v2 issue map to their tickets: map key
  * `N-M` is ticket ref `N.M`. It mirrors `tracker_id` and `remote`, then swaps the legacy `status:*`
@@ -83,6 +92,227 @@ function syncError(code, message) {
   const error = new Error(message);
   error.code = code;
   return error;
+}
+
+const SECRET_ENV_NAMES = Object.freeze([
+  'GH_TOKEN',
+  'GITHUB_TOKEN',
+  'GH_ENTERPRISE_TOKEN',
+  'TICKET_ISSUE_TOKEN',
+  'TICKET_BRIDGE_TOKEN',
+  'TICKET_SYNC_DEPLOY_KEY',
+  'AUTOPILOT_GITHUB_TOKEN',
+]);
+
+function secretValues() {
+  return SECRET_ENV_NAMES.map((name) => process.env[name])
+    .filter((value) => typeof value === 'string' && value.length >= 4)
+    .sort((a, b) => b.length - a.length);
+}
+
+function redactSecrets(value) {
+  let text = String(value ?? '');
+  for (const secret of secretValues()) text = text.split(secret).join('[REDACTED]');
+  return text;
+}
+
+function environmentWithoutSecrets(overrides = {}) {
+  const env = { ...process.env };
+  for (const name of SECRET_ENV_NAMES) delete env[name];
+  delete env.GH_REPO;
+  delete env.GH_HOST;
+  for (const [name, value] of Object.entries(overrides)) {
+    if (value === undefined || value === null || value === '') delete env[name];
+    else env[name] = value;
+  }
+  return env;
+}
+
+function codeRepositoryToken() {
+  return String(process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '').trim();
+}
+
+function isGitHubEnterpriseServerHost(host) {
+  const value = String(host || '')
+    .trim()
+    .toLowerCase();
+  return Boolean(value) && value !== 'github.com' && !value.endsWith('.ghe.com');
+}
+
+function ghAuthEnvironment(token, host) {
+  const value = String(token || '').trim();
+  const targetHost = String(host || '')
+    .trim()
+    .toLowerCase();
+  if (!value) return environmentWithoutSecrets();
+  if (isGitHubEnterpriseServerHost(targetHost)) {
+    return environmentWithoutSecrets({
+      GH_ENTERPRISE_TOKEN: value,
+      GH_HOST: targetHost,
+    });
+  }
+  return environmentWithoutSecrets({ GH_TOKEN: value });
+}
+
+function codeGitHubEnv(host = '') {
+  return ghAuthEnvironment(codeRepositoryToken(), host);
+}
+
+function issueGitHubEnv(sameRepo, host = '') {
+  if (sameRepo) return codeGitHubEnv(host);
+  const issueToken = String(process.env.TICKET_ISSUE_TOKEN || '').trim();
+  if (issueToken) return ghAuthEnvironment(issueToken, host);
+  if (String(process.env.GITHUB_ACTIONS || '').toLowerCase() === 'true') {
+    throw syncError(
+      'issue_token_missing',
+      'TICKET_ISSUE_TOKEN is required when the ticket store uses an external issue repository in GitHub Actions.',
+    );
+  }
+  // Manual local runs may use the repository-scoped gh login. Never forward the
+  // code-repository GITHUB_TOKEN/GH_TOKEN to the external issue repository.
+  return environmentWithoutSecrets();
+}
+
+function qualifiedEventRepo(repo, defaultHost = 'github.com') {
+  const parsed = parseRepo(repo);
+  if (!parsed) return '';
+  const host = String(parsed.host || defaultHost || 'github.com').toLowerCase();
+  return `${host}/${parsed.owner}/${parsed.name}`;
+}
+
+function eventRepoMatchesResolved(requested, resolved, defaultHost = 'github.com') {
+  const host = String(defaultHost || 'github.com').toLowerCase();
+  const requestedQualified = qualifiedEventRepo(requested, host);
+  const resolvedQualified = qualifiedEventRepo(resolved, host);
+  if (!requestedQualified || !resolvedQualified) return false;
+  return sharedGithub.sameResolvedRepo(requestedQualified, resolvedQualified, {
+    defaultHost: host,
+  });
+}
+
+function workflowCheckoutFromEnv() {
+  const repoText = String(process.env.GITHUB_REPOSITORY || '').trim();
+  if (!repoText) return null;
+  const parsed = parseRepo(repoText);
+  if (!parsed) return null;
+  let host = parsed.host;
+  if (!host) {
+    try {
+      const hostname = new URL(String(process.env.GITHUB_SERVER_URL || '')).hostname.toLowerCase();
+      if (hostname && hostname !== 'github.com') host = hostname;
+    } catch {
+      host = '';
+    }
+  }
+  const defaultBranch = String(process.env.DEFAULT_BRANCH || '').trim() || 'main';
+  return {
+    repo: `${host ? `${host}/` : ''}${parsed.owner}/${parsed.name}`,
+    host,
+    owner: parsed.owner,
+    name: parsed.name,
+    defaultBranch,
+  };
+}
+
+function readGitHubEvent(eventPath) {
+  const path = String(eventPath || process.env.GITHUB_EVENT_PATH || '').trim();
+  if (!path) return {};
+  return parseJson(readFileSync(path, 'utf-8'), 'GitHub event payload');
+}
+
+function parseRepositoryDispatchPayload(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { ok: false, reason: 'invalid_dispatch_payload' };
+  }
+  const keys = Object.keys(payload).sort();
+  if (keys.length !== 4 || keys.join(',') !== 'event_repo,issue,kind,state_reason') {
+    return { ok: false, reason: 'invalid_dispatch_payload' };
+  }
+  if (payload.kind !== 'story-sync') {
+    return { ok: false, reason: 'invalid_dispatch_kind' };
+  }
+  if (payload.state_reason !== 'completed') {
+    return { ok: false, reason: 'dispatch_not_completed' };
+  }
+  if (!Number.isInteger(payload.issue) || payload.issue <= 0) {
+    return { ok: false, reason: 'invalid_dispatch_issue' };
+  }
+  if (typeof payload.event_repo !== 'string' || !parseRepo(payload.event_repo)) {
+    return { ok: false, reason: 'invalid_dispatch_event_repo' };
+  }
+  return {
+    ok: true,
+    kind: 'story-sync',
+    eventRepo: payload.event_repo.trim(),
+    issue: payload.issue,
+    stateReason: 'completed',
+  };
+}
+
+function buildWorkflowEventPlan({
+  eventName,
+  event = {},
+  boundary,
+  repository = '',
+  defaultHost = '',
+} = {}) {
+  const host = String(defaultHost || boundary?.code?.host || 'github.com').toLowerCase();
+  const base = {
+    event: String(eventName || ''),
+    mode: 'full',
+    same_repo: Boolean(boundary?.sameRepo),
+    issue_repo: boundary?.issueRepo ?? '',
+    code_repo: boundary?.codeRepo ?? '',
+    issue: null,
+    event_repo: null,
+    skip: false,
+    skip_reason: null,
+  };
+  if (eventName === 'issues') {
+    const issue = event?.issue?.number;
+    if (!Number.isInteger(issue) || issue <= 0) {
+      return { ...base, skip: true, skip_reason: 'invalid_issue_event' };
+    }
+    const stateReason = String(event?.issue?.state_reason ?? '').toLowerCase();
+    if (stateReason !== 'completed') {
+      return { ...base, skip: true, skip_reason: 'issue_not_completed' };
+    }
+    if (!repository || !eventRepoMatchesResolved(repository, boundary.issueRepo, host)) {
+      return { ...base, skip: true, skip_reason: 'event_repo_mismatch' };
+    }
+    return { ...base, mode: 'issue', issue, event_repo: repository };
+  }
+  if (eventName === 'workflow_dispatch') {
+    const raw = event?.inputs?.issue;
+    if (raw === undefined || raw === null || String(raw).trim() === '') return base;
+    const value = String(raw).trim();
+    if (!/^\d+$/.test(value) || Number(value) <= 0) {
+      throw syncError(
+        'invalid_workflow_issue',
+        `workflow_dispatch issue must be a positive integer, got ${JSON.stringify(value)}.`,
+      );
+    }
+    return { ...base, mode: 'issue', issue: Number(value) };
+  }
+  if (eventName === 'repository_dispatch') {
+    const parsed = parseRepositoryDispatchPayload(event?.client_payload);
+    if (!parsed.ok) return { ...base, skip: true, skip_reason: parsed.reason };
+    if (!eventRepoMatchesResolved(parsed.eventRepo, boundary.issueRepo, host)) {
+      return { ...base, skip: true, skip_reason: 'event_repo_mismatch' };
+    }
+    return {
+      ...base,
+      mode: 'dispatch',
+      issue: parsed.issue,
+      event_repo: parsed.eventRepo,
+    };
+  }
+  if (eventName === 'schedule') {
+    if (boundary.sameRepo)
+      return { ...base, skip: true, skip_reason: 'same_repo_schedule_disabled' };
+    return base;
+  }
+  return { ...base, skip: true, skip_reason: 'unsupported_event' };
 }
 
 function normalizeMergeProof(value) {
@@ -405,11 +635,17 @@ function planV2Labels(issue, { statusLabels = DEFAULT_STATUS_LABELS, storyTypeLa
 
 let DRY_RUN = false;
 
-const BOOLEAN_FLAGS = new Set(['--dry-run']);
-const VALUE_FLAGS = new Set(['--issue', '--event-repo', '--accept-closed', '--adopt-v2']);
+const BOOLEAN_FLAGS = new Set(['--dry-run', '--workflow-plan', '--dispatch']);
+const VALUE_FLAGS = new Set([
+  '--issue',
+  '--event-repo',
+  '--accept-closed',
+  '--adopt-v2',
+  '--event-path',
+]);
 
 function log(message) {
-  process.stderr.write(`${message}\n`);
+  process.stderr.write(`${redactSecrets(message)}\n`);
 }
 
 function positiveInt(raw, flag) {
@@ -421,14 +657,25 @@ function positiveInt(raw, flag) {
 }
 
 function parseCliArgs(argv) {
-  const options = { dryRun: false, issue: null, eventRepo: null, acceptClosed: [], adoptV2: null };
+  const options = {
+    dryRun: false,
+    issue: null,
+    eventRepo: null,
+    acceptClosed: [],
+    adoptV2: null,
+    workflowPlan: false,
+    dispatch: false,
+    eventPath: null,
+  };
   const seen = new Set();
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (BOOLEAN_FLAGS.has(arg)) {
       if (seen.has(arg)) throw new Error(`${arg} was provided more than once.`);
       seen.add(arg);
-      options.dryRun = true;
+      if (arg === '--dry-run') options.dryRun = true;
+      else if (arg === '--workflow-plan') options.workflowPlan = true;
+      else options.dispatch = true;
       continue;
     }
     if (!VALUE_FLAGS.has(arg)) throw new Error(`Unknown argument "${arg}".`);
@@ -451,18 +698,31 @@ function parseCliArgs(argv) {
         if (!value.trim()) throw new Error(`${arg} requires a map path.`);
         options.adoptV2 = value;
         break;
+      case '--event-path':
+        if (!value.trim()) throw new Error(`${arg} requires a path.`);
+        options.eventPath = value;
+        break;
     }
+  }
+  if (options.workflowPlan && options.dispatch) {
+    throw new Error('--workflow-plan cannot be combined with --dispatch');
+  }
+  const hasSyncSelection =
+    options.issue !== null ||
+    options.eventRepo !== null ||
+    options.acceptClosed.length > 0 ||
+    options.adoptV2 !== null;
+  if ((options.workflowPlan || options.dispatch) && hasSyncSelection) {
+    throw new Error(
+      `${options.workflowPlan ? '--workflow-plan' : '--dispatch'} cannot be combined with sync selection flags`,
+    );
   }
   return options;
 }
 
-function run(cmd, args, { input, ignoreError = false, notFound = null } = {}) {
+function run(cmd, args, { input, ignoreError = false, notFound = null, env: providedEnv } = {}) {
   try {
-    const env = { ...process.env };
-    if (cmd === 'gh') {
-      delete env.GH_REPO;
-      delete env.GH_HOST;
-    }
+    const env = providedEnv ?? environmentWithoutSecrets();
     return execFileSync(cmd, args, {
       encoding: 'utf-8',
       input,
@@ -477,7 +737,7 @@ function run(cmd, args, { input, ignoreError = false, notFound = null } = {}) {
       throw new Error(`\`${cmd}\` is not installed. Install it from ${hint}`);
     }
     if (ignoreError) return null;
-    const detail = String(err.stderr || err.message);
+    const detail = redactSecrets(err.stderr || err.message);
     if (notFound?.test(detail)) return null;
     throw new Error(`${cmd} ${args.join(' ')} failed:\n${detail}`);
   }
@@ -679,7 +939,7 @@ function createBmad(root) {
     },
     /** The store config, parsed by Python's `tomllib` (uv provisions Python, as for BMad). */
     storeConfig() {
-      return sharedGithub.readStoreConfig(root);
+      return sharedGithub.readStoreConfig(root, { env: environmentWithoutSecrets() });
     },
     /** `tickets.py status`: one folder's tickets, or the active initiative's with no folder. */
     status(container) {
@@ -727,15 +987,35 @@ function createGitHub({ issueRepo, codeRepo, defaultBranch = 'main' }) {
     !same || (codeParsed.host && codeParsed.host.toLowerCase() !== 'github.com')
       ? ['-R', codeRepo]
       : [];
-  const gh = (args, opts) => run('gh', args, opts);
+  const ghIssue = (args, opts) =>
+    run('gh', args, { ...opts, env: issueGitHubEnv(same, issueHost) });
+  const ghCode = (args, opts) => run('gh', args, { ...opts, env: codeGitHubEnv(codeHost) });
   const fields = 'number,state,stateReason,labels,assignees,url';
+  const prFields =
+    'number,url,state,isCrossRepository,headRepository,headRepositoryOwner,headRefName,headRefOid,baseRefName,mergedAt,body,closingIssuesReferences';
   let listed = null;
+  let mergedPrList = null;
+  const listMergedPrs = () =>
+    (mergedPrList ??= parseJson(
+      ghCode([
+        'pr',
+        'list',
+        ...codeRepoArgs,
+        '--state',
+        'merged',
+        '--limit',
+        '5000',
+        '--json',
+        prFields,
+      ]),
+      'gh pr list',
+    ));
   return {
     /** The repository's issues by number (the newest 5000), fetched once. */
     issues() {
       listed ??= new Map(
         parseJson(
-          gh([
+          ghIssue([
             'issue',
             'list',
             ...issueRepoArgs,
@@ -754,7 +1034,7 @@ function createGitHub({ issueRepo, codeRepo, defaultBranch = 'main' }) {
     /** One issue, from the list when it was fetched; null when the issue does not exist. */
     issue(number) {
       if (listed?.has(number)) return listed.get(number);
-      const out = gh(['issue', 'view', String(number), ...issueRepoArgs, '--json', fields], {
+      const out = ghIssue(['issue', 'view', String(number), ...issueRepoArgs, '--json', fields], {
         notFound:
           /could not resolve to an issue|issue (?:#?\d+ )?(?:not found|could not be found)|no issues? match/i,
       });
@@ -764,23 +1044,87 @@ function createGitHub({ issueRepo, codeRepo, defaultBranch = 'main' }) {
       if (crossHost) return { ok: false, reason: 'cross_host_closing_unsupported' };
       // The issue timeline, not search: the search index lags freshly merged PRs.
       // `-f` for the names: `-F` would send an all-digit name ("2048") as a number.
+      const queryCloser = (issueQuery) => {
+        const timelineOut = ghIssue([
+          'api',
+          'graphql',
+          ...(issueParsed.host ? ['--hostname', issueParsed.host] : []),
+          '-f',
+          `owner=${issueParsed.owner}`,
+          '-f',
+          `repo=${issueParsed.name}`,
+          '-F',
+          `num=${Number(number)}`,
+          '-f',
+          `query=${issueQuery}`,
+        ]);
+        return parseJson(timelineOut, 'gh api graphql')?.data?.repository?.issue?.timelineItems
+          ?.nodes?.[0]?.closer;
+      };
       const issueQuery =
         'query($owner: String!, $repo: String!, $num: Int!) { repository(owner: $owner, name: $repo) { issue(number: $num) { timelineItems(itemTypes: [CLOSED_EVENT], last: 1) { nodes { ... on ClosedEvent { closer { __typename ... on PullRequest { number state merged baseRefName headRefName headRefOid } } } } } } } }';
-      const timelineOut = gh([
-        'api',
-        'graphql',
-        ...(issueParsed.host ? ['--hostname', issueParsed.host] : []),
-        '-f',
-        `owner=${issueParsed.owner}`,
-        '-f',
-        `repo=${issueParsed.name}`,
-        '-F',
-        `num=${Number(number)}`,
-        '-f',
-        `query=${issueQuery}`,
-      ]);
-      const closer = parseJson(timelineOut, 'gh api graphql')?.data?.repository?.issue
-        ?.timelineItems?.nodes?.[0]?.closer;
+
+      if (!same) {
+        let issueClose = null;
+        try {
+          const closer = queryCloser(issueQuery);
+          if (closer?.__typename === 'PullRequest') {
+            const candidate = Number(closer.number);
+            if (Number.isInteger(candidate) && candidate > 0) {
+              issueClose = { number: candidate };
+              for (const key of ['state', 'merged', 'baseRefName', 'headRefName', 'headRefOid']) {
+                if (closer[key] !== undefined && closer[key] !== null) {
+                  issueClose[key] = closer[key];
+                }
+              }
+            }
+          }
+        } catch {
+          // An issue-only token may not resolve a PR node in a private code repository.
+          // Fall through to code-repository closing references below.
+        }
+        if (issueClose) {
+          const prOut = ghCode(
+            ['pr', 'view', String(issueClose.number), ...codeRepoArgs, '--json', prFields],
+            { notFound: PR_NOT_FOUND },
+          );
+          if (!prOut) return { ok: false, reason: 'pr_not_found' };
+          return verifyMergedPrProof({
+            issueNumber: Number(number),
+            issueRepo,
+            codeRepo,
+            defaultBranch,
+            issueClose,
+            pullRequest: parseJson(prOut, 'gh pr view'),
+            issueCloseIsMinimal: true,
+          });
+        }
+        const candidates = listMergedPrs().filter((pullRequest) =>
+          sharedGithub
+            .parseClosingReferences(pullRequest?.body, { issueRepo, codeRepo })
+            .matches.includes(Number(number)),
+        );
+        const proofs = [];
+        let firstFailure = null;
+        for (const pullRequest of candidates) {
+          const proof = verifyMergedPrProof({
+            issueNumber: Number(number),
+            issueRepo,
+            codeRepo,
+            defaultBranch,
+            issueClose: { number: Number(pullRequest.number) },
+            pullRequest,
+            issueCloseIsMinimal: true,
+          });
+          if (proof.ok) proofs.push(proof);
+          else firstFailure ??= proof;
+        }
+        if (proofs.length === 1) return proofs[0];
+        if (proofs.length > 1) return { ok: false, reason: 'ambiguous_merged_prs' };
+        return firstFailure;
+      }
+
+      const closer = queryCloser(issueQuery);
       if (closer?.__typename !== 'PullRequest') return null;
       const issueClose = {
         number: Number(closer.number),
@@ -796,15 +1140,8 @@ function createGitHub({ issueRepo, codeRepo, defaultBranch = 'main' }) {
       ) {
         return { ok: false, reason: 'closer_not_merged' };
       }
-      const prOut = gh(
-        [
-          'pr',
-          'view',
-          String(issueClose.number),
-          ...codeRepoArgs,
-          '--json',
-          'number,url,state,isCrossRepository,headRepository,headRepositoryOwner,headRefName,headRefOid,baseRefName,mergedAt,body,closingIssuesReferences',
-        ],
+      const prOut = ghCode(
+        ['pr', 'view', String(issueClose.number), ...codeRepoArgs, '--json', prFields],
         { notFound: PR_NOT_FOUND },
       );
       if (!prOut) return { ok: false, reason: 'pr_not_found' };
@@ -820,21 +1157,21 @@ function createGitHub({ issueRepo, codeRepo, defaultBranch = 'main' }) {
     ensureLabels(names) {
       const existing = new Set(
         parseJson(
-          gh(['label', 'list', ...issueRepoArgs, '--limit', '1000', '--json', 'name']),
+          ghIssue(['label', 'list', ...issueRepoArgs, '--limit', '1000', '--json', 'name']),
           'gh label list',
         ).map((l) => l.name.toLowerCase()),
       );
       for (const name of names) {
         // Never --force: it recolours a label the repo already has.
         if (!existing.has(name.toLowerCase()))
-          gh(['label', 'create', name, ...issueRepoArgs], { ignoreError: true });
+          ghIssue(['label', 'create', name, ...issueRepoArgs], { ignoreError: true });
       }
     },
     editLabels(number, { add = [], remove = [] }) {
       const args = ['issue', 'edit', String(number), ...issueRepoArgs];
       for (const l of add) args.push('--add-label', l);
       for (const l of remove) args.push('--remove-label', l);
-      gh(args);
+      ghIssue(args);
     },
   };
 }
@@ -933,9 +1270,66 @@ function main() {
   const options = parseCliArgs(process.argv.slice(2));
   DRY_RUN = options.dryRun;
   const root = process.cwd();
-  const single = options.issue;
   const mapPath = options.adoptV2;
-  if (single && mapPath) throw new Error('--issue cannot be combined with --adopt-v2');
+  if (options.issue && mapPath) throw new Error('--issue cannot be combined with --adopt-v2');
+
+  const workflowCheckout = workflowCheckoutFromEnv();
+  const resolveBoundary = (config) =>
+    sharedGithub.resolveRepositoryBoundary(root, config, {
+      cwd: root,
+      ...(workflowCheckout ? { checkout: workflowCheckout } : {}),
+    });
+
+  if (options.workflowPlan) {
+    try {
+      const bmad = createBmad(root);
+      const config = bmad.storeConfig();
+      if (config.store !== 'github') {
+        throw syncError(
+          'unsupported_store',
+          `BMad's ticketing store is "${config.store}", not "github".`,
+        );
+      }
+      const boundary = resolveBoundary(config);
+      const event = readGitHubEvent(options.eventPath);
+      const plan = buildWorkflowEventPlan({
+        eventName: String(process.env.GITHUB_EVENT_NAME || '').trim(),
+        event,
+        boundary,
+        repository: process.env.GITHUB_REPOSITORY || '',
+        defaultHost: workflowCheckout?.host || boundary.code?.host || '',
+      });
+      process.stdout.write(`${JSON.stringify({ ok: true, ...plan }, null, 2)}\n`);
+    } catch (error) {
+      const message = redactSecrets(error instanceof Error ? error.message : String(error));
+      const failure = {
+        ok: false,
+        status: 'failed',
+        ...(error?.code ? { code: error.code } : {}),
+        error: { message },
+      };
+      log(`Error (workflow-plan): ${message}`);
+      process.stdout.write(`${JSON.stringify(failure, null, 2)}\n`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  let single = options.issue;
+  let eventRepo = options.eventRepo;
+  let dispatchMode = false;
+  let dispatchError = null;
+  let dispatchPayload = null;
+  if (options.dispatch) {
+    try {
+      const event = readGitHubEvent(options.eventPath);
+      const parsed = parseRepositoryDispatchPayload(event?.client_payload);
+      if (!parsed.ok) dispatchError = parsed.reason;
+      else dispatchPayload = parsed;
+    } catch {
+      dispatchError = 'invalid_dispatch_event';
+    }
+  }
 
   const bmad = createBmad(root);
   const config = bmad.storeConfig();
@@ -950,10 +1344,17 @@ function main() {
           same_repo: boundary.sameRepo,
         }
       : {};
-  const skip = (reason) => {
+  const skip = (reason, code = null) => {
     process.stdout.write(
       `${JSON.stringify(
-        { ...report, ...emptyPlan, issue: single, ...boundaryFields(), skipped: reason },
+        {
+          ...report,
+          ...emptyPlan,
+          ...(single ? { issue: single } : {}),
+          ...boundaryFields(),
+          ...(code ? { skip: true, skip_reason: code } : {}),
+          skipped: reason,
+        },
         null,
         2,
       )}\n`,
@@ -990,8 +1391,7 @@ function main() {
       `${reason}\n  bmad-gh builds on Sofia's GitHub store: run Story Init (\`bmad-gh-story-init\`) to set it up.`,
     );
   }
-  const eventRepo = options.eventRepo;
-  if (single && eventRepo) {
+  if (!options.dispatch && single && eventRepo) {
     const eventParsed = parseRepo(eventRepo);
     if (!eventParsed) {
       failConfig(
@@ -1023,20 +1423,42 @@ function main() {
   }
 
   try {
-    boundary = sharedGithub.resolveRepositoryBoundary(root, config, { cwd: root });
+    boundary = resolveBoundary(config);
   } catch (error) {
     failConfig(error);
     return;
   }
   Object.assign(report, boundaryFields());
 
-  if (single && eventRepo) {
+  if (options.dispatch) {
+    if (dispatchError) {
+      const messages = {
+        invalid_dispatch_payload:
+          'repository_dispatch payload must contain exactly kind, event_repo, issue, and state_reason.',
+        invalid_dispatch_kind: 'repository_dispatch kind must be story-sync.',
+        dispatch_not_completed: 'repository_dispatch state_reason must be completed.',
+        invalid_dispatch_issue: 'repository_dispatch issue must be a positive integer.',
+        invalid_dispatch_event_repo: 'repository_dispatch event_repo is invalid.',
+        invalid_dispatch_event: 'repository_dispatch event payload could not be read.',
+      };
+      return skip(
+        messages[dispatchError] ?? 'repository_dispatch payload was rejected.',
+        dispatchError,
+      );
+    }
     const eventHost = boundary.code?.host || 'github.com';
-    if (
-      !sharedGithub.repoMatchesResolved(eventRepo, boundary.issueRepo, {
-        defaultHost: eventHost,
-      })
-    ) {
+    if (!eventRepoMatchesResolved(dispatchPayload.eventRepo, boundary.issueRepo, eventHost)) {
+      return skip(
+        `The ticket store's issues are in ${boundary.issueRepo}, so issue #${dispatchPayload.issue} of ${dispatchPayload.eventRepo} is not a ticket's.`,
+        'event_repo_mismatch',
+      );
+    }
+    single = dispatchPayload.issue;
+    eventRepo = dispatchPayload.eventRepo;
+    dispatchMode = true;
+  } else if (single && eventRepo) {
+    const eventHost = boundary.code?.host || 'github.com';
+    if (!eventRepoMatchesResolved(eventRepo, boundary.issueRepo, eventHost)) {
       return skip(
         `The ticket store's issues are in ${boundary.issueRepo}, so issue #${single} of ${eventRepo} is not a ticket's.`,
       );
@@ -1129,6 +1551,13 @@ function main() {
       }
     }
 
+    if (dispatchMode && !tickets.some((ticket) => Number(ticket.tracker_id) === single)) {
+      return skip(
+        `Issue #${single} is not a tracked ticket in this project; repository_dispatch cannot authorize a write.`,
+        'issue_not_a_ticket',
+      );
+    }
+
     // A full sync lists every issue: that also shows the closed ones that are not tickets.
     setPhase('github');
     const issues = single ? new Map() : github.issues();
@@ -1143,6 +1572,24 @@ function main() {
     for (const edit of adoption?.edits ?? []) {
       if (issues.has(edit.number))
         issues.set(edit.number, withLabelEdit(issues.get(edit.number), edit));
+    }
+
+    if (dispatchMode) {
+      const issue = issues.get(single);
+      if (!issue) {
+        return skip(
+          `Issue #${single} was not found in ${boundary.issueRepo}; repository_dispatch cannot authorize a write.`,
+          'issue_not_found',
+        );
+      }
+      const state = String(issue.state ?? '').toUpperCase();
+      const stateReason = String(issue.stateReason ?? '').toUpperCase();
+      if (state !== 'CLOSED' || stateReason !== 'COMPLETED') {
+        return skip(
+          `Issue #${single} is not closed as completed; repository_dispatch payload is not an authorization.`,
+          'dispatch_not_completed',
+        );
+      }
     }
 
     setPhase('github');
@@ -1188,7 +1635,7 @@ function main() {
     });
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = redactSecrets(err instanceof Error ? err.message : String(err));
     let rollback;
     try {
       rollback = tx.rollback();
@@ -1230,16 +1677,18 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try {
     main();
   } catch (err) {
-    process.stderr.write(`Error: ${err.message}\n`);
+    process.stderr.write(`Error: ${redactSecrets(err.message)}\n`);
     process.exit(1);
   }
 }
 
 export {
   branchPatterns,
+  buildWorkflowEventPlan,
   DEFAULT_STATUS_LABELS,
   listContainers,
   parseRepo,
+  parseRepositoryDispatchPayload,
   planAdoption,
   planSync,
   planV2Labels,

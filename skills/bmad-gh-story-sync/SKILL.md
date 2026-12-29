@@ -1,6 +1,6 @@
 ---
 name: bmad-gh-story-sync
-description: 'Mirror GitHub issue state into BMad''s ticket tree on the main checkout: tickets whose issue a merged PR closed become done, status labels and assignees sync back, finished epics are reported, and merged story worktrees and branches are cleaned up. Also installs the CI workflow that runs the same sync when an issue closes. Use when the user asks to sync BMad with GitHub, or just merged a story PR, or when Story Build, Story Init or Story Setup CI invokes it.'
+description: 'Mirror GitHub issue state into BMad''s ticket tree on the main checkout: tickets whose issue a merged PR closed become done, status labels and assignees sync back, finished epics are reported, and merged story worktrees and branches are cleaned up. Also installs the CI workflow for same-repository and independent issue repositories, including the optional minimal issue-repository event bridge. Use when the user asks to sync BMad with GitHub, or just merged a story PR, or when Story Build, Story Init or Story Setup CI invokes it.'
 ---
 
 # Story Sync: GitHub → Ticket Tree (on main) + Worktree Cleanup
@@ -19,7 +19,12 @@ issue map). It never writes a plan's `status`, which belongs to `bmad-build`.
 the user; `--accept-closed` records the user's explicit decision to accept it.
 
 The `bmad-story-sync` GitHub Actions workflow runs this skill's script for one closed issue, so it makes the same
-writes. Both are idempotent, so running both is fine.
+writes. Both are idempotent, so running both is fine. Same-repository installs keep the existing `issues.closed`
+completed guard. When `{same_repo}` is false, the code-repository workflow also accepts `workflow_dispatch`
+(single issue or full sync), an hourly cross-repository `schedule` (same-repository schedules exit without writing),
+and a validated `repository_dispatch` from the optional issue-repository bridge. GitHub Actions cross-repository runs
+receive `TICKET_ISSUE_TOKEN` only in the issue operation step, use the code-repository token only for `codeRepo` and
+PR proof, and fail closed instead of falling back to `GITHUB_TOKEN` for `issueRepo`.
 
 **IMPORTANT:** Run this skill from the main checkout, on the main branch.
 
@@ -70,6 +75,15 @@ or remote write. Dry-run and write-back calculate the same plan and merge proof.
 
 When `--event-repo` is supplied, compare it with `issueRepo` before reading an issue. If it does not match, skip with
 an explicit `skipped` reason and no issue reads or writes.
+
+The workflow uses two internal script modes: `--workflow-plan` resolves the repository boundary and validates the
+GitHub event without calling GitHub, and `--dispatch` accepts only an exact four-field `repository_dispatch` payload
+(`kind: story-sync`, `event_repo`, positive integer `issue`, `state_reason: completed`), re-reads the live issue in
+`issueRepo`, and requires `CLOSED` plus `COMPLETED` before any write. Malformed, tampered, non-completed, or
+wrong-repository events return a structured skip and perform zero writes. On GitHub Enterprise Server hosts, the
+script maps the selected scope token to `GH_ENTERPRISE_TOKEN` and `GH_HOST`; GitHub.com and `*.ghe.com` use
+`GH_TOKEN`. Event bridges on non-`github.com` hosts send a host-qualified `event_repo` so same-named repositories on
+different hosts cannot be confused.
 
 `{skill-root}` is this skill's own directory. When a calling skill asked to **adopt legacy v2 issues** from a
 `github-issue-map.json` file, add `--adopt-v2 "<map path>"`, and run it with `--dry-run` first: show the user the `adopted` section (issues
@@ -218,14 +232,25 @@ When a calling skill invoked this one, return to it after the report.
 
 Only when a calling skill asked for it (Story Setup CI does). Skip the pre-flight checks and the phases above.
 
-The workflow, `./assets/bmad-story-sync.yml`, triggers when an issue is closed as completed and runs a copy of
-`./scripts/sync-github-status.mjs` with `--issue <n>`. So the script goes into the repository with it.
+The code-repository workflow, `./assets/bmad-story-sync.yml`, keeps the existing completed `issues.closed` path for
+same-repository stores. For an independent `issueRepo`, it adds `workflow_dispatch` (optional issue input; empty means
+full sync), an hourly `schedule`, and `repository_dispatch` type `bmad-story-sync-closed`. It runs a copy of
+`./scripts/sync-github-status.mjs`, so the script and shared module go into the code repository with it.
 
-1. **Issues in another repository:** if `{same_repo}` is false, STOP and tell the user:
-   ```
-   The ticket store keeps its issues in {issue_repo}, while this code repository is {code_repo}. A workflow here never sees those issues close, so it
-   cannot mark tickets done. Run Story Sync (`bmad-gh-story-sync`) after merging instead.
-   ```
+1. **Issues in another repository:** continue with the same code-repository installation. Configure the following
+   credentials outside the repository; never commit tokens or put them in workflow environment files:
+   - **Code repository secret `TICKET_ISSUE_TOKEN`:** fine-grained token limited to `issueRepo` with `issues: write`
+     and `metadata: read`. It is injected only into the external issue mirror step; the workflow does not fall back to
+     `GITHUB_TOKEN` for an external issue repository. Keep a separate code-repository token/Deploy Key for
+     `codeRepo`; `TICKET_SYNC_DEPLOY_KEY` remains optional and is used only as the checkout `ssh-key`.
+   - **Optional immediate-event bridge:** copy `./assets/bmad-story-sync-bridge.yml` unchanged into the issue repository
+     at `.github/workflows/bmad-story-sync-bridge.yml`
+     (`cp "{skill-root}/assets/bmad-story-sync-bridge.yml" <issue-repo>/.github/workflows/bmad-story-sync-bridge.yml`).
+     In that issue repository, configure secret `TICKET_BRIDGE_TOKEN` (code-repository `contents: write` only, used
+     for `repository_dispatch`) and repository variable `TICKET_BRIDGE_TARGET_REPO` (`[host/]owner/repo`). The relay
+     has `permissions: {}`, performs no checkout, never writes an issue, and sends only
+     `{kind, event_repo, issue, state_reason}` for a completed close. Without the bridge, maintainers can use
+     `workflow_dispatch`, the cross-repository `schedule`, or manual Story Sync.
 2. **Existing workflow:** if `.github/workflows/bmad-story-sync.yml` exists:
    - It mentions `sprint-status.yaml`: it is a legacy workflow that is not compatible with BMad v7 and fails on every
      closed issue. Tell the user it will be replaced, and continue.
@@ -253,6 +278,10 @@ Installed .github/workflows/bmad-story-sync.yml, .github/scripts/bmad-story-sync
      - Commits and pushes the ticket file to main
      - 配置 TICKET_SYNC_DEPLOY_KEY 时使用 SSH Deploy Key；未配置时保持 GITHUB_TOKEN/HTTPS
      - Warns, and writes nothing, when the issue closed without a merged PR
+
+    Cross-repository stores additionally use TICKET_ISSUE_TOKEN only for issue operations, and
+    never fall back to GITHUB_TOKEN for the external issue repository. The optional issue-repo
+    bridge uses TICKET_BRIDGE_TOKEN and TICKET_BRIDGE_TARGET_REPO without code checkout or issue writes.
 
    Commit all three files, and BMad's _bmad/ folder with _bmad/custom/ticketing-store-config.toml. Story Sync
    (`bmad-gh-story-sync`) still cleans up local worktrees and branches, and handles issues closed without a merged PR.

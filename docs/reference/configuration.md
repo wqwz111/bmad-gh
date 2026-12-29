@@ -36,7 +36,7 @@ bmad-gh 复用 Sofia 的 GitHub Issues store，不另外维护 issue 映射表�
 
 同仓时 PR 正文继续使用 `Closes #N`；跨仓 issue 时使用 `Closes <owner>/<repo>#N`。这是 GitHub 与 GitHub Enterprise 的官方 closing keyword 语法，关闭关键字中不写主机名；主机身份由规范化 `issueRepo` 与工单 `remote` 校验。若 issue 源与代码仓库位于不同主机，GitHub 无法由代码仓库 PR 自动关闭 issue，Story Open PR 与 Story Sync 会 fail-closed，并要求合并后显式手工关闭。关闭引用指向其他仓库或只写 `#N` 时不得作为跨仓合并证明。Story Sync 从 `issueRepo` 读取 issue 关闭事件、状态与标签，再从 `codeRepo` 查询对应的已合并 PR，并核对默认分支、同仓 head、PR URL 与关闭引用；手工关闭、错误仓库、fork/跨仓 PR、非默认分支、head 不一致或错误关闭引用只进入 `needs_decision`，不写 `done`。
 
-改配置不会自动迁移旧 issue。已有工单的 `tracker_id`/`remote` 与新 `issueRepo` 不一致时，Story Sync、Content Sync 与 GitHub Ops 会 fail-closed。跨仓时由代码仓库的 Story Sync workflow 处理关闭事件仍需额外的事件桥（后续 story 交付）；当前公开入口支持手工运行 `bmad-gh-story-sync`，并在 `--issue` 时用 `--event-repo` 校验事件来源。
+改配置不会自动迁移旧 issue。已有工单的 `tracker_id`/`remote` 与新 `issueRepo` 不一致时，Story Sync、Content Sync 与 GitHub Ops 会 fail-closed。代码仓库的 Story Sync workflow 在跨仓模式下支持 `workflow_dispatch`（按 issue 或全量）、每小时 `schedule`（同仓配置会跳过）与经校验的 `repository_dispatch`；它从 `issueRepo` 读取 issue、从 `codeRepo` 获取 PR 合并证明并推送工单镜像。需要即时响应时，在 issue 仓库部署 `skills/bmad-gh-story-sync/assets/bmad-story-sync-bridge.yml` 提供的最小 relay；否则可在合并后手工运行 `bmad-gh-story-sync`、触发 `workflow_dispatch` 或等待定时同步。
 
 旧版本使用单个 `github-issue-map.json` 保存每条 story 的 issue。Story Init 可以接管这种数据：先用 `--adopt-v2 <path> --dry-run` 预览，人工确认后去掉 `--dry-run` 执行；真正执行时会写入工单的 `tracker_id` 和 `remote`，并把旧 `status:*` 标签迁移到 Sofia store 的标签。这个接管模式只处理旧数据格式，不代表支持 BMAD v6。
 
@@ -51,10 +51,24 @@ bmad-gh 通过 `uv run _bmad/scripts/resolve_config.py` 读取 `core.output_fold
 | `--dry-run` | 输出将要写入的工单、将移除的标签和接管动作，不实际修改。 |
 | `--issue <n>` | 只同步指定 issue；GitHub Actions 工作流使用此模式。 |
 | `--event-repo [host/]owner/repo` | 与 `--issue` 同用时，若事件来源仓库与解析后的 issue 源仓库不一致则跳过；无主机形式按代码仓库 host 解释，GHE 的 `GITHUB_REPOSITORY` 可直接比较。 |
+| `--workflow-plan` | 在工作流无密钥步骤中解析 `issueRepo`/`codeRepo` 与 GitHub 事件，输出 `mode`、`skip`、`skip_reason`、`issue`；不调用 `gh`、不写文件。 |
+| `--dispatch` | 校验 `repository_dispatch` 的最小四字段 payload（`kind`、`event_repo`、`issue`、`state_reason`），重新读取 `issueRepo` 中真实 issue，仅在 `CLOSED` + `COMPLETED` 且属于本地工单时同步；畸形、篡改、非 completed 或仓库不匹配均零写入并输出结构化 `skip_reason`。 |
+| `--event-path <path>` | 读取指定 GitHub 事件 JSON；默认使用 `GITHUB_EVENT_PATH`，用于 `--workflow-plan` 与 `--dispatch`。 |
 | `--accept-closed <n,n>` | 在用户明确批准后，把没有已合并 PR 但已完成为关闭的 issue 记为 `done`。 |
 | `--adopt-v2 <path>` | 指定旧 `github-issue-map.json` 执行接管；与 `--dry-run` 组合时只输出接管计划。 |
 
 CI 工作流会运行脚本副本，因此需要把 `_bmad/` 和 `_bmad/custom/ticketing-store-config.toml` 提交到仓库。升级 bmad-gh 后重新运行 `bmad-gh-story-setup-ci` 以刷新副本。Story Sync 提交时只暂存脚本报告的 `changed_files`，不会把输出目录里的其他文件一并提交。
+
+跨仓 workflow 凭据只在 GitHub Actions secrets/variables 中配置，不写入 TOML、日志、评论、artifact 或提交：
+
+| 配置位置 | 名称 | 允许用途 | 禁止事项 |
+| --- | --- | --- | --- |
+| 代码仓库 Actions secret | `TICKET_ISSUE_TOKEN` | 仅外部 `issueRepo` 的 issue 读取/状态标签与 metadata；只在外部 mirror 步骤注入 | 不得授予 `codeRepo` 内容写权限；不得注入 checkout、提交、Codex 或模型；不得在外部 issue 场景用 `GITHUB_TOKEN` 代替 |
+| 代码仓库 Actions secret（可选） | `TICKET_SYNC_DEPLOY_KEY` | 仅 `codeRepo` checkout 的 `ssh-key` 与受保护 `main` 推送 | 不得进入 issue 操作、报告、artifact、Codex 或模型 |
+| issue 仓库 Actions secret（可选桥接） | `TICKET_BRIDGE_TOKEN` | 仅向 `codeRepo` 发送 `repository_dispatch` | 不得读取 issue 仓库，不得 checkout 代码仓库或注入其他 job |
+| issue 仓库 Actions variable（可选桥接） | `TICKET_BRIDGE_TARGET_REPO` | 指定 `codeRepo` 的 `[host/]owner/repo` | 不是凭据；必须通过格式校验 |
+
+外部 issue 场景下，脚本为 issue 调用与 code PR/推送调用分别构造最小 `gh` 环境，并剔除其他 token。GitHub Enterprise Server（主机名不是 `github.com` 且不以 `.ghe.com` 结尾）上，脚本会把所选的对应令牌映射为 `gh` 的 `GH_ENTERPRISE_TOKEN` 与 `GH_HOST`；GitHub.com 与 `*.ghe.com` 使用 `GH_TOKEN`。事件桥在非 `github.com` 主机上会把 `event_repo` 规范化为带主机形式，避免跨主机同名仓库混淆。GitHub Actions 中缺少 `TICKET_ISSUE_TOKEN` 时在首次 GitHub 调用前 fail-closed；本地手工运行可使用仓库范围 `gh` 登录，但代码仓库 `GITHUB_TOKEN`/`GH_TOKEN` 不会转发给外部 issue 仓库。
 
 ## 内容同步、原子 CLI 与编排交接
 

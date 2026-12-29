@@ -1,13 +1,26 @@
 name: BMAD Story Sync
 
 # Installed by bmad-gh (Story Setup CI), together with .github/scripts/bmad-story-sync.mjs.
-# When a merged PR closes a ticket's issue, runs Story Sync's script for that one issue: it mirrors
-# `tracker_status: done` into BMad's ticket tree and removes the issue's status label.
+# Same-repo: when a merged PR closes a ticket's issue as completed, runs Story Sync's script for that
+# one issue and mirrors `tracker_status: done` into BMad's ticket tree. Cross-repo: manual
+# workflow_dispatch, schedule, and a validated repository_dispatch from the issue repository run
+# against issueRepo and push only to codeRepo.
 # Needs BMad v7.2.1+ with Sofia's GitHub ticketing store, and BMad's `_bmad/` folder committed.
 
 on:
   issues:
     types: [closed]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "只同步指定 issue 编号；留空则全量同步"
+        required: false
+        type: string
+  repository_dispatch:
+    types: [bmad-story-sync-closed]
+  schedule:
+    # Cross-repository fallback; the resolver skips this event when issueRepo == codeRepo.
+    - cron: '17 * * * *'
 
 concurrency:
   group: bmad-story-sync
@@ -20,8 +33,9 @@ permissions:
 
 jobs:
   sync:
-    # Only a completed close can be done. Dropping a ticket is Sofia's call: she records why.
-    if: github.event.issue.state_reason == 'completed'
+    # Same-repo issues.closed keeps the existing completed guard. Manual, scheduled, and validated
+    # repository_dispatch events use the script's boundary/event validation instead.
+    if: github.event.issue.state_reason == 'completed' || github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -47,16 +61,40 @@ jobs:
         with:
           node-version: lts/*
 
+      - name: Resolve Story Sync event
+        id: event
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          PLAN="$RUNNER_TEMP/bmad-story-sync-plan.json"
+          node .github/scripts/bmad-story-sync.mjs --workflow-plan > "$PLAN"
+          cat "$PLAN"
+          {
+            echo "skip=$(jq -r 'if .skip == true then "true" else "false" end' "$PLAN")"
+            echo "same_repo=$(jq -r 'if .same_repo == true then "true" else "false" end' "$PLAN")"
+            echo "mode=$(jq -r '.mode // ""' "$PLAN")"
+            echo "issue=$(jq -r '.issue // ""' "$PLAN")"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Mirror the closed issue into the ticket tree
+        if: steps.event.outputs.skip != 'true' && steps.event.outputs.same_repo == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          ISSUE_NUMBER: ${{ steps.event.outputs.issue }}
+          EVENT_MODE: ${{ steps.event.outputs.mode }}
         run: |
           # All the logic is in the script, the same one Story Sync runs. It reads the store's
           # repository and label names from _bmad/custom/ticketing-store-config.toml.
           REPORT="$RUNNER_TEMP/bmad-story-sync.json"
-          node .github/scripts/bmad-story-sync.mjs \
-            --issue "$ISSUE_NUMBER" --event-repo "$GITHUB_REPOSITORY" > "$REPORT"
+          if [ "$EVENT_MODE" = "dispatch" ]; then
+            node .github/scripts/bmad-story-sync.mjs --dispatch > "$REPORT"
+          elif [ -n "$ISSUE_NUMBER" ]; then
+            node .github/scripts/bmad-story-sync.mjs \
+              --issue "$ISSUE_NUMBER" --event-repo "$GITHUB_REPOSITORY" > "$REPORT"
+          else
+            node .github/scripts/bmad-story-sync.mjs > "$REPORT"
+          fi
           cat "$REPORT"
 
           SKIPPED=$(jq -r '.skipped // empty' "$REPORT")
@@ -64,12 +102,40 @@ jobs:
             echo "::notice::$SKIPPED"
           fi
           if [ "$(jq '.needs_decision | length' "$REPORT")" != "0" ]; then
-            echo "::warning::Issue #$ISSUE_NUMBER closed without a merged PR. Run Story Sync to decide."
+            echo "::warning::Story Sync needs a decision. Run Story Sync manually to review."
+          fi
+
+      - name: Mirror the external issue repository into the ticket tree
+        if: steps.event.outputs.skip != 'true' && steps.event.outputs.same_repo == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TICKET_ISSUE_TOKEN: ${{ secrets.TICKET_ISSUE_TOKEN }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          ISSUE_NUMBER: ${{ steps.event.outputs.issue }}
+          EVENT_MODE: ${{ steps.event.outputs.mode }}
+        run: |
+          REPORT="$RUNNER_TEMP/bmad-story-sync.json"
+          if [ "$EVENT_MODE" = "dispatch" ]; then
+            node .github/scripts/bmad-story-sync.mjs --dispatch > "$REPORT"
+          elif [ -n "$ISSUE_NUMBER" ]; then
+            node .github/scripts/bmad-story-sync.mjs --issue "$ISSUE_NUMBER" > "$REPORT"
+          else
+            node .github/scripts/bmad-story-sync.mjs > "$REPORT"
+          fi
+          cat "$REPORT"
+
+          SKIPPED=$(jq -r '.skipped // empty' "$REPORT")
+          if [ -n "$SKIPPED" ]; then
+            echo "::notice::$SKIPPED"
+          fi
+          if [ "$(jq '.needs_decision | length' "$REPORT")" != "0" ]; then
+            echo "::warning::Story Sync needs a decision. Run Story Sync manually to review."
           fi
 
       - name: Commit and push
+        if: steps.event.outputs.skip != 'true'
         env:
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_NUMBER: ${{ steps.event.outputs.issue }}
         run: |
           REPORT="$RUNNER_TEMP/bmad-story-sync.json"
           FILES="$RUNNER_TEMP/bmad-story-sync.files"
@@ -91,7 +157,8 @@ jobs:
           git commit -m "$(jq -r --arg n "$ISSUE_NUMBER" '
             (.synced[0] // {}) as $s
             | if $s.to == "done" then "chore(sync): mark ticket \($s.ref) done (PR #\($s.pr))"
-              else "chore(sync): mirror issue #\($n) into the ticket tree" end' "$REPORT")"
+              elif $n != "" then "chore(sync): mirror issue #\($n) into the ticket tree"
+              else "chore(sync): mirror GitHub ticket status" end' "$REPORT")"
           # --autostash: LFS-tracked files are checked out as pointers (no lfs: true),
           # so the index sees them as unstaged. The rebase needs a clean tree even
           # though those changes are unrelated.
