@@ -32,6 +32,7 @@ const {
   isLegacyAutopilotPrBody,
   parseBmadCommand,
   readAutopilotMarkers,
+  renderSummary,
   selectConsumable,
   shouldIntake,
   trackerStatusForIssue,
@@ -863,6 +864,7 @@ const allOpts = (name) => args.flatMap((arg, i) => arg === name && args[i + 1] !
 const out = (value) => { process.stdout.write(typeof value === 'string' ? value : JSON.stringify(value)); };
 const fail = (message) => { process.stderr.write(message + '\n'); process.exit(1); };
 const ghToken = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '';
+const ghEnterpriseToken = process.env.GH_ENTERPRISE_TOKEN || '';
 const identity = (cfg.tokenIdentities || {})[ghToken] || null;
 const viewerLogin = () => identity?.viewer || cfg.viewerLogin || 'github-actions[bot]';
 const commentAuthor = () => identity?.login || cfg.commentAuthorLogin || viewerLogin();
@@ -874,8 +876,33 @@ const secretEnv = () => ({
   DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY || null,
   OPENAI_API_KEY: process.env.OPENAI_API_KEY || null,
 });
-const log = (args, stdin = null) => { cfg.calls.push({ cmd: 'gh', args, stdin, ghToken: ghToken || null, ghRepo: process.env.GH_REPO || null, ghHost: process.env.GH_HOST || null, secretEnv: secretEnv() }); save(); };
+const log = (args, stdin = null) => { cfg.calls.push({ cmd: 'gh', args, stdin, ghToken: ghToken || null, ghEnterpriseToken: ghEnterpriseToken || null, ghRepo: process.env.GH_REPO || null, ghHost: process.env.GH_HOST || null, secretEnv: secretEnv() }); save(); };
 log(args);
+const splitRepo = (value) => {
+  const parts = String(value || '').trim().split('/').filter(Boolean);
+  if (parts.length === 2) return { host: '', owner: parts[0], name: parts[1] };
+  if (parts.length === 3) return { host: parts[0].toLowerCase(), owner: parts[1], name: parts[2] };
+  return null;
+};
+const requestedRepo = () => opt('-R') || '';
+const configuredIssueRepo = () => cfg.issueRepo || cfg.storeRepo || '';
+const configuredCodeRepo = () => {
+  const info = cfg.repo || { owner: { login: 'acme' }, name: 'demo' };
+  return (info.owner?.login || info.owner?.name || 'acme') + '/' + (info.name || 'demo');
+};
+const repoMatches = (expected, requested) => {
+  const a = splitRepo(expected);
+  const b = splitRepo(requested);
+  return !requested || !expected || Boolean(a && b && a.owner.toLowerCase() === b.owner.toLowerCase() && a.name.toLowerCase() === b.name.toLowerCase());
+};
+const assertIssueRepo = () => {
+  const requested = requestedRepo();
+  if (requested && configuredIssueRepo() && !repoMatches(configuredIssueRepo(), requested)) fail('issue repository mismatch: ' + requested);
+};
+const assertCodeRepo = () => {
+  const requested = requestedRepo();
+  if (requested && !repoMatches(configuredCodeRepo(), requested)) fail('code repository mismatch: ' + requested);
+};
 if (cfg.ghDelayMs && ((args[0] === 'issue' && args[1] === 'view') || (args[0] === 'api' && args[1] === 'user'))) {
   const until = Date.now() + cfg.ghDelayMs;
   while (Date.now() < until) {
@@ -883,12 +910,14 @@ if (cfg.ghDelayMs && ((args[0] === 'issue' && args[1] === 'view') || (args[0] ==
   }
 }
 if (args[0] === 'issue' && args[1] === 'list') {
+  assertIssueRepo();
   if (cfg.failIssueList) fail(cfg.failIssueList);
   const state = opt('--state') || 'all';
   out(cfg.issues.filter((issue) => state === 'all' || issue.state.toLowerCase() === state));
   process.exit(0);
 }
 if (args[0] === 'issue' && args[1] === 'view') {
+  assertIssueRepo();
   cfg.issueViewCalls = (cfg.issueViewCalls || 0) + 1;
   save();
   if (cfg.failIssueViewOnCall && cfg.issueViewCalls === cfg.failIssueViewOnCall) fail('simulated issue view failure');
@@ -899,6 +928,7 @@ if (args[0] === 'issue' && args[1] === 'view') {
   process.exit(0);
 }
 if (args[0] === 'issue' && args[1] === 'edit') {
+  assertIssueRepo();
   const issue = cfg.issues.find((item) => item.number === Number(args[2]));
   if (!issue) fail('issue not found');
   const addLabels = allOpts('--add-label');
@@ -912,6 +942,7 @@ if (args[0] === 'issue' && args[1] === 'edit') {
   process.exit(0);
 }
 if (args[0] === 'issue' && args[1] === 'comment') {
+  assertIssueRepo();
   const issue = cfg.issues.find((item) => item.number === Number(args[2]));
   if (!issue) fail('issue not found');
   const body = opt('--body') || '';
@@ -931,6 +962,7 @@ if (args[0] === 'issue' && args[1] === 'comment') {
   process.exit(0);
 }
 if (args[0] === 'issue' && args[1] === 'close') {
+  assertIssueRepo();
   const issue = cfg.issues.find((item) => item.number === Number(args[2]));
   if (!issue) fail('issue not found');
   issue.state = 'CLOSED';
@@ -939,6 +971,7 @@ if (args[0] === 'issue' && args[1] === 'close') {
   process.exit(0);
 }
 if (args[0] === 'issue' && args[1] === 'reopen') {
+  assertIssueRepo();
   const issue = cfg.issues.find((item) => item.number === Number(args[2]));
   if (!issue) fail('issue not found');
   issue.state = 'OPEN';
@@ -954,15 +987,39 @@ if (args[0] === 'label' && args[1] === 'create') {
   process.exit(0);
 }
 if (args[0] === 'api' && args[1] === 'user') { out(viewerLogin() + '\n'); process.exit(0); }
-if (args[0] === 'repo' && args[1] === 'view') { out(cfg.repo || { owner: { login: 'acme' }, name: 'demo', defaultBranchRef: { name: 'main' } }); process.exit(0); }
+if (args[0] === 'repo' && args[1] === 'view') {
+  const requested = requestedRepo();
+  const repoView = identity?.repoView || (cfg.repoViews || {})[requested || (ghToken ? 'token:' + ghToken : 'current')];
+  if (repoView) { out(repoView); process.exit(0); }
+  if (requested) {
+    const parsed = splitRepo(requested);
+    if (!parsed) fail('invalid requested repository: ' + requested);
+    const base = cfg.repo || {};
+    out({
+      owner: { login: parsed.owner },
+      name: parsed.name,
+      nameWithOwner: parsed.owner + '/' + parsed.name,
+      defaultBranchRef: base.defaultBranchRef || { name: 'main' },
+      url: 'https://' + (parsed.host || 'github.com') + '/' + parsed.owner + '/' + parsed.name,
+    });
+    process.exit(0);
+  }
+  out(cfg.repo || { owner: { login: 'acme' }, name: 'demo', defaultBranchRef: { name: 'main' } });
+  process.exit(0);
+}
 if (args[0] === 'api') {
   const resource = args.find((arg) => String(arg).startsWith('repos/')) || '';
-  const permissionMatch = resource.match(/collaborators\/([^/]+)\/permission$/);
+  const permissionMatch = resource.match(/repos\/([^/]+)\/([^/]+)\/collaborators\/([^/]+)\/permission$/);
   if (permissionMatch) {
-    const login = decodeURIComponent(permissionMatch[1]);
+    const repoName = permissionMatch[1] + '/' + permissionMatch[2];
+    const login = decodeURIComponent(permissionMatch[3]);
+    const key = repoName + ':' + login;
+    const repoError = (cfg.permissionErrorsByRepo || {})[key];
+    if (repoError) fail(repoError);
     if (cfg.authorPermissionErrors?.[login]) fail(cfg.authorPermissionErrors[login]);
-    if (cfg.blankAuthorPermission?.[login]) { out(''); process.exit(0); }
-    out((cfg.authorPermissions?.[login] || 'none') + '\n');
+    if ((cfg.blankPermissionsByRepo || {})[key] || cfg.blankAuthorPermission?.[login]) { out(''); process.exit(0); }
+    const permission = (cfg.permissionsByRepo || {})[repoName]?.[login] ?? cfg.authorPermissions?.[login];
+    out((permission || 'none') + '\n');
     process.exit(0);
   }
   const match = resource.match(/pulls\/(\d+)\/files/);
@@ -975,6 +1032,7 @@ if (args[0] === 'api') {
 if (args[0] === 'api' && args[1] === 'graphql') {
   const query = opt('query') || args.join(' ');
   if (query.includes('authorAssociation')) {
+    assertIssueRepo();
     const num = Number((allOpts('-F').find((v) => v.startsWith('num=')) || opt('-F') || '').replace('num=', '') || opt('num') || 0);
     if (cfg.authorAssociationErrors?.[String(num)]) fail(cfg.authorAssociationErrors[String(num)]);
     if (cfg.blankAuthorAssociation?.[String(num)]) { out(''); process.exit(0); }
@@ -983,18 +1041,21 @@ if (args[0] === 'api' && args[1] === 'graphql') {
     process.exit(0);
   }
   if (query.includes('CLOSED_EVENT')) {
+    assertIssueRepo();
     const num = Number((allOpts('-F').find((v) => v.startsWith('num=')) || opt('-F') || '').replace('num=', '') || opt('num') || 0);
     const pr = (cfg.mergedPrs || {})[num];
     out(pr ? String(pr) + '\n' : '');
     process.exit(0);
   }
   if (query.includes('REOPENED_EVENT')) {
+    assertIssueRepo();
     const num = Number((allOpts('-F').find((v) => v.startsWith('num=')) || opt('-F') || '').replace('num=', '') || opt('num') || 0);
     const reopened = (cfg.reopenedAt || {})[String(num)] || '';
     out(reopened ? String(reopened) + '\n' : '');
     process.exit(0);
   }
   if (query.includes('blockedBy')) {
+    assertIssueRepo();
     if (cfg.blockedByError) fail(cfg.blockedByError);
     const num = Number((allOpts('-F').find((v) => v.startsWith('num=')) || opt('-F') || '').replace('num=', '') || 0);
     out(((cfg.blockedBy || {})[num] || []).join('\n') + '\n');
@@ -1003,12 +1064,14 @@ if (args[0] === 'api' && args[1] === 'graphql') {
   fail('unsupported graphql query');
 }
 if (args[0] === 'pr' && args[1] === 'list') {
+  assertCodeRepo();
   const state = opt('--state') || 'open';
   const head = opt('--head');
   out((cfg.prs || []).filter((pr) => (state === 'all' || pr.state.toLowerCase() === state.toLowerCase()) && (!head || pr.headRefName === head)));
   process.exit(0);
 }
 if (args[0] === 'pr' && args[1] === 'view') {
+  assertCodeRepo();
   const key = args[2];
   const pr = (cfg.prs || []).find((item) => String(item.number) === key || item.headRefName === key);
   if (!pr) fail('pr not found');
@@ -1018,11 +1081,13 @@ if (args[0] === 'pr' && args[1] === 'view') {
   process.exit(0);
 }
 if (args[0] === 'pr' && args[1] === 'diff') {
+  assertCodeRepo();
   const pr = (cfg.prs || []).find((item) => String(item.number) === args[2]);
   out(((cfg.prFiles || {})[args[2]] || []).join('\n') + '\n');
   process.exit(0);
 }
 if (args[0] === 'pr' && args[1] === 'create') {
+  assertCodeRepo();
   const number = cfg.nextPrNumber || 100;
   cfg.nextPrNumber = number + 1;
   const pr = { number, state: 'OPEN', isDraft: false, mergedAt: null, closedAt: null, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', statusCheckRollup: [], files: [], url: 'https://github.com/acme/demo/pull/' + number, headRefName: opt('--head'), baseRefName: opt('--base') || 'main', isCrossRepository: false, headRepositoryOwner: { login: cfg.repo?.owner?.login || 'acme' }, author: { login: commentAuthor() }, title: opt('--title'), body: opt('--body'), labels: allOpts('--label').flatMap((v) => v.split(',')).filter(Boolean).map((name) => ({ name })) };
@@ -1033,6 +1098,7 @@ if (args[0] === 'pr' && args[1] === 'create') {
   process.exit(0);
 }
 if (args[0] === 'pr' && args[1] === 'edit') {
+  assertCodeRepo();
   const pr = (cfg.prs || []).find((item) => String(item.number) === args[2]);
   if (!pr) fail('pr not found');
   pr.labels = pr.labels || [];
@@ -1043,6 +1109,7 @@ if (args[0] === 'pr' && args[1] === 'edit') {
   process.exit(0);
 }
 if (args[0] === 'pr' && args[1] === 'merge') {
+  assertCodeRepo();
   const pr = (cfg.prs || []).find((item) => String(item.number) === args[2]);
   if (!pr) fail('pr not found');
   pr.state = 'MERGED';
@@ -1070,7 +1137,16 @@ const secretEnv = () => ({
   DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY || null,
   OPENAI_API_KEY: process.env.OPENAI_API_KEY || null,
 });
-cfg.calls.push({ cmd: 'uv', args, stdin, secretEnv: secretEnv() });
+const sensitiveTokens = () => ({
+  TICKET_ISSUE_TOKEN: process.env.TICKET_ISSUE_TOKEN || null,
+  TICKET_BRIDGE_TOKEN: process.env.TICKET_BRIDGE_TOKEN || null,
+  TICKET_SYNC_DEPLOY_KEY: process.env.TICKET_SYNC_DEPLOY_KEY || null,
+  AUTOPILOT_GITHUB_TOKEN: process.env.AUTOPILOT_GITHUB_TOKEN || null,
+  GH_ENTERPRISE_TOKEN: process.env.GH_ENTERPRISE_TOKEN || null,
+  GH_TOKEN: process.env.GH_TOKEN || null,
+  GITHUB_TOKEN: process.env.GITHUB_TOKEN || null,
+});
+cfg.calls.push({ cmd: 'uv', args, stdin, secretEnv: secretEnv(), sensitiveTokens: sensitiveTokens() });
 save();
 if (args.includes('--no-project')) {
   const layers = cfg.storeLayers || [{ tickets: { store: 'github', repo: cfg.storeRepo || '' } }];
@@ -1257,8 +1333,11 @@ cfg.codexCalls.push({
     MODEL_AUTH: process.env.MODEL_AUTH || null,
     GH_TOKEN: process.env.GH_TOKEN || null,
     GITHUB_TOKEN: process.env.GITHUB_TOKEN || null,
+    GH_ENTERPRISE_TOKEN: process.env.GH_ENTERPRISE_TOKEN || null,
     AUTOPILOT_GITHUB_TOKEN: process.env.AUTOPILOT_GITHUB_TOKEN || null,
     TICKET_SYNC_DEPLOY_KEY: process.env.TICKET_SYNC_DEPLOY_KEY || null,
+    TICKET_ISSUE_TOKEN: process.env.TICKET_ISSUE_TOKEN || null,
+    TICKET_BRIDGE_TOKEN: process.env.TICKET_BRIDGE_TOKEN || null,
     BMAD_GH_GIT_TOKEN: process.env.BMAD_GH_GIT_TOKEN || null,
     HOME: process.env.HOME || null,
   },
@@ -1889,6 +1968,10 @@ function makeFixture({
     blockedBy: {},
     authorPermissions: {},
     authorPermissionErrors: {},
+    permissionsByRepo: {},
+    permissionErrorsByRepo: {},
+    blankPermissionsByRepo: {},
+    repoViews: {},
     failIssueList: null,
     codex,
     codexReview,
@@ -11003,33 +11086,42 @@ describe('review-driven regression coverage', () => {
     const fixture = makeFixture({
       policyOverrides: { mode: 'auto' },
       storeRepo: 'acme/planning',
+      tickets: [
+        readyRow(3, '1.1', {
+          remote: 'https://github.com/acme/planning/issues/3',
+        }),
+      ],
     });
     const eventPath = join(fixture.root, 'schedule-event.json');
     writeFileSync(
       eventPath,
       JSON.stringify({ action: null, repository: { full_name: 'acme/demo' } }),
     );
-    const result = fixture.run([
-      'plan',
-      '--now',
-      NOW,
-      '--event-type',
-      'schedule',
-      '--event-path',
-      eventPath,
-    ]);
+    const result = fixture.run(
+      ['plan', '--now', NOW, '--event-type', 'schedule', '--event-path', eventPath],
+      { GH_TOKEN: 'code-token', TICKET_ISSUE_TOKEN: 'issue-token' },
+    );
     expect(result.status, result.stderr).toBe(0);
     expect(result.json.selected).toHaveLength(1);
+    expect(result.json).toMatchObject({
+      issue_repo: 'acme/planning',
+      code_repo: 'acme/demo',
+      same_repo: false,
+    });
+    const calls = fixture.readConfig().calls.filter((call) => call.cmd === 'gh');
     expect(
-      fixture
-        .readConfig()
-        .calls.some(
-          (call) =>
-            call.cmd === 'gh' &&
-            call.args.includes('issue') &&
-            call.args.includes('-R') &&
-            call.args.includes('acme/planning'),
-        ),
+      calls.some(
+        (call) =>
+          call.args.includes('issue') &&
+          call.args.includes('-R') &&
+          call.args.includes('acme/planning') &&
+          call.ghToken === 'issue-token',
+      ),
+    ).toBe(true);
+    expect(
+      calls
+        .filter((call) => call.args.includes('issue') && call.args.includes('-R'))
+        .every((call) => call.ghToken === 'issue-token'),
     ).toBe(true);
   });
 
@@ -11051,7 +11143,9 @@ describe('review-driven regression coverage', () => {
     expect(result.status, result.stderr).toBe(0);
     const calls = fixture.readConfig().calls.filter((call) => call.cmd === 'gh');
     expect(calls.length).toBeGreaterThan(0);
-    expect(calls.every((call) => call.ghRepo === null && call.ghHost === null)).toBe(true);
+    expect(calls.every((call) => call.ghRepo === null)).toBe(true);
+    expect(calls.every((call) => call.ghHost === null || call.ghHost === 'ghe.example')).toBe(true);
+    expect(calls.some((call) => call.ghHost === 'other.example')).toBe(false);
     expect(calls).toContainEqual(
       expect.objectContaining({
         args: expect.arrayContaining(['issue', 'list', '-R', 'ghe.example/acme/demo']),
@@ -11131,6 +11225,13 @@ describe('review-driven regression coverage', () => {
     ]);
     expect(plan.status, plan.stderr).toBe(0);
     expect(plan.json.warnings.join('\n')).toContain('differs from ticket store');
+    expect(plan.json.skip_reason).toBe('event_repo_mismatch');
+    expect(plan.json.repository_boundary).toMatchObject({
+      event_repo: 'ghe.example/acme/planning',
+      issue_repo: 'acme/planning',
+      code_repo: 'acme/demo',
+      applied: false,
+    });
     expect(
       fixture
         .readConfig()
@@ -14742,5 +14843,1106 @@ describe('Autopilot 自动合并触发、关闭与工单回写闭环', () => {
     expect(fixture.readConfig().issues[0].labels.map((label) => label.name)).toContain(
       'autopilot:paused',
     );
+  });
+});
+
+describe('跨仓 Autopilot 生命周期与授权隔离', () => {
+  const ISSUE_REPO = 'acme/planning';
+  const CODE_REPO = 'acme/demo';
+  const ISSUE_TOKEN = 'issue-token-sentinel';
+  const CODE_TOKEN = 'code-token-sentinel';
+  const AUTOMATION_TOKEN = 'automation-token-sentinel';
+  const BASE_ENV = {
+    GH_TOKEN: CODE_TOKEN,
+    TICKET_ISSUE_TOKEN: ISSUE_TOKEN,
+    AUTOPILOT_GITHUB_TOKEN: AUTOMATION_TOKEN,
+  };
+  const branch = 'story/1.1-story-1-1';
+
+  function crossRepoFixture({ policyOverrides = {}, issues, tickets, ...options } = {}) {
+    return makeFixture({
+      storeRepo: ISSUE_REPO,
+      policyOverrides: { mode: 'auto', ...policyOverrides },
+      issues: issues ?? [openIssue(3, { labels: [{ name: 'backlog' }, { name: 'story' }] })],
+      tickets: tickets ?? [
+        readyRow(3, '1.1', {
+          remote: `https://github.com/${ISSUE_REPO}/issues/3`,
+        }),
+      ],
+      ...options,
+    });
+  }
+
+  function updateConfig(fixture, patch) {
+    const cfg = fixture.readConfig();
+    Object.assign(cfg, patch);
+    writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
+    return cfg;
+  }
+
+  function ghCalls(fixture, predicate) {
+    return fixture
+      .readConfig()
+      .calls.filter((call) => call.cmd === 'gh' && predicate(call.args, call));
+  }
+
+  function commandComment(command, actor = 'alice', association = 'MEMBER') {
+    return {
+      id: `IC_${command}_${actor}`,
+      author: { login: actor },
+      authorAssociation: association,
+      body: `/bmad ${command}`,
+      createdAt: '2026-12-24T18:50:00Z',
+    };
+  }
+
+  function processedApprovalComments(actor = 'alice', association = 'MEMBER') {
+    const commandId = `IC_run_${actor}`;
+    return [
+      {
+        id: commandId,
+        author: { login: actor },
+        authorAssociation: association,
+        body: '/bmad run',
+        createdAt: '2026-12-24T18:50:00Z',
+      },
+      botComment(
+        `IC_command_${actor}`,
+        marker('command', {
+          comment_id: commandId,
+          command: 'run',
+          processed_at: '2026-12-24T18:50:01Z',
+        }),
+        { createdAt: '2026-12-24T18:50:01Z' },
+      ),
+      botComment(
+        `IC_approved_${actor}`,
+        marker('approved', {
+          version: 1,
+          comment_id: commandId,
+          created_at: '2026-12-24T18:50:00Z',
+        }),
+        { createdAt: '2026-12-24T18:50:01Z' },
+      ),
+    ];
+  }
+
+  function setPermissions(
+    fixture,
+    { issue = 'admin', code = 'write', codeError = null, issueError = null } = {},
+  ) {
+    const cfg = fixture.readConfig();
+    cfg.permissionsByRepo = {
+      [ISSUE_REPO]: { alice: issue },
+      [CODE_REPO]: { alice: code },
+    };
+    cfg.permissionErrorsByRepo = {
+      ...(codeError ? { [`${CODE_REPO}:alice`]: codeError } : {}),
+      ...(issueError ? { [`${ISSUE_REPO}:alice`]: issueError } : {}),
+    };
+    writeFileSync(fixture.cfgPath, JSON.stringify(cfg, null, 2));
+  }
+
+  function greenChecks() {
+    return [{ __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'SUCCESS' }];
+  }
+
+  function openCrossRepoPr(number, extra = {}) {
+    return openPr(number, branch, 'sha-green', {
+      statusCheckRollup: greenChecks(),
+      body: `Closes ${ISSUE_REPO}#3`,
+      ...extra,
+    });
+  }
+
+  function nonMetaIssueComments(fixture) {
+    return ghCalls(fixture, (args) => args[0] === 'issue' && args[1] === 'comment')
+      .map((call) => {
+        const index = call.args.indexOf('--body');
+        return index >= 0 ? String(call.args[index + 1] ?? '') : '';
+      })
+      .filter((body) => !body.includes('bmad-gh-autopilot:meta'));
+  }
+
+  function issueStateMutations(fixture) {
+    return ghCalls(fixture, (args) => args[0] === 'issue' && ['edit', 'close'].includes(args[1]));
+  }
+
+  it('renders the resolved repository boundary in the report summary', () => {
+    const summary = renderSummary({
+      mode: 'auto',
+      now: NOW,
+      timezone: 'Asia/Shanghai',
+      policy_hash: 'a'.repeat(64),
+      dry_run: false,
+      issue_repo: ISSUE_REPO,
+      code_repo: CODE_REPO,
+      same_repo: false,
+    });
+    expect(summary).toContain(
+      `issue \`${ISSUE_REPO}\` / code \`${CODE_REPO}\` / same_repo \`false\``,
+    );
+  });
+
+  it('routes plan issue reads, lease writes, and PR evaluation to the correct repositories with scoped tokens', () => {
+    const fixture = crossRepoFixture();
+    const result = fixture.run(['plan', '--now', NOW], BASE_ENV);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.warnings).toEqual([]);
+    expect(result.json).toMatchObject({
+      issue_repo: ISSUE_REPO,
+      code_repo: CODE_REPO,
+      same_repo: false,
+    });
+    expect(result.json.selected).toEqual([
+      expect.objectContaining({ issue: 3, selected: true, reason: 'ready' }),
+    ]);
+
+    const calls = fixture.readConfig().calls.filter((call) => call.cmd === 'gh');
+    const issueWrites = calls.filter(
+      (call) => call.args[0] === 'issue' && ['comment', 'edit'].includes(call.args[1]),
+    );
+    expect(issueWrites.length).toBeGreaterThan(0);
+    for (const call of issueWrites) {
+      expect(call.args).toEqual(expect.arrayContaining(['-R', ISSUE_REPO]));
+      expect(call.ghToken).toBe(ISSUE_TOKEN);
+    }
+    const issueReads = calls.filter(
+      (call) =>
+        call.args[0] === 'issue' || (call.args[0] === 'repo' && call.args.includes(ISSUE_REPO)),
+    );
+    expect(issueReads.length).toBeGreaterThan(0);
+    for (const call of issueReads) expect(call.ghToken).toBe(ISSUE_TOKEN);
+
+    const codeCalls = calls.filter((call) => call.args[0] === 'pr');
+    expect(codeCalls).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ args: expect.arrayContaining(['pr', 'list']) }),
+      ]),
+    );
+    for (const call of codeCalls) expect(call.ghToken).toBe(CODE_TOKEN);
+  });
+
+  it('fails closed with structured zero-write reasons for foreign events, remote mismatches, and missing issue tokens', () => {
+    const foreignEvent = crossRepoFixture();
+    const eventResult = foreignEvent.run(
+      [
+        'plan',
+        '--now',
+        NOW,
+        '--event-type',
+        'issues',
+        '--event-action',
+        'labeled',
+        '--event-repo',
+        CODE_REPO,
+        '--issue',
+        '3',
+      ],
+      BASE_ENV,
+    );
+    expect(eventResult.status, eventResult.stderr).toBe(0);
+    expect(eventResult.json.skip_reason).toBe('event_repo_mismatch');
+    expect(eventResult.json).toMatchObject({
+      issue_repo: ISSUE_REPO,
+      code_repo: CODE_REPO,
+      same_repo: false,
+    });
+    expect(eventResult.json.repository_boundary).toMatchObject({
+      event_repo: CODE_REPO,
+      issue_repo: ISSUE_REPO,
+      code_repo: CODE_REPO,
+      matched: false,
+      applied: false,
+    });
+    expect(ghCalls(foreignEvent, (args) => args[0] === 'issue' && args[1] === 'list')).toEqual([]);
+    expect(
+      ghCalls(foreignEvent, (args) => args[0] === 'issue' && ['edit', 'comment'].includes(args[1])),
+    ).toEqual([]);
+
+    const wrongRemote = crossRepoFixture({
+      tickets: [
+        readyRow(3, '1.1', {
+          remote: 'https://github.com/acme/other/issues/3',
+        }),
+      ],
+    });
+    const remoteResult = wrongRemote.run(['plan', '--now', NOW], BASE_ENV);
+    expect(remoteResult.status, remoteResult.stderr).toBe(0);
+    expect(remoteResult.json.skip_reason).toBe('config_repo_mismatch');
+    expect(remoteResult.json.repository_boundary).toMatchObject({
+      issue_repo: ISSUE_REPO,
+      code_repo: CODE_REPO,
+      matched: false,
+    });
+    expect(
+      ghCalls(
+        wrongRemote,
+        (args) => args[0] === 'issue' || (args[0] === 'label' && args[1] === 'create'),
+      ),
+    ).toEqual([]);
+
+    const missingToken = crossRepoFixture();
+    const tokenResult = missingToken.run(['plan', '--now', NOW], {
+      GITHUB_ACTIONS: 'true',
+      GH_TOKEN: CODE_TOKEN,
+      TICKET_ISSUE_TOKEN: '',
+    });
+    expect(tokenResult.status, tokenResult.stderr).toBe(0);
+    expect(tokenResult.json.skip_reason).toBe('issue_token_missing');
+    expect(tokenResult.json.repository_boundary).toMatchObject({
+      issue_repo: ISSUE_REPO,
+      code_repo: CODE_REPO,
+      matched: false,
+    });
+    expect(ghCalls(missingToken, (args) => args[0] === 'issue')).toEqual([]);
+  });
+
+  it('rejects a token whose repository identity does not match the configured issue repository', () => {
+    const fixture = crossRepoFixture();
+    updateConfig(fixture, {
+      tokenIdentities: {
+        [ISSUE_TOKEN]: {
+          repoView: {
+            owner: { login: 'acme' },
+            name: 'wrong-issues',
+            nameWithOwner: 'acme/wrong-issues',
+            defaultBranchRef: { name: 'main' },
+            url: 'https://github.com/acme/wrong-issues',
+          },
+        },
+      },
+    });
+    const result = fixture.run(['plan', '--now', NOW], BASE_ENV);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.skip_reason).toBe('token_identity_mismatch');
+    expect(result.json.repository_boundary).toMatchObject({
+      scope: 'issue',
+      expected_repo: ISSUE_REPO,
+      actual_repo: 'acme/wrong-issues',
+      matched: false,
+      applied: false,
+    });
+    expect(ghCalls(fixture, (args) => args[0] === 'issue' && args[1] === 'list')).toEqual([]);
+  });
+
+  it('routes cross-repository GitHub Enterprise issue and code tokens through host-scoped environments', () => {
+    const fixture = crossRepoFixture({
+      repoInfo: {
+        owner: { login: 'acme' },
+        name: 'demo',
+        defaultBranchRef: { name: 'main' },
+        url: 'https://ghe.example/acme/demo',
+      },
+      tickets: [
+        readyRow(3, '1.1', {
+          remote: 'https://ghe.example/acme/planning/issues/3',
+        }),
+      ],
+    });
+    const result = fixture.run(['plan', '--now', NOW, '--dry-run'], {
+      ...BASE_ENV,
+      GITHUB_ACTIONS: 'true',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json).toMatchObject({
+      issue_repo: 'ghe.example/acme/planning',
+      code_repo: 'ghe.example/acme/demo',
+      same_repo: false,
+    });
+    const calls = fixture.readConfig().calls.filter((call) => call.cmd === 'gh');
+    const issueCalls = calls.filter(
+      (call) =>
+        call.args[0] === 'issue' ||
+        (call.args[0] === 'repo' && call.args.includes('ghe.example/acme/planning')),
+    );
+    expect(issueCalls.length).toBeGreaterThan(0);
+    for (const call of issueCalls) {
+      expect(call.ghHost).toBe('ghe.example');
+      expect(call.ghEnterpriseToken).toBe(ISSUE_TOKEN);
+      expect(call.ghToken).toBeNull();
+    }
+    const prCalls = calls.filter((call) => call.args[0] === 'pr');
+    expect(prCalls.length).toBeGreaterThan(0);
+    for (const call of prCalls) {
+      expect(call.ghHost).toBe('ghe.example');
+      expect(call.ghEnterpriseToken).toBe(CODE_TOKEN);
+      expect(call.ghToken).toBeNull();
+    }
+    for (const call of fixture.readConfig().calls.filter((item) => item.cmd === 'uv')) {
+      expect(call.sensitiveTokens.GH_ENTERPRISE_TOKEN).toBeNull();
+    }
+  });
+
+  it('accepts only the minimal Autopilot dispatch payload and re-reads the live issue before planning', () => {
+    const valid = crossRepoFixture();
+    const eventPath = join(valid.root, 'dispatch.json');
+    writeFileSync(
+      eventPath,
+      JSON.stringify({
+        action: 'triggered',
+        repository: { full_name: CODE_REPO },
+        client_payload: {
+          kind: 'autopilot-issue-event',
+          event_repo: ISSUE_REPO,
+          issue: 3,
+          action: 'closed',
+        },
+      }),
+    );
+    const result = valid.run(
+      ['plan', '--now', NOW, '--event-type', 'repository_dispatch', '--event-path', eventPath],
+      BASE_ENV,
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.event).toMatchObject({
+      type: 'repository_dispatch',
+      issue: 3,
+      event_repo: ISSUE_REPO,
+      live_reread: true,
+    });
+    // Payload claimed closed, but live issueRepo state is open and remains authoritative.
+    expect(result.json.selected.map((item) => item.issue)).toEqual([3]);
+    expect(
+      ghCalls(
+        valid,
+        (args, call) =>
+          args[0] === 'issue' &&
+          args[1] === 'view' &&
+          args[2] === '3' &&
+          args.includes(ISSUE_REPO) &&
+          call.ghToken === ISSUE_TOKEN,
+      ).length,
+    ).toBeGreaterThan(0);
+
+    for (const [name, payload] of [
+      [
+        'extra-field',
+        {
+          kind: 'autopilot-issue-event',
+          event_repo: ISSUE_REPO,
+          issue: 3,
+          action: 'closed',
+          body: 'untrusted',
+        },
+      ],
+      ['wrong-kind', { kind: 'story-sync', event_repo: ISSUE_REPO, issue: 3, action: 'closed' }],
+      [
+        'wrong-repo',
+        { kind: 'autopilot-issue-event', event_repo: CODE_REPO, issue: 3, action: 'closed' },
+      ],
+      [
+        'invalid-issue',
+        { kind: 'autopilot-issue-event', event_repo: ISSUE_REPO, issue: 0, action: 'closed' },
+      ],
+    ]) {
+      const fixture = crossRepoFixture();
+      const path = join(fixture.root, `${name}.json`);
+      writeFileSync(
+        path,
+        JSON.stringify({
+          action: 'triggered',
+          repository: { full_name: CODE_REPO },
+          client_payload: payload,
+        }),
+      );
+      const invalid = fixture.run(
+        ['plan', '--now', NOW, '--event-type', 'repository_dispatch', '--event-path', path],
+        BASE_ENV,
+      );
+      expect(invalid.status, `${name}: ${invalid.stderr}`).toBe(0);
+      expect(invalid.json.skip_reason, name).toMatch(
+        /^(?:invalid_dispatch_payload|event_repo_mismatch)$/,
+      );
+      const calls = fixture.readConfig().calls.filter((call) => call.cmd === 'gh');
+      if (name === 'wrong-repo') {
+        expect(
+          calls.filter((call) => call.args[0] === 'issue' || call.args[0] === 'pr'),
+          name,
+        ).toEqual([]);
+      } else {
+        expect(calls, name).toEqual([]);
+      }
+    }
+  });
+
+  it('auto-merges a same-repository PR and explicitly closes the external issue with done in the same plan', () => {
+    const fixture = crossRepoFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [
+        openIssue(3, {
+          labels: [{ name: 'review' }, { name: 'story' }],
+        }),
+      ],
+      tickets: [
+        {
+          ...readyRow(3, '1.1', { remote: `https://github.com/${ISSUE_REPO}/issues/3` }),
+          tracker_status: 'review',
+          state: 'review',
+        },
+      ],
+    });
+    updateConfig(fixture, {
+      prs: [openCrossRepoPr(150)],
+      prFiles: { 150: ['src/feature.js'] },
+    });
+    const result = fixture.run(['plan', '--now', NOW], BASE_ENV);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json).toMatchObject({
+      issue_repo: ISSUE_REPO,
+      code_repo: CODE_REPO,
+      same_repo: false,
+    });
+    expect(result.json.prs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ number: 150, action: 'merge', closed_issues: [3] }),
+      ]),
+    );
+    expect(result.json.lifecycle).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'pr_merged', pr: 150, issues: [3], source: 'auto_merge' }),
+        expect.objectContaining({ type: 'completed_close', issue: 3, merged_pr: 150 }),
+      ]),
+    );
+    const calls = fixture.readConfig().calls.filter((call) => call.cmd === 'gh');
+    const merge = calls.find((call) => call.args[0] === 'pr' && call.args[1] === 'merge');
+    const close = calls.find((call) => call.args[0] === 'issue' && call.args[1] === 'close');
+    expect(merge).toBeTruthy();
+    expect(merge.args).toEqual(expect.arrayContaining(['--match-head-commit', 'sha-green']));
+    expect(merge.ghToken).toBe(CODE_TOKEN);
+    expect(close).toBeTruthy();
+    expect(close.args).toEqual(expect.arrayContaining(['-R', ISSUE_REPO, '--reason', 'completed']));
+    expect(close.ghToken).toBe(ISSUE_TOKEN);
+    const issueEdits = calls.filter((call) => call.args[0] === 'issue' && call.args[1] === 'edit');
+    expect(issueEdits.length).toBeGreaterThan(0);
+    for (const call of issueEdits) {
+      expect(call.args).toEqual(expect.arrayContaining(['-R', ISSUE_REPO]));
+      expect(call.ghToken).toBe(ISSUE_TOKEN);
+    }
+    expect(fixture.readConfig().issues[0].state).toBe('CLOSED');
+    expect(fixture.readConfig().tickets[0].tracker_status).toBe('done');
+  });
+
+  it('consumes cross-repo work in codeRepo and keeps issue writes in issueRepo without leaking tokens', () => {
+    const runnerTemp = makeSafeTestRoot('cross-repo-runner-');
+    const fixture = crossRepoFixture({
+      git: true,
+      codex: { file: 'src/cross-repo.txt', content: 'implemented\n' },
+    });
+    const plan = fixture.run(['plan', '--now', NOW], BASE_ENV);
+    expect(plan.status, plan.stderr).toBe(0);
+    const selected = plan.json.selected[0];
+    expect(selected.issue).toBe(3);
+    const sentinels = {
+      ...BASE_ENV,
+      GITHUB_TOKEN: CODE_TOKEN,
+      GH_ENTERPRISE_TOKEN: 'enterprise-token-sentinel',
+      TICKET_BRIDGE_TOKEN: 'bridge-token-sentinel',
+      TICKET_SYNC_DEPLOY_KEY: 'deploy-key-sentinel',
+      DEEPSEEK_API_KEY: 'model-key-sentinel',
+      OPENAI_API_KEY: 'openai-key-sentinel',
+      RUNNER_TEMP: runnerTemp,
+      BMAD_GH_AUTOPILOT_TMP_ROOT: '/tmp',
+      XDG_CACHE_HOME: '/tmp',
+      TMPDIR: '/tmp',
+    };
+    const consumed = fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', selected.run_id],
+      sentinels,
+    );
+    expect(consumed.status, consumed.json?.error ?? consumed.stderr).toBe(0);
+    expect(consumed.json).toMatchObject({
+      issue: 3,
+      status: 'succeeded',
+      issue_repo: ISSUE_REPO,
+      code_repo: CODE_REPO,
+      same_repo: false,
+    });
+    const cfg = fixture.readConfig();
+    expect(cfg.prs).toHaveLength(1);
+    expect(cfg.prs[0].body).toMatch(/^Closes acme\/planning#3\n\n## 概要\n/);
+    expect((cfg.prs[0].body.match(/Closes /g) || []).length).toBe(1);
+
+    const calls = cfg.calls.filter((call) => call.cmd === 'gh');
+    const issueWrites = calls.filter(
+      (call) => call.args[0] === 'issue' && ['comment', 'edit', 'close'].includes(call.args[1]),
+    );
+    expect(issueWrites.length).toBeGreaterThan(0);
+    for (const call of issueWrites) {
+      expect(call.args).toEqual(expect.arrayContaining(['-R', ISSUE_REPO]));
+      expect(call.ghToken).toBe(ISSUE_TOKEN);
+    }
+    const prCreate = calls.find((call) => call.args[0] === 'pr' && call.args[1] === 'create');
+    expect(prCreate).toBeTruthy();
+    expect(prCreate.ghToken).toBe(AUTOMATION_TOKEN);
+    expect(prCreate.ghToken).not.toBe(ISSUE_TOKEN);
+
+    for (const call of cfg.codexCalls ?? []) {
+      expect(call.env.GH_TOKEN).toBeNull();
+      expect(call.env.GITHUB_TOKEN).toBeNull();
+      expect(call.env.GH_ENTERPRISE_TOKEN).toBeNull();
+      expect(call.env.AUTOPILOT_GITHUB_TOKEN).toBeNull();
+      expect(call.env.TICKET_ISSUE_TOKEN).toBeNull();
+      expect(call.env.TICKET_BRIDGE_TOKEN).toBeNull();
+      expect(call.env.TICKET_SYNC_DEPLOY_KEY).toBeNull();
+    }
+    for (const call of cfg.calls.filter((item) => item.cmd === 'uv')) {
+      expect(call.sensitiveTokens).toEqual({
+        TICKET_ISSUE_TOKEN: null,
+        TICKET_BRIDGE_TOKEN: null,
+        TICKET_SYNC_DEPLOY_KEY: null,
+        AUTOPILOT_GITHUB_TOKEN: null,
+        GH_ENTERPRISE_TOKEN: null,
+        GH_TOKEN: null,
+        GITHUB_TOKEN: null,
+      });
+    }
+    const notes = [
+      consumed.stdout,
+      consumed.stderr,
+      JSON.stringify(consumed.json),
+      ...(cfg.issues[0].comments ?? []).map((comment) => comment.body),
+    ];
+    const teaRoot = join(
+      cfg.codexCalls?.[0]?.cwd ?? fixture.project,
+      '_bmad-output/test-artifacts',
+    );
+    if (existsSync(teaRoot)) {
+      for (const file of readdirSync(teaRoot, { recursive: true })) {
+        if (!/\.(?:md|json)$/i.test(file)) continue;
+        const fullPath = join(teaRoot, file);
+        if (existsSync(fullPath)) notes.push(readFileSync(fullPath, 'utf-8'));
+      }
+    }
+    for (const value of Object.values(sentinels)) {
+      if (typeof value !== 'string' || !value.endsWith('-sentinel')) continue;
+      for (const note of notes) expect(note).not.toContain(value);
+    }
+  }, 25000);
+
+  it('rejects foreign repository PRs from retry, merge, and done transitions', () => {
+    const mergedFixture = crossRepoFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [openIssue(3, { labels: [{ name: 'review' }, { name: 'story' }] })],
+      tickets: [
+        {
+          ...readyRow(3, '1.1', { remote: `https://github.com/${ISSUE_REPO}/issues/3` }),
+          tracker_status: 'review',
+          state: 'review',
+        },
+      ],
+    });
+    updateConfig(mergedFixture, {
+      prs: [
+        openCrossRepoPr(160, {
+          state: 'MERGED',
+          mergedAt: NOW,
+          closedAt: NOW,
+          isCrossRepository: true,
+          headRepositoryOwner: { login: 'outsider' },
+        }),
+      ],
+    });
+    const merged = mergedFixture.run(
+      [
+        'handle',
+        '--now',
+        NOW,
+        '--event-type',
+        'pull_request',
+        '--event-action',
+        'closed',
+        '--pr',
+        '160',
+      ],
+      BASE_ENV,
+    );
+    expect(merged.status, merged.stderr).toBe(0);
+    expect(mergedFixture.readConfig().tickets[0].tracker_status).toBe('review');
+    expect(mergedFixture.readConfig().issues[0].state).toBe('OPEN');
+    expect(
+      (mergedFixture.readConfig().issues[0].comments ?? []).some((comment) =>
+        comment.body.includes('bmad-gh-autopilot:run'),
+      ),
+    ).toBe(false);
+    expect(
+      ghCalls(mergedFixture, (args) => args[0] === 'issue' && ['close', 'edit'].includes(args[1])),
+    ).toEqual([]);
+
+    const closedFixture = crossRepoFixture({
+      issues: [openIssue(3, { labels: [{ name: 'review' }, { name: 'story' }] })],
+      tickets: [
+        {
+          ...readyRow(3, '1.1', { remote: `https://github.com/${ISSUE_REPO}/issues/3` }),
+          tracker_status: 'review',
+          state: 'review',
+        },
+      ],
+    });
+    updateConfig(closedFixture, {
+      prs: [
+        openCrossRepoPr(161, {
+          state: 'CLOSED',
+          mergedAt: null,
+          closedAt: NOW,
+          isCrossRepository: true,
+          headRepositoryOwner: { login: 'outsider' },
+        }),
+      ],
+    });
+    const closed = closedFixture.run(
+      [
+        'handle',
+        '--now',
+        NOW,
+        '--event-type',
+        'pull_request',
+        '--event-action',
+        'closed',
+        '--pr',
+        '161',
+      ],
+      BASE_ENV,
+    );
+    expect(closed.status, closed.stderr).toBe(0);
+    expect(closedFixture.readConfig().issues[0].labels.map((label) => label.name)).toContain(
+      'review',
+    );
+    expect(
+      (closedFixture.readConfig().issues[0].comments ?? []).some((comment) =>
+        comment.body.includes('bmad-gh-autopilot:run'),
+      ),
+    ).toBe(false);
+    expect(closedFixture.readConfig().tickets[0].tracker_status).toBe('review');
+  });
+
+  it('requires issue and code repository permissions for high-impact /bmad commands and fails closed when unavailable', () => {
+    const deniedCode = crossRepoFixture({
+      policyOverrides: { mode: 'assist' },
+      issues: [openIssue(3, { comments: [commandComment('run')] })],
+    });
+    setPermissions(deniedCode, { issue: 'admin', code: 'read' });
+    const denied = deniedCode.run(['plan', '--now', NOW], BASE_ENV);
+    expect(denied.status, denied.stderr).toBe(0);
+    expect(denied.json.commands.ignored).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          command: 'run',
+          reason: 'code_permission_denied',
+          actor: 'alice',
+        }),
+      ]),
+    );
+    expect(denied.json.commands.accepted).toEqual([]);
+    expect(denied.json.selected).toEqual([]);
+    expect(nonMetaIssueComments(deniedCode)).toEqual([]);
+    expect(issueStateMutations(deniedCode)).toEqual([]);
+
+    const deniedIssue = crossRepoFixture({
+      policyOverrides: { mode: 'assist' },
+      issues: [openIssue(3, { comments: [commandComment('run', 'alice', 'OWNER')] })],
+    });
+    setPermissions(deniedIssue, { issue: 'none', code: 'write' });
+    const issueDenied = deniedIssue.run(['plan', '--now', NOW], BASE_ENV);
+    expect(issueDenied.status, issueDenied.stderr).toBe(0);
+    expect(issueDenied.json.commands.ignored).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ command: 'run', reason: 'issue_permission_denied' }),
+      ]),
+    );
+    expect(nonMetaIssueComments(deniedIssue)).toEqual([]);
+    expect(issueStateMutations(deniedIssue)).toEqual([]);
+
+    const unavailable = crossRepoFixture({
+      policyOverrides: { mode: 'assist' },
+      issues: [openIssue(3, { comments: [commandComment('run')] })],
+    });
+    setPermissions(unavailable, {
+      issue: 'admin',
+      code: 'write',
+      codeError: 'permission API unavailable',
+    });
+    const failedLookup = unavailable.run(['plan', '--now', NOW], BASE_ENV);
+    expect(failedLookup.status, failedLookup.stderr).toBe(0);
+    expect(failedLookup.json.commands.ignored).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ command: 'run', reason: 'code_permission_unavailable' }),
+      ]),
+    );
+    expect(unavailable.readConfig().issues[0].comments).toHaveLength(1);
+    expect(unavailable.readConfig().issues[0].labels.map((label) => label.name)).not.toContain(
+      'in-progress',
+    );
+    expect(issueStateMutations(unavailable)).toEqual([]);
+    expect(nonMetaIssueComments(unavailable)).toEqual([]);
+
+    const untriaged = crossRepoFixture({
+      policyOverrides: { mode: 'assist' },
+      issues: [
+        openIssue(3, {
+          labels: [{ name: 'story' }, { name: 'triage' }],
+          comments: [commandComment('run')],
+        }),
+      ],
+      tickets: [],
+    });
+    setPermissions(untriaged, {
+      issue: 'admin',
+      code: 'write',
+      codeError: 'permission API unavailable',
+    });
+    const untriagedResult = untriaged.run(['plan', '--now', NOW], BASE_ENV);
+    expect(untriagedResult.status, untriagedResult.stderr).toBe(0);
+    expect(
+      untriagedResult.json.actions.some((action) =>
+        ['intake_add', 'triage_assign'].includes(action.type),
+      ),
+    ).toBe(false);
+    expect(untriaged.readConfig().issues[0].comments).toHaveLength(1);
+    expect(untriaged.readConfig().tickets).toEqual([]);
+
+    const contributor = crossRepoFixture({
+      policyOverrides: { mode: 'assist' },
+      issues: [openIssue(3, { comments: [commandComment('run', 'alice', 'CONTRIBUTOR')] })],
+    });
+    setPermissions(contributor, { issue: 'write', code: 'write' });
+    const contributorResult = contributor.run(['plan', '--now', NOW], BASE_ENV);
+    expect(contributorResult.status, contributorResult.stderr).toBe(0);
+    expect(contributorResult.json.commands.ignored).toEqual(
+      expect.arrayContaining([expect.objectContaining({ command: 'run', reason: 'unauthorized' })]),
+    );
+    expect(issueStateMutations(contributor)).toEqual([]);
+    expect(
+      nonMetaIssueComments(contributor).some((body) => body.includes('bmad-gh-autopilot:ignored')),
+    ).toBe(true);
+    expect(
+      nonMetaIssueComments(contributor).some((body) =>
+        /bmad-gh-autopilot:(?:approved|lease)/.test(body),
+      ),
+    ).toBe(false);
+
+    for (const command of ['run', 'retry', 'drop', 'accept', 'resume', 'accept-feedback bug']) {
+      const closed = command === 'accept';
+      const fixture = crossRepoFixture({
+        policyOverrides: { mode: 'assist' },
+        issues: [
+          openIssue(3, {
+            state: closed ? 'CLOSED' : 'OPEN',
+            stateReason: closed ? 'COMPLETED' : null,
+            labels: [{ name: 'backlog' }, { name: 'story' }],
+            comments: [commandComment(command)],
+          }),
+        ],
+        tickets: [
+          {
+            ...readyRow(3, '1.1', { remote: `https://github.com/${ISSUE_REPO}/issues/3` }),
+            tracker_status: closed ? 'review' : 'backlog',
+            state: closed ? 'review' : 'backlog',
+          },
+        ],
+      });
+      setPermissions(fixture, { issue: 'admin', code: 'read' });
+      const result = fixture.run(['plan', '--now', NOW], BASE_ENV);
+      expect(result.status, `${command}: ${result.stderr}`).toBe(0);
+      const commandName = command.split(' ')[0];
+      expect(result.json.commands.ignored, command).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            command: commandName,
+            reason: 'code_permission_denied',
+          }),
+        ]),
+      );
+      const commandComments = nonMetaIssueComments(fixture).filter(
+        (body) => !body.includes('bmad-gh-autopilot:audit {"kind":"unmerged-close"'),
+      );
+      if (commandName === 'accept') {
+        expect(
+          commandComments.some((body) => /bmad-gh-autopilot:(?:accepted|command)/.test(body)),
+          command,
+        ).toBe(false);
+        expect(fixture.readConfig().tickets[0].tracker_status, command).toBe('review');
+      } else {
+        expect(commandComments, command).toEqual([]);
+        expect(issueStateMutations(fixture), command).toEqual([]);
+      }
+      if (commandName === 'accept-feedback') {
+        expect(result.json.external_feedback.acceptance.processed).toBe(0);
+      }
+    }
+
+    const allowed = crossRepoFixture({
+      policyOverrides: { mode: 'assist' },
+      issues: [openIssue(3, { comments: [commandComment('run')] })],
+    });
+    setPermissions(allowed, { issue: 'admin', code: 'write' });
+    const accepted = allowed.run(['plan', '--now', NOW], BASE_ENV);
+    expect(accepted.status, accepted.stderr).toBe(0);
+    expect(accepted.json.commands.accepted).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          command: 'run',
+          actor: 'alice',
+          issue_repository_permission: 'admin',
+          code_repository_permission: 'write',
+        }),
+      ]),
+    );
+    expect(accepted.json.selected.map((item) => item.issue)).toEqual([3]);
+  }, 30000);
+
+  it('accepts high-impact commands only after both issue and code repository permissions validate', () => {
+    const commandFixtures = [
+      ['run', { state: 'OPEN' }],
+      ['retry', { state: 'OPEN' }],
+      ['drop', { state: 'OPEN' }],
+      ['accept', { state: 'CLOSED', stateReason: 'COMPLETED' }],
+      [
+        'resume',
+        {
+          state: 'OPEN',
+          labels: [{ name: 'backlog' }, { name: 'story' }, { name: 'autopilot:paused' }],
+        },
+      ],
+    ];
+    for (const [command, issueOverride] of commandFixtures) {
+      const fixture = crossRepoFixture({
+        policyOverrides: { mode: 'assist' },
+        issues: [
+          openIssue(3, {
+            labels: [{ name: 'backlog' }, { name: 'story' }],
+            comments: [commandComment(command)],
+            ...issueOverride,
+          }),
+        ],
+        tickets: [
+          {
+            ...readyRow(3, '1.1', { remote: `https://github.com/${ISSUE_REPO}/issues/3` }),
+            tracker_status: command === 'accept' ? 'review' : 'backlog',
+            state: command === 'accept' ? 'review' : 'backlog',
+          },
+        ],
+      });
+      setPermissions(fixture, { issue: 'admin', code: 'write' });
+      const result = fixture.run(['plan', '--now', NOW], BASE_ENV);
+      expect(result.status, `${command}: ${result.stderr}`).toBe(0);
+      expect(result.json.commands.accepted, command).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            command,
+            issue_repository_permission: 'admin',
+            code_repository_permission: 'write',
+          }),
+        ]),
+      );
+      expect(result.json.commands.ignored, command).toEqual([]);
+      const cfg = fixture.readConfig();
+      if (command === 'run') expect(result.json.selected.map((item) => item.issue)).toEqual([3]);
+      if (command === 'drop') {
+        expect(cfg.issues[0]).toMatchObject({ state: 'CLOSED', stateReason: 'NOT_PLANNED' });
+        expect(cfg.tickets[0].tracker_status).toBe('dropped');
+      }
+      if (command === 'accept') {
+        expect(cfg.tickets[0].tracker_status).toBe('done');
+      }
+      if (command === 'resume') {
+        expect(cfg.issues[0].labels.map((label) => label.name)).not.toContain('autopilot:paused');
+      }
+    }
+
+    const feedback = crossRepoFixture({
+      policyOverrides: { mode: 'assist' },
+      issues: [
+        openIssue(3, {
+          comments: [commandComment('accept-feedback bug')],
+        }),
+      ],
+    });
+    setPermissions(feedback, { issue: 'admin', code: 'write' });
+    const feedbackResult = feedback.run(['plan', '--now', NOW], BASE_ENV);
+    expect(feedbackResult.status, feedbackResult.stderr).toBe(0);
+    expect(feedbackResult.json.external_feedback.acceptance.processed).toBe(1);
+    expect(
+      feedbackResult.json.commands.ignored.some((item) =>
+        /permission_(?:denied|unavailable)/.test(item.reason),
+      ),
+    ).toBe(false);
+  }, 30000);
+
+  it('blocks direct consume before claiming a lease or running Codex when the approving actor lacks code permissions', () => {
+    const fixture = crossRepoFixture({
+      policyOverrides: { mode: 'assist' },
+      issues: [
+        openIssue(3, {
+          comments: processedApprovalComments('alice', 'MEMBER'),
+        }),
+      ],
+    });
+    setPermissions(fixture, { issue: 'admin', code: 'read' });
+    const result = fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', 'run-blocked-1'],
+      BASE_ENV,
+    );
+    expect(result.status).toBe(1);
+    expect(result.json).toMatchObject({
+      command: 'consume',
+      status: 'blocked',
+      blocked_reason: 'code_permission_denied',
+      applied: false,
+      issue_repo: ISSUE_REPO,
+      code_repo: CODE_REPO,
+      same_repo: false,
+    });
+    const cfg = fixture.readConfig();
+    expect(cfg.codexCalls ?? []).toEqual([]);
+    expect(
+      cfg.calls.filter(
+        (call) =>
+          call.cmd === 'gh' &&
+          call.args[0] === 'issue' &&
+          ['comment', 'edit', 'close'].includes(call.args[1]),
+      ),
+    ).toEqual([]);
+  });
+
+  it('revalidates cross-repo permissions after a plan-created approved lease before starting Codex', () => {
+    const fixture = crossRepoFixture({
+      policyOverrides: { mode: 'assist' },
+      issues: [openIssue(3, { comments: [commandComment('run')] })],
+    });
+    setPermissions(fixture, { issue: 'admin', code: 'write' });
+    const plan = fixture.run(['plan', '--now', NOW], BASE_ENV);
+    expect(plan.status, plan.stderr).toBe(0);
+    expect(plan.json.selected.map((item) => item.issue)).toEqual([3]);
+    const beforeConsume = fixture.readConfig();
+    const commentCount = beforeConsume.issues[0].comments.length;
+    setPermissions(fixture, { issue: 'admin', code: 'read' });
+    const consumed = fixture.run(
+      ['consume', '--now', NOW, '--issue', '3', '--run-id', plan.json.selected[0].run_id],
+      BASE_ENV,
+    );
+    expect(consumed.status).toBe(1);
+    expect(consumed.json).toMatchObject({
+      status: 'blocked',
+      blocked_reason: 'code_permission_denied',
+      applied: false,
+    });
+    const after = fixture.readConfig();
+    expect(after.codexCalls ?? []).toEqual([]);
+    expect(after.issues[0].comments).toHaveLength(commentCount);
+    expect(after.issues[0].labels.map((label) => label.name)).toContain('in-progress');
+  });
+
+  it('fails closed before auto-merge when a persisted approval cannot resolve its actor', () => {
+    const source = {
+      id: 'IC_no_actor',
+      author: null,
+      authorAssociation: 'OWNER',
+      body: '/bmad run',
+      createdAt: '2026-12-24T18:50:00Z',
+    };
+    const fixture = crossRepoFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [
+        openIssue(3, {
+          labels: [{ name: 'review' }, { name: 'story' }],
+          comments: [
+            source,
+            botComment(
+              'IC_command_no_actor',
+              marker('command', {
+                comment_id: source.id,
+                command: 'run',
+                processed_at: '2026-12-24T18:50:01Z',
+              }),
+              { createdAt: '2026-12-24T18:50:01Z' },
+            ),
+            botComment(
+              'IC_approved_no_actor',
+              marker('approved', {
+                version: 1,
+                comment_id: source.id,
+                created_at: '2026-12-24T18:50:00Z',
+              }),
+              { createdAt: '2026-12-24T18:50:01Z' },
+            ),
+          ],
+        }),
+      ],
+      tickets: [
+        {
+          ...readyRow(3, '1.1', { remote: `https://github.com/${ISSUE_REPO}/issues/3` }),
+          tracker_status: 'review',
+          state: 'review',
+        },
+      ],
+    });
+    updateConfig(fixture, {
+      prs: [openCrossRepoPr(171)],
+      prFiles: { 171: ['src/feature.js'] },
+    });
+    setPermissions(fixture, { issue: 'admin', code: 'write' });
+    const result = fixture.run(['plan', '--now', NOW], BASE_ENV);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.prs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          number: 171,
+          action: 'skip',
+          reasons: expect.arrayContaining(['code_permission_unavailable']),
+        }),
+      ]),
+    );
+    expect(ghCalls(fixture, (args) => args[0] === 'pr' && args[1] === 'merge')).toEqual([]);
+    expect(fixture.readConfig().issues[0].state).toBe('OPEN');
+  });
+
+  it('revalidates the cross-repo approving actor before auto-merging and allows merge only with code write permission', () => {
+    const fixture = crossRepoFixture({
+      policyOverrides: { consume: { ...policy().consume, auto_merge: true } },
+      issues: [
+        openIssue(3, {
+          labels: [{ name: 'review' }, { name: 'story' }],
+          comments: processedApprovalComments('alice', 'MEMBER'),
+        }),
+      ],
+      tickets: [
+        {
+          ...readyRow(3, '1.1', { remote: `https://github.com/${ISSUE_REPO}/issues/3` }),
+          tracker_status: 'review',
+          state: 'review',
+        },
+      ],
+    });
+    updateConfig(fixture, {
+      prs: [openCrossRepoPr(170)],
+      prFiles: { 170: ['src/feature.js'] },
+    });
+    setPermissions(fixture, { issue: 'admin', code: 'read' });
+    const blocked = fixture.run(['plan', '--now', NOW], BASE_ENV);
+    expect(blocked.status, blocked.stderr).toBe(0);
+    expect(blocked.json.prs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          number: 170,
+          action: 'skip',
+          reasons: expect.arrayContaining(['code_permission_denied']),
+        }),
+      ]),
+    );
+    expect(ghCalls(fixture, (args) => args[0] === 'pr' && args[1] === 'merge')).toEqual([]);
+    expect(fixture.readConfig().issues[0].state).toBe('OPEN');
+    expect(fixture.readConfig().tickets[0].tracker_status).toBe('review');
+
+    setPermissions(fixture, { issue: 'admin', code: 'write' });
+    const allowed = fixture.run(['plan', '--now', NOW], BASE_ENV);
+    expect(allowed.status, allowed.stderr).toBe(0);
+    expect(allowed.json.prs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ number: 170, action: 'merge', closed_issues: [3] }),
+      ]),
+    );
+    expect(fixture.readConfig().issues[0].state).toBe('CLOSED');
+    expect(fixture.readConfig().tickets[0].tracker_status).toBe('done');
   });
 });

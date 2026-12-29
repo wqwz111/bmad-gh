@@ -15,6 +15,7 @@
 - 执行边界已配置：`lease_ttl_minutes`、`implement_timeout_minutes`、`review_timeout_minutes`（或旧策略回退 `execution_timeout_minutes`）、`max_parallel`、`max_daily_runs`、`retry_backoff_minutes` 与 `models.roles`/`models.profiles` 完整有效，且每个阶段预算严格小于租约 TTL；阶段实际可用时间受当前租约剩余时间约束，并为恢复与释租预留 2 秒至 2 分钟清理余量（租约预算的 10%）。
 - 仓库必须安装并配置固定 TEA 门禁：`_bmad/config.toml` 含有效的 `[modules.tea].test_artifacts`（解析到工作树内），runner 的 `CODEX_HOME` 或仓库 skills 目录具备 `bmad-tea-test-design`、`bmad-tea-automate`、`bmad-tea-test-review` 与 `bmad-tea-trace`。消费仓库未安装/未配置 TEA 时，Autopilot 以 `tea_unavailable` fail-closed，不静默跳过。
 - 若启用 `[external_feedback]`，`[external_feedback.analysis]` 必须显式解析到有效 `model_profile`（优先）或 `models.roles.feedback_analysis`，且其 `api_key_env` 与 `triage`/`plan`/`implement`/`review` 使用的密钥分离；外部反馈分析固定走无工具、无 GitHub 写权限、无仓库写 token 的隔离 job，不向 plan、写回或 consume 注入该模型密钥。
+- 跨仓配置下，`issueRepo` 来自 `[tickets] repo`，`codeRepo` 来自当前代码检出，策略不重复配置仓库；跨仓 Actions 必须具备 `TICKET_ISSUE_TOKEN`，高影响 `/bmad` 命令与自动合并在 `codeRepo` 还必须具备 `write`/`maintain`/`admin`。事件、`remote` 或 token 身份不匹配时 fail-closed；权限无法查询时不租约、不运行 Codex、不改 issue。
 - 工单风险为低或中。高风险、安全、迁移、共享契约等变更不得默认视为可自主执行；维护者必须用 `hitl=true`、排除标签、暂停策略或明确的人工批准把它编码为人工闸门。当前策略 schema 没有独立 `risk` 放行字段，引擎本身不读取工单 `risk` 字段，因此仅写风险说明不会自动阻断消费。
 
 ## 受控无人值守交付路径
@@ -25,9 +26,9 @@
 
 1. `plan` 从 `tickets.py next --synced` 就绪队列选择 issue，并领取租约。
 2. `consume` 在独立 worktree 中运行 implement 与 review 阶段：implement 先按 `modules.tea.test_artifacts` 调用 `bmad-tea-test-design`，再按测试设计使用 `bmad-tea-automate` red/expand 或等价 TDD RED→GREEN 实现；review 先执行 `bmad-code-review` 的 `medium`（BMAD v7.3+）或 `thorough`（v7.2.1 兼容）独立多代理评审，再执行 `bmad-tea-test-review` 与 `bmad-tea-trace`，修复 CONFIRMED 缺口并重跑验证。
-3. 父进程校验路径与规模 guardrails 后推送分支，创建带 `Closes #N` 的 PR。
+3. 父进程校验路径与规模 guardrails 后推送分支，创建带正确仓库前缀 `Closes #N` / `Closes owner/repo#N` 的 PR。
 4. PR 打开和显式 PR CI 工作流完成后，`workflow_run` 触发短暂 `plan`；CI 绿灯且自动合并 guardrails 通过时，Autopilot 在重新确认 head commit 未变化后执行 `auto_merge`。
-5. 自动合并后，同一 plan 使用现有 `GITHUB_TOKEN` 显式关闭关联 issue、移除状态标签并按与 Story Sync 相同字段把本地工单回写为 `done`；中断时后续 plan 会依据已合并 PR 幂等补齐。Story Sync 继续负责人工或外部关闭的同步。
+5. 自动合并后，同一 plan 显式关闭关联 issue、移除状态标签并按与 Story Sync 相同字段把本地工单回写为 `done`（同仓使用 `GITHUB_TOKEN`，跨仓使用 `TICKET_ISSUE_TOKEN` 指向 `issueRepo`）；中断时后续 plan 会依据已合并 PR 幂等补齐。Story Sync 继续负责人工或外部关闭的同步。
 
 满足上述条件时，这条正常路径无需人工闸门。`auto_merge = false` 时路径停在 PR 与 CI 之后，等待人工合并；`require_ci_green = false` 不属于受控无人值守的保守默认，模板保持 `true`。
 

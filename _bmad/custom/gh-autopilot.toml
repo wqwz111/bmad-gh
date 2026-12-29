@@ -1,4 +1,5 @@
 # bmad-gh Autopilot 一仓一策。
+# 策略只描述运行规则；issueRepo/codeRepo 由共享解析器读取 [tickets] repo 与当前代码检出，不在此重复配置。
 # 安装模板默认 observe 且 auto_merge = false；本仓库 dogfood 策略使用 auto 且 auto_merge = true。
 # 真实自动消费前必须配置 GitHub Actions secret DEEPSEEK_API_KEY，并确认 guardrails 与 dry-run 计划。
 

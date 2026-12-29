@@ -18,6 +18,8 @@ on:
   schedule:
     - cron: '*/30 * * * *'
   workflow_dispatch:
+  repository_dispatch:
+    types: [bmad-autopilot-issue-event]
 
 permissions:
   contents: write
@@ -39,6 +41,9 @@ jobs:
       has_issues: ${{ steps.plan.outputs.has_issues }}
       matrix: ${{ steps.plan.outputs.matrix }}
       feedback_collect: ${{ steps.plan.outputs.feedback_collect }}
+      issue_repo: ${{ steps.plan.outputs.issue_repo }}
+      code_repo: ${{ steps.plan.outputs.code_repo }}
+      same_repo: ${{ steps.plan.outputs.same_repo }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -67,6 +72,7 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          TICKET_ISSUE_TOKEN: ${{ secrets.TICKET_ISSUE_TOKEN }}
           EVENT_TYPE: ${{ github.event_name }}
         run: |
           REPORT="$RUNNER_TEMP/bmad-gh-autopilot-plan.json"
@@ -85,9 +91,12 @@ jobs:
             HAS_ISSUES=false
           fi
           MATRIX=$(jq -c '{include: [.selected[] | {issue, run_id, attempt, model_profile}]}' "$REPORT")
+          ISSUE_REPO=$(jq -r '.issue_repo // empty' "$REPORT")
+          CODE_REPO=$(jq -r '.code_repo // empty' "$REPORT")
+          SAME_REPO=$(jq -r 'if .same_repo == true then "true" elif .same_repo == false then "false" else "" end' "$REPORT")
           FEEDBACK_ANALYSIS=$(jq -r '.external_feedback.analysis.configured // false' "$REPORT")
           FEEDBACK_CANDIDATES=$(jq '.external_feedback.analysis_candidates // [] | length' "$REPORT")
-          if [ "$FEEDBACK_ANALYSIS" = "true" ] && [ "$FEEDBACK_CANDIDATES" -gt 0 ]; then
+          if [ "$FEEDBACK_ANALYSIS" = "true" ] && [ "$FEEDBACK_CANDIDATES" -gt 0 ] && [ "$SAME_REPO" = "true" ]; then
             FEEDBACK_COLLECT=true
           else
             FEEDBACK_COLLECT=false
@@ -98,6 +107,9 @@ jobs:
             echo "has_issues=$HAS_ISSUES"
             echo "matrix=$MATRIX"
             echo "feedback_collect=$FEEDBACK_COLLECT"
+            echo "issue_repo=$ISSUE_REPO"
+            echo "code_repo=$CODE_REPO"
+            echo "same_repo=$SAME_REPO"
           } >> "$GITHUB_OUTPUT"
           node .github/scripts/bmad-gh-autopilot.mjs summary --report "$REPORT" >> "$GITHUB_STEP_SUMMARY"
 
@@ -129,10 +141,13 @@ jobs:
           retention-days: 14
 
       - name: Report plan failure
-        if: failure() && github.event.issue.number
+        if: failure() && (github.event.issue.number || github.event.client_payload.issue)
         env:
           GH_TOKEN: ${{ github.token }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          TICKET_ISSUE_TOKEN: ${{ secrets.TICKET_ISSUE_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || github.event.client_payload.issue }}
+          EVENT_TYPE: ${{ github.event_name }}
+          DISPATCH_EVENT_REPO: ${{ github.event.client_payload.event_repo || '' }}
         run: |
           MODE=$(node .github/scripts/bmad-gh-autopilot.mjs --check --policy _bmad/custom/gh-autopilot.toml 2>/dev/null | jq -r '.mode // empty' || true)
           if [ "$MODE" = "observe" ] || [ -z "$MODE" ]; then
@@ -144,17 +159,59 @@ jobs:
             echo "Structured plan report exists; skip fallback issue comment to avoid duplicate updates."
             exit 0
           fi
-          if ! gh label list --limit 1000 --json name --jq '.[].name' | grep -Fxiq 'autopilot:failed'; then
-            gh label create 'autopilot:failed' --description 'BMAD Autopilot failed' --color 'B60205' || true
+          ISSUE_REPO=$(node -e 'const fs=require("fs");const p="_bmad/custom/ticketing-store-config.toml";if(!fs.existsSync(p))process.exit(0);for(const line of fs.readFileSync(p,"utf8").split(/\r?\n/)){const m=line.match(/^\s*repo\s*=\s*"([^"]*)"/);if(m){process.stdout.write(m[1]);break;}}' 2>/dev/null || true)
+          SERVER_HOST=$(node -e 'try{const h=new URL(process.env.GITHUB_SERVER_URL||"").hostname;process.stdout.write(h==="github.com"?"":h)}catch{}' 2>/dev/null || true)
+          if [ -n "$ISSUE_REPO" ] && [ "$(printf '%s' "$ISSUE_REPO" | awk -F/ '{print NF}')" -eq 2 ] && [ -n "$SERVER_HOST" ]; then
+            ISSUE_REPO="$SERVER_HOST/$ISSUE_REPO"
+          fi
+          if [ -z "$ISSUE_REPO" ] || [ "$ISSUE_REPO" = "$GITHUB_REPOSITORY" ] || [ "$ISSUE_REPO" = "github.com/$GITHUB_REPOSITORY" ] || { [ -n "$SERVER_HOST" ] && [ "$ISSUE_REPO" = "$SERVER_HOST/$GITHUB_REPOSITORY" ]; }; then
+            SAME_REPO=true
+          else
+            SAME_REPO=false
+          fi
+          normalize_repo() {
+            printf '%s' "${1#github.com/}"
+          }
+          issue_gh() {
+            if [ "$SAME_REPO" = "true" ]; then
+              if [ -n "$SERVER_HOST" ] && [ "$SERVER_HOST" != "github.com" ] && [[ "$SERVER_HOST" != *.ghe.com ]] && [ -n "$GH_TOKEN" ]; then
+                GH_ENTERPRISE_TOKEN="$GH_TOKEN" GH_HOST="$SERVER_HOST" GH_TOKEN="" GITHUB_TOKEN="" TICKET_ISSUE_TOKEN="" gh "$@"
+              else
+                gh "$@"
+              fi
+              return
+            fi
+            if [ "$EVENT_TYPE" = "repository_dispatch" ]; then
+              if [ -z "$DISPATCH_EVENT_REPO" ] || [ "$(normalize_repo "$DISPATCH_EVENT_REPO")" != "$(normalize_repo "$ISSUE_REPO")" ]; then
+                echo "Event repository does not match the configured issue repository; skipping fallback issue mutation." >&2
+                return 1
+              fi
+            elif [ "$EVENT_TYPE" != "workflow_dispatch" ] && [ "$EVENT_TYPE" != "schedule" ]; then
+              echo "External issue event did not originate from the configured issue repository; skipping fallback issue mutation." >&2
+              return 1
+            fi
+            if [ -z "$TICKET_ISSUE_TOKEN" ]; then
+              echo "TICKET_ISSUE_TOKEN missing; skipping fallback issue mutation." >&2
+              return 1
+            fi
+            HOST=$(printf '%s' "$ISSUE_REPO" | awk -F/ 'NF==3{print $1}')
+            if [ -n "$HOST" ] && [ "$HOST" != "github.com" ] && [[ "$HOST" != *.ghe.com ]]; then
+              GH_ENTERPRISE_TOKEN="$TICKET_ISSUE_TOKEN" GH_HOST="$HOST" GH_TOKEN="" GITHUB_TOKEN="" TICKET_ISSUE_TOKEN="" gh "$@" -R "$ISSUE_REPO"
+            else
+              GH_TOKEN="$TICKET_ISSUE_TOKEN" GITHUB_TOKEN="" TICKET_ISSUE_TOKEN="" gh "$@" -R "$ISSUE_REPO"
+            fi
+          }
+          if ! issue_gh label list --limit 1000 --json name --jq '.[].name' | grep -Fxiq 'autopilot:failed'; then
+            issue_gh label create 'autopilot:failed' --description 'BMAD Autopilot failed' --color 'B60205' || true
           fi
           PLAN_MARKER='<!-- bmad-gh-autopilot:audit {"kind":"workflow-plan-failure","issue":'"$ISSUE_NUMBER"'} -->'
-          if gh issue view "$ISSUE_NUMBER" --json comments --jq '.comments[].body' 2>/dev/null | grep -Fq "$PLAN_MARKER"; then
+          if issue_gh issue view "$ISSUE_NUMBER" --json comments --jq '.comments[].body' 2>/dev/null | grep -Fq "$PLAN_MARKER"; then
             echo "Plan failure was already reported; skip duplicate comment."
           else
-            gh issue comment "$ISSUE_NUMBER" --body "$PLAN_MARKER
+            issue_gh issue comment "$ISSUE_NUMBER" --body "$PLAN_MARKER
           BMAD Autopilot 这次计划与同步没有完成，可能在工作流启动或同步阶段失败。已将该 issue 标记为需要人工检查。请查看本次工作流日志和 artifact；确认问题并处理后可评论 /bmad retry 重新排队。" || true
           fi
-          gh issue edit "$ISSUE_NUMBER" --add-label "autopilot:failed" || true
+          issue_gh issue edit "$ISSUE_NUMBER" --add-label "autopilot:failed" || true
 
   consume:
     needs: plan
@@ -273,6 +330,7 @@ jobs:
         if: failure() && steps.dependencies.outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
+          TICKET_ISSUE_TOKEN: ${{ secrets.TICKET_ISSUE_TOKEN }}
         run: |
           REPORT="$RUNNER_TEMP/bmad-gh-autopilot-consume-${{ matrix.issue }}.json"
           node .github/scripts/bmad-gh-autopilot.mjs consume \
@@ -293,6 +351,7 @@ jobs:
         env:
           CODEX_HOME: ${{ runner.temp }}/codex-home
           GH_TOKEN: ${{ github.token }}
+          TICKET_ISSUE_TOKEN: ${{ secrets.TICKET_ISSUE_TOKEN }}
           AUTOPILOT_GITHUB_TOKEN: ${{ secrets.AUTOPILOT_GITHUB_TOKEN }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
@@ -329,12 +388,38 @@ jobs:
         if: failure()
         env:
           GH_TOKEN: ${{ github.token }}
+          TICKET_ISSUE_TOKEN: ${{ secrets.TICKET_ISSUE_TOKEN }}
           ISSUE_NUMBER: ${{ matrix.issue }}
+          ISSUE_REPO: ${{ needs.plan.outputs.issue_repo }}
+          SAME_REPO: ${{ needs.plan.outputs.same_repo }}
         run: |
           REPORT="$RUNNER_TEMP/bmad-gh-autopilot-consume-${{ matrix.issue }}.json"
+          ISSUE_REPO="${ISSUE_REPO:-}"
+          SAME_REPO="${SAME_REPO:-}"
+          SERVER_HOST=$(node -e 'try{const h=new URL(process.env.GITHUB_SERVER_URL||"").hostname;process.stdout.write(h==="github.com"?"":h)}catch{}' 2>/dev/null || true)
+          issue_gh() {
+            if [ "$SAME_REPO" = "true" ] || { [ -z "$SAME_REPO" ] && [ -z "$ISSUE_REPO" ]; }; then
+              if [ -n "$SERVER_HOST" ] && [ "$SERVER_HOST" != "github.com" ] && [[ "$SERVER_HOST" != *.ghe.com ]] && [ -n "$GH_TOKEN" ]; then
+                GH_ENTERPRISE_TOKEN="$GH_TOKEN" GH_HOST="$SERVER_HOST" GH_TOKEN="" GITHUB_TOKEN="" TICKET_ISSUE_TOKEN="" gh "$@"
+              else
+                gh "$@"
+              fi
+              return
+            fi
+            if [ -z "$TICKET_ISSUE_TOKEN" ]; then
+              echo "TICKET_ISSUE_TOKEN missing; skipping fallback issue mutation." >&2
+              return 1
+            fi
+            HOST=$(printf '%s' "$ISSUE_REPO" | awk -F/ 'NF==3{print $1}')
+            if [ -n "$HOST" ] && [ "$HOST" != "github.com" ] && [[ "$HOST" != *.ghe.com ]]; then
+              GH_ENTERPRISE_TOKEN="$TICKET_ISSUE_TOKEN" GH_HOST="$HOST" GH_TOKEN="" GITHUB_TOKEN="" TICKET_ISSUE_TOKEN="" gh "$@" -R "$ISSUE_REPO"
+            else
+              GH_TOKEN="$TICKET_ISSUE_TOKEN" GITHUB_TOKEN="" TICKET_ISSUE_TOKEN="" gh "$@" -R "$ISSUE_REPO"
+            fi
+          }
           ensure_failed_label() {
-            if ! gh label list --limit 1000 --json name --jq '.[].name' | grep -Fxiq 'autopilot:failed'; then
-              gh label create 'autopilot:failed' --description 'BMAD Autopilot failed' --color 'B60205' || true
+            if ! issue_gh label list --limit 1000 --json name --jq '.[].name' | grep -Fxiq 'autopilot:failed'; then
+              issue_gh label create 'autopilot:failed' --description 'BMAD Autopilot failed' --color 'B60205' || true
             fi
           }
           if [ -f "$REPORT" ] && jq -e 'type == "object" and .command == "consume"' "$REPORT" >/dev/null 2>&1; then
@@ -359,19 +444,19 @@ jobs:
             fi
             if [ "$STATUS" = "failed" ]; then
               ensure_failed_label
-              gh issue edit "$ISSUE_NUMBER" --add-label "autopilot:failed" || true
+              issue_gh issue edit "$ISSUE_NUMBER" --add-label "autopilot:failed" || true
               exit 0
             fi
           fi
           CONSUME_MARKER='<!-- bmad-gh-autopilot:audit {"kind":"workflow-consume-failure","issue":'"$ISSUE_NUMBER"'} -->'
-          if gh issue view "$ISSUE_NUMBER" --json comments --jq '.comments[].body' 2>/dev/null | grep -Fq "$CONSUME_MARKER"; then
+          if issue_gh issue view "$ISSUE_NUMBER" --json comments --jq '.comments[].body' 2>/dev/null | grep -Fq "$CONSUME_MARKER"; then
             echo "Consume failure was already reported; skip duplicate comment."
           else
-            gh issue comment "$ISSUE_NUMBER" --body "$CONSUME_MARKER
+            issue_gh issue comment "$ISSUE_NUMBER" --body "$CONSUME_MARKER
           BMAD Autopilot 这次自动处理没有拿到可用的运行报告，可能在工作流启动或进程中断时停止。已将该 issue 标记为需要人工检查。请查看本次工作流日志和 artifact；确认没有遗留改动或租约后可评论 /bmad retry 重新排队。" || true
           fi
           ensure_failed_label
-          gh issue edit "$ISSUE_NUMBER" --add-label "autopilot:failed" || true
+          issue_gh issue edit "$ISSUE_NUMBER" --add-label "autopilot:failed" || true
 
   feedback-collect:
     needs: plan
