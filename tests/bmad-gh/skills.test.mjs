@@ -200,6 +200,71 @@ function runGitAuthSelectionStep(workflow, name, remoteUrl) {
   }
 }
 
+function runReleasePublishStep(workflow, { localTagSha, remoteTagSha }) {
+  const root = mkdtempSync(join(tmpdir(), 'bmad-release-publish-'));
+  try {
+    const bin = join(root, 'bin');
+    const scriptPath = join(root, 'publish.sh');
+    const logPath = join(root, 'gh-calls.jsonl');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      join(bin, 'git'),
+      `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === 'rev-parse' && args[1] === 'refs/tags/' + process.env.RELEASE_TAG) {
+  process.stdout.write(process.env.FAKE_LOCAL_TAG_SHA + '\\n');
+  process.exit(0);
+}
+process.exit(1);
+`,
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(bin, 'gh'),
+      `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify(args) + '\\n');
+if (args[0] === 'api') {
+  process.stdout.write(process.env.FAKE_REMOTE_TAG_SHA + '\\n');
+  process.exit(0);
+}
+if (args[0] === 'release' && args[1] === 'create') process.exit(0);
+process.exit(1);
+`,
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      scriptPath,
+      stepRunScript(workflow, 'Create GitHub Release with generated notes'),
+    );
+    const result = spawnSync('bash', ['-e', scriptPath], {
+      cwd: root,
+      env: {
+        ...process.env,
+        PATH: [bin, process.env.PATH].join(delimiter),
+        RELEASE_TAG: 'v0.2.0',
+        GITHUB_REPOSITORY: 'acme/bmad-gh',
+        GH_TOKEN: 'test-token',
+        FAKE_LOCAL_TAG_SHA: localTagSha,
+        FAKE_REMOTE_TAG_SHA: remoteTagSha,
+        FAKE_GH_LOG: logPath,
+      },
+      encoding: 'utf-8',
+    });
+    const calls = existsSync(logPath)
+      ? readFileSync(logPath, 'utf-8')
+          .trim()
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => JSON.parse(line))
+      : [];
+    return { result, calls };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 function runDependencyInstallStep(
   workflow,
   {
@@ -490,6 +555,7 @@ describe('workflows pin every action to a full commit SHA with a tag comment', (
   const TAG_COMMENT = /^v\d/;
   const workflows = {
     ci: readFileSync(join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf-8'),
+    release: readFileSync(join(REPO_ROOT, '.github/workflows/release.yml'), 'utf-8'),
     template: readFileSync(
       join(SKILLS_ROOT, 'bmad-gh-story-sync/assets/bmad-story-sync.yml'),
       'utf-8',
@@ -528,6 +594,98 @@ describe('workflows pin every action to a full commit SHA with a tag comment', (
     const pin = (text) => actions(text).find(({ action }) => action === 'astral-sh/setup-uv')?.ref;
     expect(pin(workflows.template)).toBe(pin(workflows.ci));
     expect(pin(workflows.autopilot)).toBe(pin(workflows.ci));
+    expect(pin(workflows.release)).toBe(pin(workflows.ci));
+  });
+
+  it('the release workflow reuses the CI checkout and setup-node pins', () => {
+    const pin = (text, action) => actions(text).find((entry) => entry.action === action)?.ref;
+    expect(pin(workflows.release, 'actions/checkout')).toBe(pin(workflows.ci, 'actions/checkout'));
+    expect(pin(workflows.release, 'actions/setup-node')).toBe(
+      pin(workflows.ci, 'actions/setup-node'),
+    );
+  });
+});
+
+describe('automatic GitHub Release workflow', () => {
+  const release = readFileSync(join(REPO_ROOT, '.github/workflows/release.yml'), 'utf-8');
+
+  it('runs only for v* tag pushes with sole contents: write permission', () => {
+    expect(release).toMatch(/^on:\n {2}push:\n {4}tags: \['v\*'\]$/m);
+    const permissions = release.match(
+      /^permissions:\n((?:[ ]{2}[a-z-]+: (?:read|write|none)\n)+)/m,
+    )?.[1];
+    expect(
+      permissions
+        ?.trim()
+        .split('\n')
+        .map((line) => line.trim()),
+    ).toEqual(['contents: write']);
+  });
+
+  it('checks out the pushed tag without persisting credentials and installs locked dependencies', () => {
+    const checkout = workflowStepBlock(release, '- uses: actions/checkout@');
+    expect(checkout).toContain(`ref: ${ghExpr('github.ref')}`);
+    expect(checkout).toContain('fetch-depth: 0');
+    expect(checkout).toContain('persist-credentials: false');
+    expect(release).toMatch(
+      /- uses: actions\/setup-node@[0-9a-f]{40}[^\n]*\n\s+with:\n\s+node-version: 26\n\s+cache: npm/,
+    );
+    expect(release).toContain('npm ci');
+  });
+
+  it('reuses release-check for the existing tag before creating notes automatically', () => {
+    const verify = release.indexOf(
+      'node scripts/release-check.mjs --verify-tag "$RELEASE_TAG" --timeout-ms 900000',
+    );
+    const remoteTag = release.indexOf(
+      'gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG"',
+    );
+    const publish = release.indexOf(
+      'gh release create "$RELEASE_TAG" --verify-tag --generate-notes',
+    );
+    const install = release.indexOf('npm ci');
+
+    expect(install).toBeGreaterThan(-1);
+    expect(verify).toBeGreaterThan(install);
+    expect(remoteTag).toBeGreaterThan(verify);
+    expect(publish).toBeGreaterThan(remoteTag);
+    expect(release).toContain(`RELEASE_TAG: ${ghExpr('github.ref_name')}`);
+    expect(release).toContain(`GH_TOKEN: ${ghExpr('github.token')}`);
+    expect(release).not.toContain('npm run check');
+    expect(release).not.toContain('npm test');
+    expect(release).not.toContain('resolve_config.py');
+    expect(release).not.toContain('bmad-gh-autopilot.mjs --check');
+  });
+
+  it('gives release-check enough timeout for the full test suite', () => {
+    expect(release).toContain(
+      'node scripts/release-check.mjs --verify-tag "$RELEASE_TAG" --timeout-ms 900000',
+    );
+    expect(release).toContain('timeout-minutes: 30');
+  });
+
+  it('blocks the Release if the remote tag moved after local validation', () => {
+    const localTagSha = 'a'.repeat(40);
+    const remoteTagSha = 'b'.repeat(40);
+    const apiCall = ['api', 'repos/acme/bmad-gh/git/ref/tags/v0.2.0', '--jq', '.object.sha'];
+
+    const moved = runReleasePublishStep(release, { localTagSha, remoteTagSha });
+    expect(moved.result.status).not.toBe(0);
+    expect(moved.result.stdout + moved.result.stderr).toMatch(/changed/i);
+    expect(moved.calls).toEqual([apiCall]);
+
+    const stable = runReleasePublishStep(release, { localTagSha, remoteTagSha: localTagSha });
+    expect(stable.result.status, stable.result.stderr).toBe(0);
+    expect(stable.calls).toEqual([
+      apiCall,
+      ['release', 'create', 'v0.2.0', '--verify-tag', '--generate-notes'],
+    ]);
+  });
+
+  it('does not publish to npm or depend on extra secrets', () => {
+    expect(release).not.toMatch(/\bnpm publish\b/);
+    expect(release).not.toContain('NPM_TOKEN');
+    expect(release).not.toContain('secrets.');
   });
 });
 

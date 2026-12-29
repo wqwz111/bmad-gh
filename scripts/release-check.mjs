@@ -158,6 +158,15 @@ function truncate(text, limit = MAX_ERROR_LENGTH) {
   return `${text.slice(0, limit)}...`;
 }
 
+function parseCommitSha(output) {
+  const candidate =
+    String(output ?? '')
+      .trim()
+      .split(/\r?\n/)
+      .at(-1) ?? '';
+  return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(candidate) ? candidate : null;
+}
+
 function errorMessage(error, env) {
   const raw = error instanceof Error ? error.message : String(error ?? '');
   return sanitizeSingleLine(raw, env) || 'unknown error';
@@ -298,6 +307,18 @@ function validateRequestedVersion(value) {
   }
 }
 
+function versionFromReleaseTag(tag) {
+  if (typeof tag !== 'string' || !tag.startsWith('v')) return null;
+  const version = tag.slice(1);
+  return SEMVER_PATTERN.test(version) ? version : null;
+}
+
+function validateReleaseTag(value) {
+  if (versionFromReleaseTag(value) === null) {
+    throw new ReleaseCheckArgumentError(`invalid --verify-tag value: ${value}`);
+  }
+}
+
 function parseTimeoutMs(rawValue, source) {
   const text = typeof rawValue === 'string' || typeof rawValue === 'number' ? String(rawValue) : '';
   if (!/^\d+$/.test(text)) {
@@ -340,6 +361,18 @@ export function parseCliArgs(argv = []) {
       if (!value) throw new ReleaseCheckArgumentError('--version requires a value');
       validateRequestedVersion(value);
       options.version = value;
+    } else if (arg === '--verify-tag') {
+      const value = argv[++index];
+      if (!value || value.startsWith('-')) {
+        throw new ReleaseCheckArgumentError('--verify-tag requires a value');
+      }
+      validateReleaseTag(value);
+      options.verifyTag = value;
+    } else if (arg.startsWith('--verify-tag=')) {
+      const value = arg.slice('--verify-tag='.length);
+      if (!value) throw new ReleaseCheckArgumentError('--verify-tag requires a value');
+      validateReleaseTag(value);
+      options.verifyTag = value;
     } else if (arg === '--timeout-ms') {
       const value = argv[++index];
       if (value === undefined || value === '') {
@@ -544,6 +577,120 @@ async function checkTag({ repoRoot, tag, env, timeoutMs, runCommand }) {
   };
 }
 
+async function checkExistingTag({ repoRoot, tag, env, timeoutMs, runCommand }) {
+  const ref = `refs/tags/${tag}`;
+  const existsResult = await runCommand('git', ['rev-parse', '--verify', '--quiet', ref], {
+    cwd: repoRoot,
+    env,
+    timeoutMs,
+  });
+  if (existsResult.error) {
+    const error = commandFailure(existsResult, env);
+    return {
+      check: { ok: false, name: tag, exists: false, error },
+      blocker: { code: 'tag_check_failed', tag, message: `unable to inspect tag ${tag}: ${error}` },
+    };
+  }
+  if (existsResult.status === 1 && !existsResult.stdout.trim() && !existsResult.stderr.trim()) {
+    return {
+      check: { ok: false, name: tag, exists: false },
+      blocker: { code: 'tag_not_found', tag, message: `tag ${tag} does not exist` },
+    };
+  }
+  if (existsResult.status !== 0) {
+    const error = commandFailure(existsResult, env);
+    return {
+      check: { ok: false, name: tag, exists: false, error },
+      blocker: { code: 'tag_check_failed', tag, message: `unable to inspect tag ${tag}: ${error}` },
+    };
+  }
+
+  const targetResult = await runCommand(
+    'git',
+    ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`],
+    {
+      cwd: repoRoot,
+      env,
+      timeoutMs,
+    },
+  );
+  if (targetResult.error || targetResult.status !== 0) {
+    const error = targetResult.error ? commandFailure(targetResult, env) : null;
+    return {
+      check: {
+        ok: false,
+        name: tag,
+        exists: true,
+        ...(error ? { error } : {}),
+      },
+      blocker: {
+        code: 'tag_target_invalid',
+        tag,
+        message: `tag ${tag} does not resolve to a commit${error ? `: ${error}` : ''}`,
+      },
+    };
+  }
+  const targetCommit = parseCommitSha(targetResult.stdout);
+  if (targetCommit === null) {
+    return {
+      check: { ok: false, name: tag, exists: true },
+      blocker: {
+        code: 'tag_target_invalid',
+        tag,
+        message: `tag ${tag} does not resolve to a commit`,
+      },
+    };
+  }
+
+  const headResult = await runCommand('git', ['rev-parse', '--verify', 'HEAD^{commit}'], {
+    cwd: repoRoot,
+    env,
+    timeoutMs,
+  });
+  if (headResult.error || headResult.status !== 0) {
+    const error = commandFailure(headResult, env);
+    return {
+      check: { ok: false, name: tag, exists: true, target_commit: targetCommit, error },
+      blocker: {
+        code: 'tag_check_failed',
+        tag,
+        message: `unable to resolve HEAD for tag ${tag}: ${error}`,
+      },
+    };
+  }
+  const headCommit = parseCommitSha(headResult.stdout);
+  if (headCommit === null) {
+    return {
+      check: { ok: false, name: tag, exists: true, target_commit: targetCommit },
+      blocker: {
+        code: 'tag_check_failed',
+        tag,
+        message: `unable to resolve HEAD for tag ${tag}`,
+      },
+    };
+  }
+
+  const ok = targetCommit === headCommit;
+  return {
+    check: {
+      ok,
+      name: tag,
+      exists: true,
+      target_commit: targetCommit,
+      head_commit: headCommit,
+    },
+    blocker: ok
+      ? null
+      : {
+          code: 'tag_target_mismatch',
+          tag,
+          expected: headCommit,
+          actual: targetCommit,
+          message: `tag ${tag} points to ${targetCommit}, but HEAD is ${headCommit}`,
+        },
+  };
+}
+
 async function runRequiredChecks({ repoRoot, env, timeoutMs, runCommand }) {
   const runs = [];
   for (const check of REQUIRED_RELEASE_CHECKS) {
@@ -587,7 +734,19 @@ async function runRequiredChecks({ repoRoot, env, timeoutMs, runCommand }) {
   };
 }
 
-export function buildReleaseChecklist(targetVersion, tag = `v${targetVersion}`) {
+export function buildReleaseChecklist(
+  targetVersion,
+  tag = `v${targetVersion}`,
+  { existingTag = false } = {},
+) {
+  if (existingTag) {
+    return [
+      `确认五处版本声明均为 ${targetVersion}，工作树干净且 tag ${tag} 指向当前 HEAD 提交`,
+      '确认 npm run check、npm test、BMAD 配置校验与 Autopilot --check 全部通过',
+      `由 GitHub Actions 为已推送的 ${tag} 创建 GitHub Release，并使用自动生成的 release notes`,
+      `发布后验证 Codex marketplace、OpenCode v2 与 BMAD 模块远程安装均解析到 ${targetVersion}`,
+    ];
+  }
   return [
     `确认五处版本声明均为 ${targetVersion}，且工作树干净`,
     '确认 npm run check、npm test、BMAD 配置校验与 Autopilot --check 全部通过',
@@ -636,6 +795,7 @@ function buildErrorReport({ code, message, targetVersion = '' }) {
 export async function runReleaseCheck({
   repoRoot,
   targetVersion,
+  verifyTag,
   env = process.env,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   gitTimeoutMs = GIT_TIMEOUT_MS,
@@ -648,6 +808,26 @@ export async function runReleaseCheck({
       message: `invalid --version value: ${requestedVersion}`,
       targetVersion: requestedVersion,
     });
+  }
+
+  const requestedTag = typeof verifyTag === 'string' ? verifyTag : '';
+  let verifiedTagVersion = '';
+  if (requestedTag) {
+    verifiedTagVersion = versionFromReleaseTag(requestedTag);
+    if (!verifiedTagVersion) {
+      return buildErrorReport({
+        code: 'invalid_arguments',
+        message: `invalid --verify-tag value: ${requestedTag}`,
+        targetVersion: requestedVersion,
+      });
+    }
+    if (requestedVersion && requestedVersion !== verifiedTagVersion) {
+      return buildErrorReport({
+        code: 'invalid_arguments',
+        message: `--version ${requestedVersion} does not match --verify-tag ${requestedTag}`,
+        targetVersion: verifiedTagVersion,
+      });
+    }
   }
 
   let resolvedRepoRoot;
@@ -671,7 +851,7 @@ export async function runReleaseCheck({
   }
 
   const declarations = readVersionDeclarations(resolvedRepoRoot, env);
-  let effectiveVersion = requestedVersion;
+  let effectiveVersion = verifiedTagVersion || requestedVersion;
   if (!effectiveVersion) {
     const packageDeclaration = declarations.find(
       (declaration) => declaration.file === 'package.json' && declaration.field === 'version',
@@ -697,7 +877,7 @@ export async function runReleaseCheck({
   const versionCheck = evaluateVersionDeclarations(declarations, effectiveVersion);
   const blockers = versionBlockers(versionCheck);
 
-  const tagName = `v${effectiveVersion}`;
+  const tagName = requestedTag || `v${effectiveVersion}`;
 
   const required = await runRequiredChecks({
     repoRoot: resolvedRepoRoot,
@@ -715,13 +895,21 @@ export async function runReleaseCheck({
   });
   if (worktree.blocker) blockers.push(worktree.blocker);
 
-  const tagCheck = await checkTag({
-    repoRoot: resolvedRepoRoot,
-    tag: tagName,
-    env,
-    timeoutMs: gitTimeoutMs,
-    runCommand,
-  });
+  const tagCheck = requestedTag
+    ? await checkExistingTag({
+        repoRoot: resolvedRepoRoot,
+        tag: tagName,
+        env,
+        timeoutMs: gitTimeoutMs,
+        runCommand,
+      })
+    : await checkTag({
+        repoRoot: resolvedRepoRoot,
+        tag: tagName,
+        env,
+        timeoutMs: gitTimeoutMs,
+        runCommand,
+      });
   if (tagCheck.blocker) blockers.push(tagCheck.blocker);
 
   const ok = blockers.length === 0;
@@ -736,7 +924,9 @@ export async function runReleaseCheck({
       required_commands: required.check,
     },
     blockers,
-    release_checklist: buildReleaseChecklist(effectiveVersion, tagName),
+    release_checklist: buildReleaseChecklist(effectiveVersion, tagName, {
+      existingTag: Boolean(requestedTag),
+    }),
     authorization: { ...AUTHORIZATION },
   };
 }
@@ -750,10 +940,13 @@ function helpText() {
     'pushes, creates tags, creates GitHub Releases, or invokes gh.',
     '',
     'Options:',
-    '  --version <version>  Target version (default: package.json version)',
-    '  --timeout-ms <ms>    Required-command timeout in milliseconds',
-    '                       (default: 300000; env: RELEASE_CHECK_TIMEOUT_MS; CLI wins)',
-    '  --help, -h           Show this help',
+    '  --version <version>   Target version (default: package.json version)',
+    '  --verify-tag <tag>    Verify an existing v<SemVer> tag instead of requiring it',
+    '                        to be absent; the tag must point to HEAD and match all',
+    '                        version declarations (for tag-triggered CI)',
+    '  --timeout-ms <ms>     Required-command timeout in milliseconds',
+    '                        (default: 300000; env: RELEASE_CHECK_TIMEOUT_MS; CLI wins)',
+    '  --help, -h            Show this help',
     '',
     'Exit codes: 0 passed, 1 blocked',
     '',
@@ -783,6 +976,7 @@ export async function runCli(argv = process.argv.slice(2), env = process.env, de
     report = await runReleaseCheck({
       repoRoot: dependencies.repoRoot,
       targetVersion: options.version,
+      verifyTag: options.verifyTag,
       env,
       timeoutMs: timeoutMs ?? dependencies.timeoutMs,
       gitTimeoutMs: dependencies.gitTimeoutMs,

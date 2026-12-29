@@ -59,7 +59,7 @@ node .github/scripts/bmad-gh-autopilot.mjs --check
 - 开始修改前确认工作树干净，并从非 `main` 分支工作；不得覆盖用户未提交改动。
 - 修改代码时同步更新真实行为测试；不得削弱既有断言或把未运行检查记为通过。
 - 提交前检查版本一致性：`package.json` 的当前版本必须同时匹配 `.codex-plugin/plugin.json`、`.agents/plugins/marketplace.json`、`package-lock.json` 与 `skills/bmod-bmad-gh/bmod.toml`。
-- 发布只在明确要求时执行：先完成检查和版本对齐，再打 `v0.x.y` tag 并由维护者创建 release。
+- 发布只在明确要求时执行：先完成检查和版本对齐，再推送 `v0.x.y` tag；`.github/workflows/release.yml` 会校验 tag 与版本声明并创建 GitHub Release，不发布到 npm。
 
 ## 仓库治理
 
