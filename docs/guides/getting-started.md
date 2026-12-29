@@ -114,7 +114,7 @@ npm test
 - **`gh` 版本或登录异常。** 确认 `gh --version` 不低于 2.94，并执行 `gh auth login`。Story Sync CI 需要 `contents: write`、`issues: write` 与 `pull-requests: read`；Autopilot workflow 需要 `contents: write`、`issues: write` 与 `pull-requests: write`。
 - **缺少 `uv` 或配置无法解析。** 安装 `uv` 后重试；自定义 `worktree_root` 应写入 `_bmad/custom/` 配置层，不要直接编辑 setup 管理的 `_bmad/config.toml`。
 - **store 不是 `github`。** 先运行 `bmad-gh-story-init`，让 Sofia 配置 GitHub Issues store；同步脚本遇到其他 store 会停止。
-- **Issues 位于其他仓库。** 合并 PR 后手工运行 `bmad-gh-story-sync`；当前仓库的 GitHub Actions 无法接收另一个仓库的 issue 关闭事件。
+- **Issues 位于其他仓库。** 在代码仓库安装同一 Story Sync workflow、`bmad-story-sync.mjs` 与 `github-core.mjs`，并配置只访问 `issueRepo` 的 Actions secret `TICKET_ISSUE_TOKEN`（`issues: write`、`metadata: read`）；外部 issue 场景不会回退到代码仓库 `GITHUB_TOKEN`。合并后可运行 `workflow_dispatch`（单 issue 或全量）、等待跨仓每小时 `schedule` 或手工运行 `bmad-gh-story-sync`。需要即时事件时，把 `skills/bmad-gh-story-sync/assets/bmad-story-sync-bridge.yml` 原样复制到 issue 仓库 `.github/workflows/`，在该仓库配置 `TICKET_BRIDGE_TOKEN`（代码仓库 `contents: write`）与变量 `TICKET_BRIDGE_TARGET_REPO`（`[host/]owner/repo`）；事件桥 `permissions: {}`、不 checkout 代码、不写 issue，只发送最小 completed 关闭事件。
 - **CI 没有回写工单。** 确认 `_bmad/`、`_bmad/custom/ticketing-store-config.toml`、workflow、`bmad-story-sync.mjs` 与共享 `github-core.mjs` 已提交，且状态标签名称与配置一致。
 - **worktree 没有自动清理。** 只有 PR 状态为 `MERGED` 且工作区干净时才会删除；对未合并、已关闭、缺失 PR 或含未提交改动的目录都会保留并报告。
 - **重复出现 skill。** 同一宿主只保留 Codex/OpenCode 插件或 BMAD 模块中的一种安装方式。

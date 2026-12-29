@@ -621,6 +621,20 @@ describe('shared github core', () => {
         ...over,
       });
     expect(proof()).toEqual({ ok: true, pr: '88' });
+    expect(proof({ issueClose: { number: 88 }, issueCloseIsMinimal: true })).toEqual({
+      ok: true,
+      pr: '88',
+    });
+    expect(proof({ issueClose: { number: 88 } })).toMatchObject({
+      ok: false,
+      reason: 'no_merged_pr_closer',
+    });
+    expect(
+      proof({
+        issueClose: { number: 88, headRefName: 'story/other' },
+        issueCloseIsMinimal: true,
+      }),
+    ).toMatchObject({ ok: false, reason: 'pr_head_branch_mismatch' });
     expect(proof({ pullRequest: { ...pullRequest, isCrossRepository: true } })).toMatchObject({
       ok: false,
       reason: 'pr_cross_repository',

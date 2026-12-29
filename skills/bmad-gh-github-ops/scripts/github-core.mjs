@@ -1060,6 +1060,7 @@ export function verifyMergedPrProof({
   defaultBranch = 'main',
   issueClose,
   pullRequest,
+  issueCloseIsMinimal = false,
 } = {}) {
   const fail = (reason, details = {}) => ({ ok: false, reason, details });
   const targetIssue = Number(issueNumber);
@@ -1072,16 +1073,18 @@ export function verifyMergedPrProof({
   const codeHost = effectiveHost(codeParsed.host);
   const issueHost = issueParsed.host ? effectiveHost(issueParsed.host) : codeHost;
   if (codeHost !== issueHost) return fail('cross_host_closing_unsupported');
-  if (!issueClose || typeof issueClose !== 'object') return fail('no_merged_pr_closer');
-  if (
-    String(issueClose.state ?? '').toUpperCase() !== 'MERGED' ||
-    (issueClose.merged !== undefined && issueClose.merged !== true)
-  ) {
-    return fail('closer_not_merged');
-  }
   if (!pullRequest || typeof pullRequest !== 'object') return fail('pr_not_found');
+  if (!issueClose || typeof issueClose !== 'object') return fail('no_merged_pr_closer');
   if (Number(issueClose.number) !== Number(pullRequest.number)) {
     return fail('pr_number_mismatch');
+  }
+  if (issueClose.state === undefined) {
+    if (!issueCloseIsMinimal) return fail('no_merged_pr_closer');
+  } else if (String(issueClose.state ?? '').toUpperCase() !== 'MERGED') {
+    return fail('closer_not_merged');
+  }
+  if (issueClose.merged !== undefined && issueClose.merged !== true) {
+    return fail('closer_not_merged');
   }
   if (
     String(pullRequest.state ?? '').toUpperCase() !== 'MERGED' ||

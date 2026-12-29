@@ -18,9 +18,11 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   branchPatterns,
+  buildWorkflowEventPlan,
   DEFAULT_STATUS_LABELS,
   listContainers,
   parseRepo,
+  parseRepositoryDispatchPayload,
   planAdoption,
   planSync,
   planV2Labels,
@@ -750,7 +752,9 @@ import { basename } from 'node:path';
 const configPath = process.env.FAKE_SYNC_CONFIG;
 const config = JSON.parse(readFileSync(configPath, 'utf8'));
 const args = process.argv.slice(2);
-const log = (entry) => appendFileSync(config.logPath, JSON.stringify(entry) + '\n');
+const SECRET_ENV_NAMES = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'TICKET_ISSUE_TOKEN', 'TICKET_BRIDGE_TOKEN', 'TICKET_SYNC_DEPLOY_KEY', 'AUTOPILOT_GITHUB_TOKEN'];
+const secretEnv = () => Object.fromEntries(SECRET_ENV_NAMES.filter((name) => process.env[name]).map((name) => [name, process.env[name]]));
+const log = (entry) => appendFileSync(config.logPath, JSON.stringify({ ...entry, secretEnv: secretEnv() }) + '\n');
 const FRONTMATTER_FIELDS = ['tracker_id', 'remote', 'tracker_status', 'assignee'];
 const out = (text) => writeSync(1, text);
 const fail = (text) => writeSync(2, text);
@@ -804,6 +808,8 @@ function editFrontmatter(path, values) {
 }
 
 if (args.includes('--no-project')) {
+  config.storeConfigSecretEnv = [...(config.storeConfigSecretEnv ?? []), secretEnv()];
+  writeFileSync(configPath, JSON.stringify(config, null, 2));
   out(JSON.stringify({ tickets: config.store }));
   process.exit(0);
 }
@@ -904,7 +910,9 @@ import { appendFileSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
 const configPath = process.env.FAKE_SYNC_CONFIG;
 const config = JSON.parse(readFileSync(configPath, 'utf8'));
 const args = process.argv.slice(2);
-const log = (entry) => appendFileSync(config.logPath, JSON.stringify({ ...entry, ghRepo: process.env.GH_REPO || null, ghHost: process.env.GH_HOST || null }) + '\n');
+const SECRET_ENV_NAMES = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'TICKET_ISSUE_TOKEN', 'TICKET_BRIDGE_TOKEN', 'TICKET_SYNC_DEPLOY_KEY', 'AUTOPILOT_GITHUB_TOKEN'];
+const secretEnv = () => Object.fromEntries(SECRET_ENV_NAMES.filter((name) => process.env[name]).map((name) => [name, process.env[name]]));
+const log = (entry) => appendFileSync(config.logPath, JSON.stringify({ ...entry, ghRepo: process.env.GH_REPO || null, ghHost: process.env.GH_HOST || null, secretEnv: secretEnv() }) + '\n');
 const persist = () => writeFileSync(configPath, JSON.stringify(config, null, 2));
 const out = (text) => writeSync(1, text);
 const fail = (text) => writeSync(2, text);
@@ -976,8 +984,23 @@ if (args[0] === 'pr' && args[1] === 'view') {
   out(JSON.stringify(pr));
   process.exit(0);
 }
+if (args[0] === 'pr' && args[1] === 'list') {
+  log({ cmd: 'gh', args });
+  out(JSON.stringify(Object.values(config.prs ?? {}).filter((pr) => pr?.state === 'MERGED')));
+  process.exit(0);
+}
 if (args[0] === 'api' && args[1] === 'graphql') {
   log({ cmd: 'gh', args });
+  const forbiddenToken = process.env.FAKE_ISSUE_TOKEN_FORBID_CODE_FIELDS;
+  const query = args.find((arg) => String(arg).startsWith('query=')) || '';
+  if (
+    forbiddenToken &&
+    process.env.GH_TOKEN === forbiddenToken &&
+    /(?:merged|baseRefName|headRefName|headRefOid)/.test(query)
+  ) {
+    fail('GraphQL: Resource not accessible by integration' + String.fromCharCode(10));
+    process.exit(1);
+  }
   const at = args.indexOf('-F');
   const number = at >= 0 ? args[at + 1].replace(/^num=/, '') : '';
   let closer = null;
@@ -1258,6 +1281,19 @@ function cliFixture({
         ...process.env,
         PATH: [bin, process.env.PATH].join(delimiter),
         FAKE_SYNC_CONFIG: configPath,
+        GH_TOKEN: '',
+        GITHUB_TOKEN: '',
+        GH_ENTERPRISE_TOKEN: '',
+        TICKET_ISSUE_TOKEN: '',
+        TICKET_BRIDGE_TOKEN: '',
+        TICKET_SYNC_DEPLOY_KEY: '',
+        AUTOPILOT_GITHUB_TOKEN: '',
+        GITHUB_ACTIONS: '',
+        GITHUB_REPOSITORY: '',
+        GITHUB_SERVER_URL: '',
+        GITHUB_EVENT_NAME: '',
+        GITHUB_EVENT_PATH: '',
+        DEFAULT_BRANCH: '',
         ...extraEnv,
       },
       captureDir: root,
@@ -2838,5 +2874,848 @@ describe('sync CLI', () => {
     const result = fixture.run(['--issue', '11', '--adopt-v2', 'map.json']);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('--issue cannot be combined with --adopt-v2');
+  });
+
+  const eventPath = (fixture, event) => {
+    const path = join(
+      fixture.root,
+      `event-${Date.now()}-${Math.random().toString(16).slice(2)}.json`,
+    );
+    writeFileSync(path, JSON.stringify(event, null, 2));
+    return path;
+  };
+
+  const sentinels = {
+    GH_TOKEN: 'code-token-sentinel',
+    GITHUB_TOKEN: 'github-token-sentinel',
+    GH_ENTERPRISE_TOKEN: 'enterprise-token-sentinel',
+    TICKET_ISSUE_TOKEN: 'issue-token-sentinel',
+    TICKET_BRIDGE_TOKEN: 'bridge-token-sentinel',
+    TICKET_SYNC_DEPLOY_KEY: 'deploy-key-sentinel',
+    AUTOPILOT_GITHUB_TOKEN: 'autopilot-token-sentinel',
+  };
+
+  const expectNoSentinelInOutput = (...texts) => {
+    for (const text of texts) {
+      for (const sentinel of Object.values(sentinels)) {
+        expect(String(text)).not.toContain(sentinel);
+      }
+    }
+  };
+
+  const crossRepoMergedPr = (overrides = {}) => ({
+    number: 88,
+    url: 'https://github.com/acme/shop/pull/88',
+    state: 'MERGED',
+    mergedAt: '2026-12-29T00:00:00Z',
+    isCrossRepository: false,
+    headRepository: { nameWithOwner: 'acme/shop' },
+    headRepositoryOwner: { login: 'acme' },
+    headRefName: 'story/1.1-fixture',
+    headRefOid: 'a'.repeat(40),
+    baseRefName: 'main',
+    body: 'Closes acme/planning#11',
+    closingIssuesReferences: [
+      {
+        number: 11,
+        repository: {
+          nameWithOwner: 'acme/planning',
+          owner: { login: 'acme' },
+          name: 'planning',
+        },
+      },
+    ],
+    ...overrides,
+  });
+
+  const dispatchFixture = (overrides = {}) =>
+    make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+          remote: 'https://github.com/acme/planning/issues/11',
+        },
+      ],
+      issues: [closedIssue(11, 'COMPLETED', 'review')],
+      mergedPrs: { 11: 77 },
+      store: { store: 'github', repo: 'acme/planning' },
+      ...overrides,
+    });
+
+  const dispatchEvent = (payload = {}) => ({
+    action: 'bmad-story-sync-closed',
+    client_payload: {
+      kind: 'story-sync',
+      event_repo: 'acme/planning',
+      issue: 11,
+      state_reason: 'completed',
+      ...payload,
+    },
+  });
+
+  it('--workflow-plan supports cross-repo workflow_dispatch for full and single issue sync', () => {
+    const fixture = dispatchFixture();
+    const baseEnv = {
+      GITHUB_REPOSITORY: 'acme/shop',
+      GITHUB_SERVER_URL: 'https://github.com',
+      DEFAULT_BRANCH: 'main',
+      GITHUB_EVENT_NAME: 'workflow_dispatch',
+    };
+    const full = fixture.run(
+      ['--workflow-plan', '--event-path', eventPath(fixture, { inputs: { issue: '' } })],
+      baseEnv,
+    );
+    expect(full.status, full.stderr).toBe(0);
+    expect(JSON.parse(full.stdout)).toMatchObject({
+      event: 'workflow_dispatch',
+      mode: 'full',
+      same_repo: false,
+      issue_repo: 'acme/planning',
+      code_repo: 'acme/shop',
+      issue: null,
+      skip: false,
+    });
+
+    const single = fixture.run(
+      ['--workflow-plan', '--event-path', eventPath(fixture, { inputs: { issue: '11' } })],
+      baseEnv,
+    );
+    expect(single.status, single.stderr).toBe(0);
+    expect(JSON.parse(single.stdout)).toMatchObject({ mode: 'issue', issue: 11, skip: false });
+    expect(fixture.calls().some((call) => call.cmd === 'gh' || call.cmd === 'tickets.py')).toBe(
+      false,
+    );
+  });
+
+  it('--workflow-plan enables external schedule full sync and skips same-repo schedules', () => {
+    const external = dispatchFixture();
+    const schedule = external.run(['--workflow-plan'], {
+      GITHUB_REPOSITORY: 'acme/shop',
+      GITHUB_SERVER_URL: 'https://github.com',
+      DEFAULT_BRANCH: 'main',
+      GITHUB_EVENT_NAME: 'schedule',
+      GITHUB_EVENT_PATH: eventPath(external, {}),
+    });
+    expect(schedule.status, schedule.stderr).toBe(0);
+    expect(JSON.parse(schedule.stdout)).toMatchObject({
+      mode: 'full',
+      same_repo: false,
+      skip: false,
+    });
+
+    const same = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+        },
+      ],
+      store: { store: 'github', repo: 'acme/shop' },
+    });
+    const skipped = same.run(['--workflow-plan'], {
+      GITHUB_REPOSITORY: 'acme/shop',
+      GITHUB_SERVER_URL: 'https://github.com',
+      DEFAULT_BRANCH: 'main',
+      GITHUB_EVENT_NAME: 'schedule',
+      GITHUB_EVENT_PATH: eventPath(same, {}),
+    });
+    expect(skipped.status, skipped.stderr).toBe(0);
+    expect(JSON.parse(skipped.stdout)).toMatchObject({
+      skip: true,
+      skip_reason: 'same_repo_schedule_disabled',
+    });
+  });
+
+  it('--workflow-plan skips code-repo issue events when the store uses an external repo', () => {
+    const fixture = dispatchFixture();
+    const result = fixture.run(
+      [
+        '--workflow-plan',
+        '--event-path',
+        eventPath(fixture, {
+          issue: { number: 11, state_reason: 'completed' },
+        }),
+      ],
+      {
+        GITHUB_REPOSITORY: 'acme/shop',
+        GITHUB_SERVER_URL: 'https://github.com',
+        DEFAULT_BRANCH: 'main',
+        GITHUB_EVENT_NAME: 'issues',
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      skip: true,
+      skip_reason: 'event_repo_mismatch',
+    });
+    expect(fixture.calls().some((call) => call.cmd === 'gh')).toBe(false);
+  });
+
+  it('--workflow-plan validates a minimal repository_dispatch payload', () => {
+    const fixture = dispatchFixture();
+    const baseEnv = {
+      GITHUB_REPOSITORY: 'acme/shop',
+      GITHUB_SERVER_URL: 'https://github.com',
+      DEFAULT_BRANCH: 'main',
+      GITHUB_EVENT_NAME: 'repository_dispatch',
+    };
+    const valid = fixture.run(
+      ['--workflow-plan', '--event-path', eventPath(fixture, dispatchEvent())],
+      baseEnv,
+    );
+    expect(valid.status, valid.stderr).toBe(0);
+    expect(JSON.parse(valid.stdout)).toMatchObject({
+      mode: 'dispatch',
+      issue: 11,
+      event_repo: 'acme/planning',
+      skip: false,
+    });
+
+    const tampered = fixture.run(
+      [
+        '--workflow-plan',
+        '--event-path',
+        eventPath(fixture, dispatchEvent({ body: 'self-close' })),
+      ],
+      baseEnv,
+    );
+    expect(tampered.status, tampered.stderr).toBe(0);
+    expect(JSON.parse(tampered.stdout)).toMatchObject({
+      skip: true,
+      skip_reason: 'invalid_dispatch_payload',
+    });
+
+    const wrongRepo = fixture.run(
+      [
+        '--workflow-plan',
+        '--event-path',
+        eventPath(fixture, dispatchEvent({ event_repo: 'acme/shop' })),
+      ],
+      baseEnv,
+    );
+    expect(wrongRepo.status, wrongRepo.stderr).toBe(0);
+    expect(JSON.parse(wrongRepo.stdout)).toMatchObject({
+      skip: true,
+      skip_reason: 'event_repo_mismatch',
+    });
+    expect(fixture.calls().some((call) => call.cmd === 'gh')).toBe(false);
+  });
+
+  it('--dispatch routes issue and code tokens separately and never leaks secrets', () => {
+    const fixture = dispatchFixture();
+    const result = fixture.run(
+      ['--dispatch', '--event-path', eventPath(fixture, dispatchEvent())],
+      {
+        ...sentinels,
+        GITHUB_ACTIONS: 'true',
+        GITHUB_REPOSITORY: 'acme/shop',
+        GITHUB_SERVER_URL: 'https://github.com',
+        DEFAULT_BRANCH: 'main',
+        GITHUB_EVENT_NAME: 'repository_dispatch',
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const report = JSON.parse(result.stdout);
+    expect(report.synced[0]).toMatchObject({ tracker_id: '11', to: 'done', pr: '77' });
+    expect(report.changed_files).toEqual([
+      '_bmad-output/initiative-shop/tickets/epic-cart/tickets/story-1-1.md',
+    ]);
+    expectNoSentinelInOutput(result.stdout, result.stderr);
+
+    const ghCalls = fixture.calls().filter((call) => call.cmd === 'gh');
+    const issueCalls = ghCalls.filter(
+      (call) =>
+        call.args[0] === 'issue' ||
+        (call.args[0] === 'api' && call.args[1] === 'graphql') ||
+        call.args[0] === 'label',
+    );
+    const codeCalls = ghCalls.filter((call) => call.args[0] === 'pr' || call.args[0] === 'repo');
+    expect(issueCalls.length).toBeGreaterThan(0);
+    expect(codeCalls.length).toBeGreaterThan(0);
+    for (const call of issueCalls) {
+      expect(call.secretEnv).toEqual({ GH_TOKEN: sentinels.TICKET_ISSUE_TOKEN });
+    }
+    for (const call of codeCalls) {
+      expect(call.secretEnv).toEqual({ GH_TOKEN: sentinels.GH_TOKEN });
+    }
+    for (const call of fixture.calls().filter((entry) => entry.cmd === 'tickets.py')) {
+      expect(call.secretEnv).toEqual({});
+    }
+    expect(fixture.readConfig().storeConfigSecretEnv).toEqual([{}]);
+  });
+
+  it('--dispatch fails closed in Actions instead of falling back to GITHUB_TOKEN', () => {
+    const fixture = dispatchFixture();
+    const result = fixture.run(
+      ['--dispatch', '--event-path', eventPath(fixture, dispatchEvent())],
+      {
+        GH_TOKEN: '',
+        GITHUB_TOKEN: sentinels.GITHUB_TOKEN,
+        TICKET_ISSUE_TOKEN: '',
+        GITHUB_ACTIONS: 'true',
+        GITHUB_REPOSITORY: 'acme/shop',
+        GITHUB_SERVER_URL: 'https://github.com',
+        DEFAULT_BRANCH: 'main',
+        GITHUB_EVENT_NAME: 'repository_dispatch',
+      },
+    );
+    expect(result.status).toBe(1);
+    const report = JSON.parse(result.stdout);
+    expect(report.status).toBe('failed');
+    expect(report.error.code).toBe('issue_token_missing');
+    expect(fixture.calls().some((call) => call.cmd === 'gh')).toBe(false);
+    expectNoSentinelInOutput(result.stdout, result.stderr);
+  });
+
+  it('--dispatch never sends a code GITHUB_TOKEN to the external issue repository', () => {
+    const fixture = dispatchFixture();
+    const result = fixture.run(
+      ['--dispatch', '--event-path', eventPath(fixture, dispatchEvent())],
+      {
+        GH_TOKEN: '',
+        GITHUB_TOKEN: sentinels.GITHUB_TOKEN,
+        TICKET_ISSUE_TOKEN: '',
+        GITHUB_ACTIONS: '',
+        GITHUB_REPOSITORY: 'acme/shop',
+        GITHUB_SERVER_URL: 'https://github.com',
+        DEFAULT_BRANCH: 'main',
+        GITHUB_EVENT_NAME: 'repository_dispatch',
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const ghCalls = fixture.calls().filter((call) => call.cmd === 'gh');
+    const issueCalls = ghCalls.filter(
+      (call) => call.args[0] === 'issue' || (call.args[0] === 'api' && call.args[1] === 'graphql'),
+    );
+    const codeCalls = ghCalls.filter((call) => call.args[0] === 'pr');
+    expect(issueCalls.length).toBeGreaterThan(0);
+    expect(codeCalls.length).toBeGreaterThan(0);
+    for (const call of issueCalls) expect(call.secretEnv).toEqual({});
+    for (const call of codeCalls) {
+      expect(call.secretEnv).toEqual({ GH_TOKEN: sentinels.GITHUB_TOKEN });
+    }
+    expectNoSentinelInOutput(result.stdout, result.stderr);
+  });
+
+  it('--dispatch re-reads live issue state and performs zero writes when it is not completed', () => {
+    const fixture = dispatchFixture({ issues: [closedIssue(11, 'NOT_PLANNED', 'review')] });
+    const result = fixture.run(
+      ['--dispatch', '--event-path', eventPath(fixture, dispatchEvent())],
+      {
+        GITHUB_ACTIONS: 'true',
+        GITHUB_REPOSITORY: 'acme/shop',
+        GITHUB_SERVER_URL: 'https://github.com',
+        DEFAULT_BRANCH: 'main',
+        GITHUB_EVENT_NAME: 'repository_dispatch',
+        TICKET_ISSUE_TOKEN: sentinels.TICKET_ISSUE_TOKEN,
+        GH_TOKEN: sentinels.GH_TOKEN,
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const report = JSON.parse(result.stdout);
+    expect(report.skipped).toContain('not closed as completed');
+    expect(report.changed_files).toEqual([]);
+    expect(
+      fixture
+        .calls()
+        .some((call) => call.cmd === 'gh' && call.args[0] === 'issue' && call.args[1] === 'edit'),
+    ).toBe(false);
+    expect(
+      fixture.calls().some((call) => call.cmd === 'tickets.py' && call.args[0] === 'mirror'),
+    ).toBe(false);
+  });
+
+  it('--dispatch skips invalid payloads and mismatched repositories before any gh call', () => {
+    for (const [event, reason] of [
+      [dispatchEvent({ extra: 'field' }), 'invalid_dispatch_payload'],
+      [dispatchEvent({ state_reason: 'not_planned' }), 'dispatch_not_completed'],
+      [dispatchEvent({ event_repo: 'acme/shop' }), 'event_repo_mismatch'],
+    ]) {
+      const fixture = dispatchFixture();
+      const result = fixture.run(['--dispatch', '--event-path', eventPath(fixture, event)], {
+        GITHUB_ACTIONS: 'true',
+        GITHUB_REPOSITORY: 'acme/shop',
+        GITHUB_SERVER_URL: 'https://github.com',
+        DEFAULT_BRANCH: 'main',
+        GITHUB_EVENT_NAME: 'repository_dispatch',
+        TICKET_ISSUE_TOKEN: sentinels.TICKET_ISSUE_TOKEN,
+        GH_TOKEN: sentinels.GH_TOKEN,
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        skip: true,
+        skip_reason: reason,
+      });
+      expect(fixture.calls()).toEqual([]);
+    }
+  });
+
+  it('--workflow-plan accepts a completed same-repo issue event', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+        },
+      ],
+      issues: [closedIssue(11, 'COMPLETED', 'review')],
+      store: { store: 'github', repo: 'acme/shop' },
+    });
+    const result = fixture.run(
+      [
+        '--workflow-plan',
+        '--event-path',
+        eventPath(fixture, { issue: { number: 11, state_reason: 'completed' } }),
+      ],
+      {
+        GITHUB_REPOSITORY: 'acme/shop',
+        GITHUB_SERVER_URL: 'https://github.com',
+        DEFAULT_BRANCH: 'main',
+        GITHUB_EVENT_NAME: 'issues',
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      mode: 'issue',
+      same_repo: true,
+      issue: 11,
+      event_repo: 'acme/shop',
+      skip: false,
+    });
+    expect(fixture.calls().some((call) => call.cmd === 'gh')).toBe(false);
+  });
+
+  it('--workflow-plan rejects an invalid manual issue input without writes', () => {
+    const fixture = dispatchFixture();
+    const result = fixture.run(
+      [
+        '--workflow-plan',
+        '--event-path',
+        eventPath(fixture, { inputs: { issue: '11; echo injected' } }),
+      ],
+      {
+        GITHUB_REPOSITORY: 'acme/shop',
+        GITHUB_SERVER_URL: 'https://github.com',
+        DEFAULT_BRANCH: 'main',
+        GITHUB_EVENT_NAME: 'workflow_dispatch',
+      },
+    );
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      ok: false,
+      status: 'failed',
+      code: 'invalid_workflow_issue',
+    });
+    expect(fixture.calls()).toEqual([]);
+  });
+
+  it('--dispatch refuses a completed closed issue that is not a tracked ticket', () => {
+    const fixture = dispatchFixture({
+      issues: [closedIssue(12, 'COMPLETED', 'review')],
+      mergedPrs: { 12: 78 },
+    });
+    const result = fixture.run(
+      ['--dispatch', '--event-path', eventPath(fixture, dispatchEvent({ issue: 12 }))],
+      {
+        GITHUB_ACTIONS: 'true',
+        GITHUB_REPOSITORY: 'acme/shop',
+        GITHUB_SERVER_URL: 'https://github.com',
+        DEFAULT_BRANCH: 'main',
+        GITHUB_EVENT_NAME: 'repository_dispatch',
+        TICKET_ISSUE_TOKEN: sentinels.TICKET_ISSUE_TOKEN,
+        GH_TOKEN: sentinels.GH_TOKEN,
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      skip: true,
+      skip_reason: 'issue_not_a_ticket',
+      changed_files: [],
+    });
+    expect(fixture.calls().some((call) => call.cmd === 'gh')).toBe(false);
+    expect(
+      fixture.calls().some((call) => call.cmd === 'tickets.py' && call.args[0] === 'mirror'),
+    ).toBe(false);
+  });
+
+  it('same-repo sync keeps using only the code token when an issue token is also present', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+        },
+      ],
+      issues: [closedIssue(11, 'COMPLETED', 'review')],
+      mergedPrs: { 11: 77 },
+      store: { store: 'github', repo: 'acme/shop' },
+    });
+    const result = fixture.run(['--issue', '11'], {
+      ...sentinels,
+      GITHUB_ACTIONS: 'true',
+      GITHUB_REPOSITORY: 'acme/shop',
+      GITHUB_SERVER_URL: 'https://github.com',
+      DEFAULT_BRANCH: 'main',
+      GITHUB_EVENT_NAME: 'issues',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const ghCalls = fixture.calls().filter((call) => call.cmd === 'gh');
+    expect(ghCalls.length).toBeGreaterThan(0);
+    for (const call of ghCalls) {
+      expect(call.secretEnv).toEqual({ GH_TOKEN: sentinels.GH_TOKEN });
+    }
+    expectNoSentinelInOutput(result.stdout, result.stderr);
+  });
+
+  it('cross-repo merge proof uses the issue token only for the PR locator and the code token for PR fields', () => {
+    const fixture = dispatchFixture({
+      mergedPrs: {},
+      closers: { 11: { __typename: 'PullRequest', number: 88 } },
+      prs: { 88: crossRepoMergedPr() },
+    });
+    const result = fixture.run(['--issue', '11'], {
+      ...sentinels,
+      GITHUB_ACTIONS: 'true',
+      GITHUB_REPOSITORY: 'acme/shop',
+      GITHUB_SERVER_URL: 'https://github.com',
+      DEFAULT_BRANCH: 'main',
+      GITHUB_EVENT_NAME: 'issues',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).synced[0]).toMatchObject({ to: 'done', pr: '88' });
+    const calls = fixture.calls();
+    const graphql = calls.find(
+      (call) => call.cmd === 'gh' && call.args[0] === 'api' && call.args[1] === 'graphql',
+    );
+    expect(graphql.secretEnv).toEqual({ GH_TOKEN: sentinels.TICKET_ISSUE_TOKEN });
+    const prView = calls.find(
+      (call) => call.cmd === 'gh' && call.args[0] === 'pr' && call.args[1] === 'view',
+    );
+    expect(prView.secretEnv).toEqual({ GH_TOKEN: sentinels.GH_TOKEN });
+    expectNoSentinelInOutput(result.stdout, result.stderr);
+  });
+
+  it('cross-repo merge proof falls back to code-repo closing references when the issue token cannot read code-repo PR fields', () => {
+    const fixture = dispatchFixture({
+      mergedPrs: {},
+      closers: { 11: { __typename: 'PullRequest', number: 88 } },
+      prs: { 88: crossRepoMergedPr() },
+    });
+    const result = fixture.run(['--issue', '11'], {
+      ...sentinels,
+      GITHUB_ACTIONS: 'true',
+      GITHUB_REPOSITORY: 'acme/shop',
+      GITHUB_SERVER_URL: 'https://github.com',
+      DEFAULT_BRANCH: 'main',
+      GITHUB_EVENT_NAME: 'issues',
+      FAKE_ISSUE_TOKEN_FORBID_CODE_FIELDS: sentinels.TICKET_ISSUE_TOKEN,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).synced[0]).toMatchObject({ to: 'done', pr: '88' });
+    const calls = fixture.calls();
+    const graphql = calls.find(
+      (call) => call.cmd === 'gh' && call.args[0] === 'api' && call.args[1] === 'graphql',
+    );
+    expect(graphql.secretEnv).toEqual({ GH_TOKEN: sentinels.TICKET_ISSUE_TOKEN });
+    const list = calls.find(
+      (call) => call.cmd === 'gh' && call.args[0] === 'pr' && call.args[1] === 'list',
+    );
+    expect(list.secretEnv).toEqual({ GH_TOKEN: sentinels.GH_TOKEN });
+    expect(
+      calls.some((call) => call.cmd === 'gh' && call.args[0] === 'pr' && call.args[1] === 'view'),
+    ).toBe(false);
+    expectNoSentinelInOutput(result.stdout, result.stderr);
+  });
+
+  it('cross-repo merge proof falls back to code-repo merged PR closing references when the issue timeline has no closer', () => {
+    const fixture = dispatchFixture({
+      mergedPrs: {},
+      closers: { 11: null },
+      prs: { 88: crossRepoMergedPr() },
+    });
+    const result = fixture.run(['--issue', '11'], {
+      ...sentinels,
+      GITHUB_ACTIONS: 'true',
+      GITHUB_REPOSITORY: 'acme/shop',
+      GITHUB_SERVER_URL: 'https://github.com',
+      DEFAULT_BRANCH: 'main',
+      GITHUB_EVENT_NAME: 'issues',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).synced[0]).toMatchObject({ to: 'done', pr: '88' });
+    const list = fixture
+      .calls()
+      .find((call) => call.cmd === 'gh' && call.args[0] === 'pr' && call.args[1] === 'list');
+    expect(list.secretEnv).toEqual({ GH_TOKEN: sentinels.GH_TOKEN });
+    expect(list.args).toEqual(expect.arrayContaining(['--state', 'merged', '--json']));
+    expectNoSentinelInOutput(result.stdout, result.stderr);
+  });
+
+  it('GHES cross-repo sync routes issue and code tokens through GH_ENTERPRISE_TOKEN and GH_HOST', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+          remote: 'https://ghe.example/acme/planning/issues/11',
+        },
+      ],
+      issues: [closedIssue(11, 'COMPLETED', 'review')],
+      mergedPrs: { 11: 88 },
+      store: { store: 'github', repo: 'ghe.example/acme/planning' },
+      checkoutUrl: 'https://ghe.example/acme/shop',
+    });
+    const result = fixture.run(['--issue', '11', '--event-repo', 'acme/planning'], {
+      ...sentinels,
+      GITHUB_ACTIONS: 'true',
+      GITHUB_REPOSITORY: 'acme/shop',
+      GITHUB_SERVER_URL: 'https://ghe.example',
+      DEFAULT_BRANCH: 'main',
+      GITHUB_EVENT_NAME: 'issues',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).synced[0]).toMatchObject({ to: 'done', pr: '88' });
+    const ghCalls = fixture.calls().filter((call) => call.cmd === 'gh');
+    const issueCalls = ghCalls.filter(
+      (call) =>
+        call.args[0] === 'issue' ||
+        (call.args[0] === 'api' && call.args[1] === 'graphql') ||
+        call.args[0] === 'label',
+    );
+    const codeCalls = ghCalls.filter((call) => call.args[0] === 'pr' || call.args[0] === 'repo');
+    expect(issueCalls.length).toBeGreaterThan(0);
+    expect(codeCalls.length).toBeGreaterThan(0);
+    for (const call of issueCalls) {
+      expect(call.secretEnv).toEqual({
+        GH_ENTERPRISE_TOKEN: sentinels.TICKET_ISSUE_TOKEN,
+      });
+      expect(call.ghHost).toBe('ghe.example');
+    }
+    for (const call of codeCalls) {
+      expect(call.secretEnv).toEqual({ GH_ENTERPRISE_TOKEN: sentinels.GH_TOKEN });
+      expect(call.ghHost).toBe('ghe.example');
+    }
+    expectNoSentinelInOutput(result.stdout, result.stderr);
+  });
+
+  it('--workflow-plan rejects a hostless github.com event repo against a GHE issue repository', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+          remote: 'https://ghe.example/acme/planning/issues/11',
+        },
+      ],
+      store: { store: 'github', repo: 'ghe.example/acme/planning' },
+      checkoutUrl: 'https://github.com/acme/planning',
+    });
+    const result = fixture.run(
+      [
+        '--workflow-plan',
+        '--event-path',
+        eventPath(fixture, { issue: { number: 11, state_reason: 'completed' } }),
+      ],
+      {
+        GITHUB_REPOSITORY: 'acme/planning',
+        GITHUB_SERVER_URL: 'https://github.com',
+        DEFAULT_BRANCH: 'main',
+        GITHUB_EVENT_NAME: 'issues',
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      skip: true,
+      skip_reason: 'event_repo_mismatch',
+    });
+    expect(fixture.calls().some((call) => call.cmd === 'gh')).toBe(false);
+  });
+
+  it('honors the workflow default branch for merge proof', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+        },
+      ],
+      issues: [closedIssue(11, 'COMPLETED', 'review')],
+      mergedPrs: { 11: 88 },
+      store: { store: 'github', repo: 'acme/shop' },
+      defaultBranch: 'develop',
+    });
+    const result = fixture.run(['--issue', '11'], {
+      GITHUB_ACTIONS: 'true',
+      GITHUB_REPOSITORY: 'acme/shop',
+      GITHUB_SERVER_URL: 'https://github.com',
+      DEFAULT_BRANCH: 'develop',
+      GITHUB_EVENT_NAME: 'issues',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).synced[0]).toMatchObject({ to: 'done', pr: '88' });
+  });
+});
+
+describe('workflow event planning', () => {
+  const boundary = {
+    sameRepo: false,
+    issueRepo: 'acme/planning',
+    codeRepo: 'acme/shop',
+    issue: { host: '', owner: 'acme', name: 'planning' },
+    code: { host: '', owner: 'acme', name: 'shop' },
+  };
+
+  it('accepts only the exact minimal completed repository_dispatch payload', () => {
+    expect(
+      parseRepositoryDispatchPayload({
+        kind: 'story-sync',
+        event_repo: 'acme/planning',
+        issue: 11,
+        state_reason: 'completed',
+      }),
+    ).toMatchObject({
+      ok: true,
+      kind: 'story-sync',
+      eventRepo: 'acme/planning',
+      issue: 11,
+      stateReason: 'completed',
+    });
+    expect(
+      parseRepositoryDispatchPayload({
+        kind: 'story-sync',
+        event_repo: 'acme/planning',
+        issue: 11,
+        state_reason: 'completed',
+        body: 'untrusted',
+      }),
+    ).toEqual({ ok: false, reason: 'invalid_dispatch_payload' });
+    expect(
+      parseRepositoryDispatchPayload({
+        kind: 'other',
+        event_repo: 'acme/planning',
+        issue: 11,
+        state_reason: 'completed',
+      }),
+    ).toEqual({ ok: false, reason: 'invalid_dispatch_kind' });
+    expect(
+      parseRepositoryDispatchPayload({
+        kind: 'story-sync',
+        event_repo: 'acme/planning',
+        issue: 11,
+        state_reason: 'not_planned',
+      }),
+    ).toEqual({ ok: false, reason: 'dispatch_not_completed' });
+    expect(
+      parseRepositoryDispatchPayload({
+        kind: 'story-sync',
+        event_repo: 'acme/planning',
+        issue: '11',
+        state_reason: 'completed',
+      }),
+    ).toEqual({ ok: false, reason: 'invalid_dispatch_issue' });
+  });
+
+  it('builds skip decisions for wrong repo, non-completed issue, and same-repo schedule', () => {
+    expect(
+      buildWorkflowEventPlan({
+        eventName: 'issues',
+        event: { issue: { number: 11, state_reason: 'completed' } },
+        repository: 'acme/shop',
+        boundary,
+      }),
+    ).toMatchObject({ skip: true, skip_reason: 'event_repo_mismatch' });
+    expect(
+      buildWorkflowEventPlan({
+        eventName: 'issues',
+        event: { issue: { number: 11, state_reason: 'not_planned' } },
+        repository: 'acme/planning',
+        boundary,
+      }),
+    ).toMatchObject({ skip: true, skip_reason: 'issue_not_completed' });
+    expect(
+      buildWorkflowEventPlan({
+        eventName: 'schedule',
+        event: {},
+        boundary: { ...boundary, sameRepo: true, issueRepo: 'acme/shop' },
+      }),
+    ).toMatchObject({ skip: true, skip_reason: 'same_repo_schedule_disabled' });
+  });
+
+  it('uses the code host when resolving a hostless event repository', () => {
+    const gheBoundary = {
+      sameRepo: false,
+      issueRepo: 'ghe.example/acme/project',
+      codeRepo: 'acme/project',
+      issue: { host: 'ghe.example', owner: 'acme', name: 'project' },
+      code: { host: '', owner: 'acme', name: 'project' },
+    };
+    expect(
+      buildWorkflowEventPlan({
+        eventName: 'issues',
+        event: { issue: { number: 11, state_reason: 'completed' } },
+        repository: 'acme/project',
+        defaultHost: 'github.com',
+        boundary: gheBoundary,
+      }),
+    ).toMatchObject({ skip: true, skip_reason: 'event_repo_mismatch' });
+    expect(
+      buildWorkflowEventPlan({
+        eventName: 'repository_dispatch',
+        event: {
+          client_payload: {
+            kind: 'story-sync',
+            event_repo: 'acme/project',
+            issue: 11,
+            state_reason: 'completed',
+          },
+        },
+        defaultHost: 'github.com',
+        boundary: gheBoundary,
+      }),
+    ).toMatchObject({ skip: true, skip_reason: 'event_repo_mismatch' });
+    expect(
+      buildWorkflowEventPlan({
+        eventName: 'repository_dispatch',
+        event: {
+          client_payload: {
+            kind: 'story-sync',
+            event_repo: 'ghe.example/acme/project',
+            issue: 11,
+            state_reason: 'completed',
+          },
+        },
+        defaultHost: 'github.com',
+        boundary: gheBoundary,
+      }),
+    ).toMatchObject({ mode: 'dispatch', skip: false, event_repo: 'ghe.example/acme/project' });
   });
 });

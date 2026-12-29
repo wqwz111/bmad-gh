@@ -577,6 +577,7 @@ describe('OpenCode package packaging', () => {
     expect(packaged.has('index.js')).toBe(true);
     expect(packaged.has('skills/bmad-gh-story-sync/scripts/sync-github-status.mjs')).toBe(true);
     expect(packaged.has('skills/bmad-gh-story-sync/assets/bmad-story-sync.yml')).toBe(true);
+    expect(packaged.has('skills/bmad-gh-story-sync/assets/bmad-story-sync-bridge.yml')).toBe(true);
     expect(packaged.has('skills/bmad-gh-github-ops/scripts/github-core.mjs')).toBe(true);
     expect(packaged.has('skills/bmad-gh-github-ops/scripts/github-ops.mjs')).toBe(true);
     expect(packaged.has('skills/bmad-gh-story-sync-content/scripts/sync-issue-content.mjs')).toBe(

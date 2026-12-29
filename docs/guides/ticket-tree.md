@@ -43,6 +43,8 @@ bmad-gh-story-sync-content：本地 refine 后的 title/body 安全单向同步�
 
 PR 的关闭引用按仓库关系生成：同仓使用 `Closes #N`；跨仓同主机使用 GitHub 官方语法 `Closes <owner>/<repo>#N`（GHE 也不在关闭关键字中写主机名，主机身份由 `issueRepo` 与 `remote` 校验）。跨主机的 issue/code 仓库配置不支持自动关闭，Story Open PR 与 Story Sync 会 fail-closed。Story Sync 只有在 `codeRepo` 默认分支上的同仓已合并 PR 同时匹配 issue 关闭事件、head 分支/提交和 `issueRepo` 限定关闭引用时才写 `done`；手工关闭、fork/跨仓 PR、错误 base/head 或指向其他仓库的引用都会进入 `needs_decision`。
 
+跨仓 Story Sync 由代码仓库 workflow 通过 `workflow_dispatch`、跨仓 `schedule` 或经校验的 `repository_dispatch` 执行，issue 读取和状态标签使用仅访问 `issueRepo` 的 `TICKET_ISSUE_TOKEN`，PR 合并证明与工单提交留在 `codeRepo`。需要即时事件时，issue 仓库只部署最小 relay，发送 `{kind, event_repo, issue, state_reason}`；代码仓库收到后仍会重新读取 issue 并校验仓库、状态与合并证明。
+
 ### 标签
 
 状态标签与类型标签沿用 Sofia 的 GitHub Issues store：

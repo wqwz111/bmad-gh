@@ -200,6 +200,49 @@ function runGitAuthSelectionStep(workflow, name, remoteUrl) {
   }
 }
 
+function runBridgeDispatchStep(workflow, env = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'bmad-story-sync-bridge-'));
+  try {
+    const bin = join(root, 'bin');
+    const scriptPath = join(root, 'bridge.sh');
+    const logPath = join(root, 'gh-calls.jsonl');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(scriptPath, stepRunScript(workflow, 'Send minimal closed-event dispatch'));
+    writeFileSync(
+      join(bin, 'gh'),
+      String.raw`#!/usr/bin/env node
+const fs = require('node:fs');
+const input = fs.readFileSync(0, 'utf8');
+const names = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GH_HOST', 'TICKET_ISSUE_TOKEN', 'TICKET_BRIDGE_TOKEN', 'TICKET_SYNC_DEPLOY_KEY'];
+const secretEnv = Object.fromEntries(names.filter((name) => process.env[name]).map((name) => [name, process.env[name]]));
+fs.appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify({ args: process.argv.slice(2), input, secretEnv }) + '\n');
+`,
+      { mode: 0o755 },
+    );
+    chmodSync(join(bin, 'gh'), 0o755);
+    const result = spawnSync('bash', ['-e', scriptPath], {
+      cwd: root,
+      env: {
+        ...process.env,
+        PATH: [bin, process.env.PATH].join(delimiter),
+        FAKE_GH_LOG: logPath,
+        ...env,
+      },
+      encoding: 'utf-8',
+    });
+    const calls = existsSync(logPath)
+      ? readFileSync(logPath, 'utf-8')
+          .trim()
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => JSON.parse(line))
+      : [];
+    return { result, calls };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 function runReleasePublishStep(workflow, { localTagSha, remoteTagSha }) {
   const root = mkdtempSync(join(tmpdir(), 'bmad-release-publish-'));
   try {
@@ -813,6 +856,178 @@ describe('CI and Story Sync workflow behavior', () => {
     expect(pin(installed)).toMatch(/^[0-9a-f]{40}$/);
     expect(pin(installed)).toBe(pin(template));
     expect(pin(installed)).toBe(pin(ci));
+  });
+
+  it('Story Sync supports same-repo closes plus manual, scheduled, and validated dispatch entry points', () => {
+    expect(template).toMatch(/^on:\n {2}issues:\n {4}types: \[closed\]$/m);
+    expect(template).toContain('  workflow_dispatch:\n');
+    expect(template).toContain('  repository_dispatch:\n    types: [bmad-story-sync-closed]');
+    expect(template).toContain('  schedule:\n');
+    expect(template).toContain(
+      "if: github.event.issue.state_reason == 'completed' || github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch' || github.event_name == 'schedule'",
+    );
+    expect(template).toContain('--issue "$ISSUE_NUMBER" --event-repo "$GITHUB_REPOSITORY"');
+    expect(template).toContain('node .github/scripts/bmad-story-sync.mjs --workflow-plan');
+    expect(template).toContain('node .github/scripts/bmad-story-sync.mjs --dispatch');
+  });
+
+  it('Story Sync isolates issue, code, bridge, and deploy secrets by step', () => {
+    expect(template.match(/secrets\.TICKET_SYNC_DEPLOY_KEY/g)).toHaveLength(1);
+    expect(template.match(/secrets\.TICKET_ISSUE_TOKEN/g)).toHaveLength(1);
+    expect(template).not.toContain('TICKET_BRIDGE_TOKEN');
+    expect(template).not.toMatch(/^\s*GITHUB_TOKEN:/m);
+
+    const checkout = workflowStepBlock(template, '- uses: actions/checkout@');
+    expect(checkout).toContain(`ssh-key: ${ghExpr('secrets.TICKET_SYNC_DEPLOY_KEY')}`);
+    expect(checkout).not.toContain('TICKET_ISSUE_TOKEN');
+
+    const sameRepo = workflowStepBlock(
+      template,
+      '- name: Mirror the closed issue into the ticket tree',
+    );
+    expect(sameRepo).toContain(`GH_TOKEN: ${ghExpr('github.token')}`);
+    expect(sameRepo).toContain(
+      `DEFAULT_BRANCH: ${ghExpr('github.event.repository.default_branch')}`,
+    );
+    expect(sameRepo).not.toContain('TICKET_ISSUE_TOKEN');
+    expect(sameRepo).not.toContain('TICKET_BRIDGE_TOKEN');
+
+    const external = workflowStepBlock(
+      template,
+      '- name: Mirror the external issue repository into the ticket tree',
+    );
+    expect(external).toContain(`GH_TOKEN: ${ghExpr('github.token')}`);
+    expect(external).toContain(`TICKET_ISSUE_TOKEN: ${ghExpr('secrets.TICKET_ISSUE_TOKEN')}`);
+    expect(external).toContain(
+      `DEFAULT_BRANCH: ${ghExpr('github.event.repository.default_branch')}`,
+    );
+    expect(external).not.toContain('TICKET_BRIDGE_TOKEN');
+    expect(external).not.toContain('TICKET_SYNC_DEPLOY_KEY');
+
+    const commit = workflowStepBlock(template, '- name: Commit and push');
+    expect(commit).not.toContain('GH_TOKEN');
+    expect(commit).not.toContain('TICKET_');
+    expect(commit).not.toContain('secrets.');
+    expect(commit).not.toContain('actions/upload-artifact');
+  });
+
+  it('Story Sync event bridge is a minimal issue-repo relay with the four-field payload', () => {
+    const bridgePath = join(syncSkillRoot, 'assets/bmad-story-sync-bridge.yml');
+    expect(existsSync(bridgePath)).toBe(true);
+    const bridge = readFileSync(bridgePath, 'utf-8');
+    expect(bridge).toMatch(/^on:\n {2}issues:\n {4}types: \[closed\]$/m);
+    expect(bridge).toContain("if: github.event.issue.state_reason == 'completed'");
+    expect(bridge).toMatch(/^permissions: \{\}$/m);
+    expect(bridge).not.toMatch(/\buses:/);
+    expect(bridge).not.toContain('actions/checkout');
+    expect(bridge).not.toMatch(/gh (?:issue (?:edit|comment|close)|label)/);
+    expect(bridge.match(/secrets\.TICKET_BRIDGE_TOKEN/g)).toHaveLength(1);
+    expect(bridge).not.toContain('TICKET_ISSUE_TOKEN');
+    expect(bridge).not.toContain('TICKET_SYNC_DEPLOY_KEY');
+    expect(bridge).not.toContain('github.token');
+    expect(bridge).toContain('TICKET_BRIDGE_TARGET_REPO');
+    expect(bridge).toContain('bmad-story-sync-closed');
+    expect(template).toContain('types: [bmad-story-sync-closed]');
+
+    const result = runBridgeDispatchStep(bridge, {
+      TICKET_BRIDGE_TOKEN: 'bridge-token-sentinel',
+      TICKET_BRIDGE_TARGET_REPO: 'acme/shop',
+      EVENT_REPO: 'acme/planning',
+      ISSUE_NUMBER: '63',
+      STATE_REASON: 'completed',
+      GITHUB_TOKEN: 'github-token-sentinel',
+      TICKET_ISSUE_TOKEN: 'issue-token-sentinel',
+      GITHUB_SERVER_URL: 'https://github.com',
+    });
+    expect(result.result.status, result.result.stderr).toBe(0);
+    expect(result.calls).toHaveLength(1);
+    expect(result.calls[0].args).toEqual([
+      'api',
+      '--method',
+      'POST',
+      'repos/acme/shop/dispatches',
+      '--input',
+      '-',
+    ]);
+    expect(JSON.parse(result.calls[0].input)).toEqual({
+      event_type: 'bmad-story-sync-closed',
+      client_payload: {
+        kind: 'story-sync',
+        event_repo: 'acme/planning',
+        issue: 63,
+        state_reason: 'completed',
+      },
+    });
+    expect(result.calls[0].secretEnv).toEqual({ GH_TOKEN: 'bridge-token-sentinel' });
+    for (const sentinel of [
+      'bridge-token-sentinel',
+      'github-token-sentinel',
+      'issue-token-sentinel',
+    ]) {
+      expect(result.result.stdout + result.result.stderr).not.toContain(sentinel);
+    }
+
+    const ghe = runBridgeDispatchStep(bridge, {
+      TICKET_BRIDGE_TOKEN: 'bridge-token-sentinel',
+      TICKET_BRIDGE_TARGET_REPO: 'ghe.example/acme/shop',
+      EVENT_REPO: 'acme/planning',
+      GITHUB_SERVER_URL: 'https://ghe.example',
+      ISSUE_NUMBER: '63',
+      STATE_REASON: 'completed',
+    });
+    expect(ghe.result.status, ghe.result.stderr).toBe(0);
+    expect(JSON.parse(ghe.calls[0].input).client_payload.event_repo).toBe(
+      'ghe.example/acme/planning',
+    );
+    expect(ghe.calls[0].args).toEqual([
+      'api',
+      '--hostname',
+      'ghe.example',
+      '--method',
+      'POST',
+      'repos/acme/shop/dispatches',
+      '--input',
+      '-',
+    ]);
+    expect(ghe.calls[0].secretEnv).toEqual({
+      GH_ENTERPRISE_TOKEN: 'bridge-token-sentinel',
+      GH_HOST: 'ghe.example',
+    });
+
+    for (const invalidEnv of [
+      { STATE_REASON: 'not_planned' },
+      { ISSUE_NUMBER: '63; echo injected' },
+      { TICKET_BRIDGE_TARGET_REPO: 'invalid-target' },
+      { TICKET_BRIDGE_TOKEN: '' },
+    ]) {
+      const invalid = runBridgeDispatchStep(bridge, {
+        TICKET_BRIDGE_TOKEN: 'bridge-token-sentinel',
+        TICKET_BRIDGE_TARGET_REPO: 'acme/shop',
+        EVENT_REPO: 'acme/planning',
+        ISSUE_NUMBER: '63',
+        STATE_REASON: 'completed',
+        ...invalidEnv,
+      });
+      expect(invalid.result.status).not.toBe(0);
+      expect(invalid.calls).toEqual([]);
+      expect(invalid.result.stdout + invalid.result.stderr).not.toContain('bridge-token-sentinel');
+    }
+  });
+
+  it('Story Sync skill documents external tokens and the issue-repo bridge without code checkout', () => {
+    const sync = readFileSync(join(SKILLS_ROOT, 'bmad-gh-story-sync/SKILL.md'), 'utf-8');
+    const setup = readFileSync(join(SKILLS_ROOT, 'bmad-gh-story-setup-ci/SKILL.md'), 'utf-8');
+    for (const text of [sync, setup]) {
+      expect(text).toContain('TICKET_ISSUE_TOKEN');
+      expect(text).toContain('TICKET_BRIDGE_TOKEN');
+      expect(text).toContain('TICKET_BRIDGE_TARGET_REPO');
+      expect(text).toContain('workflow_dispatch');
+      expect(text).toContain('repository_dispatch');
+      expect(text).toContain('TICKET_SYNC_DEPLOY_KEY');
+    }
+    expect(sync).toContain('assets/bmad-story-sync-bridge.yml');
+    expect(sync).not.toContain('A workflow here never sees those issues close');
+    expect(setup).not.toContain('issues in this repository');
   });
 });
 
