@@ -16,7 +16,7 @@ create a worktree, push, or open a PR. This skill adds exactly those parts:
 5. Claim its GitHub issue (`in-progress` acts as the cross-agent lock)
 6. Create or reuse the ticket's git worktree
 7. 围绕 `bmad-build` 执行固定 TEA gate（实现前测试设计、实现时 TEA 自动化/TDD、交接/PR 前 test review 与 AC/REQ trace）
-8. Push the branch, open the PR (`Closes #N`), and move the issue to `review`
+8. Push the branch, open the PR (`Closes #N` for same-repo or `Closes owner/repo#N` for a cross-repo issue source), and move the issue to `review`
 
 This skill is safe to run from the main checkout **or** from inside a `story/<ref>-<slug>` worktree, so it composes with
 orchestrators that spawn agents in pre-created worktrees.
@@ -56,6 +56,10 @@ In Codex or OpenCode, invoke this skill by name: `bmad-gh-story-build`.
 Invoke the `bmad-gh-story-context` skill. It resolves `{project-root}`, `{worktree_root}`, `{tickets}`, the store's
 `{repo-flag}` and status labels (`{status-backlog}`, `{status-in-progress}`, `{status-review}`), `{context}`, and, in a
 story worktree, the branch's ticket. It HALTs when BMad v7 or Sofia's GitHub store is missing.
+
+It also supplies `{code_repo}` and `{issue_repo}`. Issue inspection, claim labels, assignees, comments and status
+changes target `{issue_repo}`; worktrees, branches, commits, PRs and CI stay in `{code_repo}`. If the ticket's
+`remote` does not match `{issue_repo}`, or a cross-repo ticket has no verified `remote`, fail closed before claiming.
 
 ---
 
@@ -168,6 +172,9 @@ gh issue view {issue_number} {repo-flag} --json state,labels,assignees
 gh issue edit {issue_number} {repo-flag} --remove-label "{status-backlog}" --remove-label "{status-review}" --add-label "{status-in-progress}" --add-assignee "@me"
 ```
 
+Never omit the issue source: `{repo-flag}` is the normalized `{issue_repo}`. Do not pass `issue_repo` to `git`,
+`gh pr`, worktree or CI commands; those always use `{code_repo}`.
+
 Both other status labels are removed: a ticket claimed again from `review` (to address findings) must not keep two.
 
 Do not write ticket files on the main branch: the next Story Sync mirrors the new state.
@@ -211,6 +218,7 @@ Issue:            #{issue_number} — {status-in-progress}
 2. Change into the worktree and run every later command from there. Re-resolve `{project-root}` (the nearest folder
    containing `_bmad/`, else the main checkout) and `{plan_file}` (run `{tickets} find {ref}` again) so they point
    inside the worktree.
+   The worktree and branch belong to `code_repo`; only issue operations switch to `issue_repo`.
 3. Print:
    ```
    === Worktree Ready ===

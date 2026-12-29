@@ -66,12 +66,40 @@ const sharedGithub = await loadSharedGithubCore();
 const {
   DEFAULT_STORY_TYPE_LABEL,
   DEFAULT_STATUS_LABELS,
+  frontmatterStringField,
   parseRepo,
+  remoteMatchesRepo,
   sameRepo,
   statusLabelsOn,
   storeConfigFrom,
   trackerStatusForIssue,
+  verifyMergedPrProof,
 } = sharedGithub;
+
+const PR_NOT_FOUND =
+  /could not resolve to a pull ?request|pull ?request (?:#?\d+ )?(?:not found|could not be found)|no pull requests? (?:found|match)/i;
+
+function syncError(code, message) {
+  const error = new Error(message);
+  error.code = code;
+  return error;
+}
+
+function normalizeMergeProof(value) {
+  if (value === null || value === undefined) {
+    return { ok: false, pr: null, reason: null };
+  }
+  if (typeof value === 'string' || typeof value === 'number') {
+    return { ok: true, pr: String(value), reason: null };
+  }
+  if (value?.ok === true && value.pr !== null && value.pr !== undefined) {
+    return { ok: true, pr: String(value.pr), reason: null };
+  }
+  if (value?.ok === false) {
+    return { ok: false, pr: null, reason: value.reason ?? null };
+  }
+  return { ok: false, pr: null, reason: 'invalid_merge_proof' };
+}
 
 // --- Ticket tree --------------------------------------------------------
 
@@ -216,7 +244,25 @@ function planSync(tickets, issues, { statusLabels, mergedPrFor, accepted = new S
     }
     let pr = null;
     if (next === 'done' && t.tracker_status !== 'done') {
-      pr = accepted.has(Number(id)) ? 'manual-close' : mergedPrFor(Number(id));
+      if (accepted.has(Number(id))) {
+        pr = 'manual-close';
+      } else {
+        const proof = normalizeMergeProof(mergedPrFor(Number(id)));
+        if (!proof.ok) {
+          needsDecision.push({
+            ref: t.ref,
+            title: t.title,
+            tracker_id: id,
+            ...(proof.reason
+              ? { reason: proof.reason }
+              : acceptedFeedback
+                ? { reason: 'external_feedback_unmerged_close' }
+                : {}),
+          });
+          continue;
+        }
+        pr = proof.pr;
+      }
       if (!pr) {
         needsDecision.push({
           ref: t.ref,
@@ -660,18 +706,46 @@ function createBmad(root) {
   };
 }
 
-function createGitHub(repo) {
-  const repoArgs = repo ? ['-R', repo] : [];
+function createGitHub({ issueRepo, codeRepo, defaultBranch = 'main' }) {
+  const issueParsed = parseRepo(issueRepo);
+  const codeParsed = parseRepo(codeRepo);
+  if (!issueParsed || !codeParsed) {
+    throw syncError(
+      'invalid_repo',
+      `Invalid repository boundary: issue=${issueRepo}, code=${codeRepo}.`,
+    );
+  }
+  const same = sharedGithub.sameResolvedRepo(issueRepo, codeRepo);
+  const codeHost = String(codeParsed.host || 'github.com').toLowerCase();
+  const issueHost = String(issueParsed.host || 'github.com').toLowerCase();
+  const crossHost = codeHost !== issueHost;
+  const issueRepoArgs =
+    !same || (issueParsed.host && issueParsed.host.toLowerCase() !== 'github.com')
+      ? ['-R', issueRepo]
+      : [];
+  const codeRepoArgs =
+    !same || (codeParsed.host && codeParsed.host.toLowerCase() !== 'github.com')
+      ? ['-R', codeRepo]
+      : [];
   const gh = (args, opts) => run('gh', args, opts);
-  const fields = 'number,state,stateReason,labels,assignees';
+  const fields = 'number,state,stateReason,labels,assignees,url';
   let listed = null;
-  let target = null;
   return {
     /** The repository's issues by number (the newest 5000), fetched once. */
     issues() {
       listed ??= new Map(
         parseJson(
-          gh(['issue', 'list', ...repoArgs, '--state', 'all', '--limit', '5000', '--json', fields]),
+          gh([
+            'issue',
+            'list',
+            ...issueRepoArgs,
+            '--state',
+            'all',
+            '--limit',
+            '5000',
+            '--json',
+            fields,
+          ]),
           'gh issue list',
         ).map((i) => [i.number, i]),
       );
@@ -680,52 +754,84 @@ function createGitHub(repo) {
     /** One issue, from the list when it was fetched; null when the issue does not exist. */
     issue(number) {
       if (listed?.has(number)) return listed.get(number);
-      const out = gh(['issue', 'view', String(number), ...repoArgs, '--json', fields], {
+      const out = gh(['issue', 'view', String(number), ...issueRepoArgs, '--json', fields], {
         notFound:
           /could not resolve to an issue|issue (?:#?\d+ )?(?:not found|could not be found)|no issues? match/i,
       });
       return out ? parseJson(out, 'gh issue view') : null;
     },
     mergedPrFor(number) {
-      target ??=
-        parseRepo(repo) ??
-        (({ owner, name }) => ({ host: '', owner: owner.login, name }))(
-          parseJson(gh(['repo', 'view', '--json', 'owner,name']), 'gh repo view'),
-        );
+      if (crossHost) return { ok: false, reason: 'cross_host_closing_unsupported' };
       // The issue timeline, not search: the search index lags freshly merged PRs.
       // `-f` for the names: `-F` would send an all-digit name ("2048") as a number.
-      const out = gh([
+      const issueQuery =
+        'query($owner: String!, $repo: String!, $num: Int!) { repository(owner: $owner, name: $repo) { issue(number: $num) { timelineItems(itemTypes: [CLOSED_EVENT], last: 1) { nodes { ... on ClosedEvent { closer { __typename ... on PullRequest { number state merged baseRefName headRefName headRefOid } } } } } } } }';
+      const timelineOut = gh([
         'api',
         'graphql',
-        ...(target.host ? ['--hostname', target.host] : []),
+        ...(issueParsed.host ? ['--hostname', issueParsed.host] : []),
         '-f',
-        `owner=${target.owner}`,
+        `owner=${issueParsed.owner}`,
         '-f',
-        `repo=${target.name}`,
+        `repo=${issueParsed.name}`,
         '-F',
-        `num=${number}`,
+        `num=${Number(number)}`,
         '-f',
-        'query=query($owner: String!, $repo: String!, $num: Int!) { repository(owner: $owner, name: $repo) { issue(number: $num) { timelineItems(itemTypes: [CLOSED_EVENT], last: 1) { nodes { ... on ClosedEvent { closer { __typename ... on PullRequest { number state } } } } } } } }',
-        '--jq',
-        '.data.repository.issue.timelineItems.nodes[0].closer | select(.__typename == "PullRequest" and .state == "MERGED") | .number // empty',
-      ]).trim();
-      return out || null;
+        `query=${issueQuery}`,
+      ]);
+      const closer = parseJson(timelineOut, 'gh api graphql')?.data?.repository?.issue
+        ?.timelineItems?.nodes?.[0]?.closer;
+      if (closer?.__typename !== 'PullRequest') return null;
+      const issueClose = {
+        number: Number(closer.number),
+        state: closer.state,
+        merged: closer.merged,
+        baseRefName: closer.baseRefName,
+        headRefName: closer.headRefName,
+        headRefOid: closer.headRefOid,
+      };
+      if (
+        String(issueClose.state ?? '').toUpperCase() !== 'MERGED' ||
+        (issueClose.merged !== undefined && issueClose.merged !== true)
+      ) {
+        return { ok: false, reason: 'closer_not_merged' };
+      }
+      const prOut = gh(
+        [
+          'pr',
+          'view',
+          String(issueClose.number),
+          ...codeRepoArgs,
+          '--json',
+          'number,url,state,isCrossRepository,headRepository,headRepositoryOwner,headRefName,headRefOid,baseRefName,mergedAt,body,closingIssuesReferences',
+        ],
+        { notFound: PR_NOT_FOUND },
+      );
+      if (!prOut) return { ok: false, reason: 'pr_not_found' };
+      return verifyMergedPrProof({
+        issueNumber: Number(number),
+        issueRepo,
+        codeRepo,
+        defaultBranch,
+        issueClose,
+        pullRequest: parseJson(prOut, 'gh pr view'),
+      });
     },
     ensureLabels(names) {
       const existing = new Set(
         parseJson(
-          gh(['label', 'list', ...repoArgs, '--limit', '1000', '--json', 'name']),
+          gh(['label', 'list', ...issueRepoArgs, '--limit', '1000', '--json', 'name']),
           'gh label list',
         ).map((l) => l.name.toLowerCase()),
       );
       for (const name of names) {
         // Never --force: it recolours a label the repo already has.
         if (!existing.has(name.toLowerCase()))
-          gh(['label', 'create', name, ...repoArgs], { ignoreError: true });
+          gh(['label', 'create', name, ...issueRepoArgs], { ignoreError: true });
       }
     },
     editLabels(number, { add = [], remove = [] }) {
-      const args = ['issue', 'edit', String(number), ...repoArgs];
+      const args = ['issue', 'edit', String(number), ...issueRepoArgs];
       for (const l of add) args.push('--add-label', l);
       for (const l of remove) args.push('--remove-label', l);
       gh(args);
@@ -739,7 +845,7 @@ function createGitHub(repo) {
  *
  * @returns the active initiative's folder, the mirror items, the label edits, and the files written
  */
-function adopt(bmad, github, config, mapPath, containers, report, tx, setPhase) {
+function adopt(bmad, github, config, mapPath, containers, report, tx, setPhase, boundary) {
   setPhase('read_tickets');
   const issueMap = parseJson(readFileSync(mapPath, 'utf-8'), mapPath);
   const active = bmad.status();
@@ -771,28 +877,47 @@ function adopt(bmad, github, config, mapPath, containers, report, tx, setPhase) 
   const adoption = { folder, items, edits: [], files: [] };
   if (items.length === 0) return adoption;
 
-  if (DRY_RUN) log(`[dry-run] tickets.py mirror (${items.length} legacy v2 issues by ref)`);
-  else {
-    setPhase('write_files');
-    adoption.files = mirrorWithTransaction(bmad, tx, folder, active.tickets, items);
-  }
-
   setPhase('github');
   github.issues();
   for (const item of items) {
     const issue = github.issue(Number(item.tracker_id));
-    const edit = issue && planV2Labels(issue, config);
+    if (!issue) {
+      throw syncError(
+        'issue_not_found',
+        `Issue #${item.tracker_id} was not found in ${boundary.issueRepo}.`,
+      );
+    }
+    const remote = item.remote || issue.url || '';
+    if (!remote && !boundary.sameRepo) {
+      throw syncError(
+        'remote_missing',
+        `Issue #${item.tracker_id} has no URL or map remote; cannot verify ${boundary.issueRepo}.`,
+      );
+    }
+    if (remote && !remoteMatchesRepo(remote, boundary.issueRepo, Number(item.tracker_id))) {
+      throw syncError(
+        'remote_repo_mismatch',
+        `Issue #${item.tracker_id} remote ${remote} does not match the configured issue repo ${boundary.issueRepo}.`,
+      );
+    }
+    item.remote = remote;
+    const edit = planV2Labels(issue, config);
     if (edit) adoption.edits.push(edit);
   }
   const { edits } = adoption;
   report.adopted.labels_moved = edits.length;
   if (DRY_RUN) {
+    log(`[dry-run] tickets.py mirror (${items.length} legacy v2 issues by ref)`);
     for (const e of edits)
       log(`[dry-run] #${e.number}: +${e.add.join(',')} -${e.remove.join(',')}`);
-  } else if (edits.length > 0) {
-    setPhase('labels');
-    github.ensureLabels([...new Set(edits.flatMap((e) => e.add))]);
-    for (const e of edits) github.editLabels(e.number, e);
+  } else {
+    setPhase('write_files');
+    adoption.files = mirrorWithTransaction(bmad, tx, folder, active.tickets, items);
+    if (edits.length > 0) {
+      setPhase('labels');
+      github.ensureLabels([...new Set(edits.flatMap((e) => e.add))]);
+      for (const e of edits) github.editLabels(e.number, e);
+    }
   }
   return adoption;
 }
@@ -816,10 +941,47 @@ function main() {
   const config = bmad.storeConfig();
   const report = { dry_run: DRY_RUN, store: config.store };
   const emptyPlan = { synced: [], needs_decision: [], missing_issues: [], changed_files: [] };
+  let boundary = null;
+  const boundaryFields = () =>
+    boundary
+      ? {
+          issue_repo: boundary.issueRepo,
+          code_repo: boundary.codeRepo,
+          same_repo: boundary.sameRepo,
+        }
+      : {};
   const skip = (reason) => {
     process.stdout.write(
-      `${JSON.stringify({ ...report, ...emptyPlan, issue: single, skipped: reason }, null, 2)}\n`,
+      `${JSON.stringify(
+        { ...report, ...emptyPlan, issue: single, ...boundaryFields(), skipped: reason },
+        null,
+        2,
+      )}\n`,
     );
+  };
+  const failConfig = (error) => {
+    const rollback = {
+      restored_files: [],
+      removed_files: [],
+      unrestored_files: [],
+      errors: [],
+    };
+    const failure = {
+      ...report,
+      ...(single ? { issue: single } : {}),
+      status: 'failed',
+      retryable: false,
+      error: {
+        phase: 'config',
+        ...(error?.code ? { code: error.code } : {}),
+        message: error instanceof Error ? error.message : String(error),
+        rollback,
+      },
+      ...emptyPlan,
+    };
+    log(`Error (config): ${failure.error.message}`);
+    process.stdout.write(`${JSON.stringify(failure, null, 2)}\n`);
+    process.exitCode = 1;
   };
   if (config.store !== 'github') {
     const reason = `BMad's ticketing store is "${config.store}", not "github".`;
@@ -828,27 +990,64 @@ function main() {
       `${reason}\n  bmad-gh builds on Sofia's GitHub store: run Story Init (\`bmad-gh-story-init\`) to set it up.`,
     );
   }
-  let resolvedRepo = null;
   const eventRepo = options.eventRepo;
-  if (single && eventRepo && config.repo) {
+  if (single && eventRepo) {
     const eventParsed = parseRepo(eventRepo);
-    const storeParsed = parseRepo(config.repo);
-    let eventStoreRepo = config.repo;
-    if (eventParsed?.host && storeParsed && !storeParsed.host) {
-      resolvedRepo = sharedGithub.resolveIssueRepo(root, config, { cwd: root });
-      eventStoreRepo = resolvedRepo;
+    if (!eventParsed) {
+      failConfig(
+        syncError('invalid_event_repo', `Invalid --event-repo ${JSON.stringify(eventRepo)}.`),
+      );
+      return;
     }
-    if (!sharedGithub.repoMatchesResolved(eventRepo, eventStoreRepo)) {
+    const configParsed = parseRepo(config.repo);
+    if (configParsed?.host) {
+      if (
+        !sharedGithub.repoMatchesResolved(eventRepo, config.repo, {
+          defaultHost: configParsed.host,
+        })
+      ) {
+        return skip(
+          `The ticket store's issues are in ${config.repo}, so issue #${single} of ${eventRepo} is not a ticket's.`,
+        );
+      }
+    } else if (configParsed && !configParsed.host && !eventParsed.host) {
+      if (
+        configParsed.owner.toLowerCase() !== eventParsed.owner.toLowerCase() ||
+        configParsed.name.toLowerCase() !== eventParsed.name.toLowerCase()
+      ) {
+        return skip(
+          `The ticket store's issues are in ${config.repo}, so issue #${single} of ${eventRepo} is not a ticket's.`,
+        );
+      }
+    }
+  }
+
+  try {
+    boundary = sharedGithub.resolveRepositoryBoundary(root, config, { cwd: root });
+  } catch (error) {
+    failConfig(error);
+    return;
+  }
+  Object.assign(report, boundaryFields());
+
+  if (single && eventRepo) {
+    const eventHost = boundary.code?.host || 'github.com';
+    if (
+      !sharedGithub.repoMatchesResolved(eventRepo, boundary.issueRepo, {
+        defaultHost: eventHost,
+      })
+    ) {
       return skip(
-        `The ticket store's issues are in ${config.repo}, so issue #${single} of ${eventRepo} is not a ticket's.`,
+        `The ticket store's issues are in ${boundary.issueRepo}, so issue #${single} of ${eventRepo} is not a ticket's.`,
       );
     }
   }
 
-  resolvedRepo ??= sharedGithub.resolveIssueRepo(root, config, { cwd: root });
-  const checkoutHost = parseRepo(resolvedRepo)?.host ?? '';
-  const githubRepo = config.repo || checkoutHost ? resolvedRepo : '';
-  const github = createGitHub(githubRepo);
+  const github = createGitHub({
+    issueRepo: boundary.issueRepo,
+    codeRepo: boundary.codeRepo,
+    defaultBranch: boundary.defaultBranch,
+  });
   const accepted = new Set(options.acceptClosed);
   const tx = createFileTransaction(root);
   let phase = 'read_tickets';
@@ -863,7 +1062,17 @@ function main() {
     const outputFolder = bmad.outputFolder();
     const containers = listContainers(outputFolder);
     if (mapPath) {
-      adoption = adopt(bmad, github, config, resolve(mapPath), containers, report, tx, setPhase);
+      adoption = adopt(
+        bmad,
+        github,
+        config,
+        resolve(mapPath),
+        containers,
+        report,
+        tx,
+        setPhase,
+        boundary,
+      );
     }
     const files = new Set(adoption?.files);
 
@@ -878,6 +1087,8 @@ function main() {
         const leaf = ticketFilePath(ticket.container, ticket.epic, ticket.file);
         if (!existsSync(leaf)) continue;
         const text = readFileSync(leaf, 'utf-8');
+        const remote = frontmatterStringField(text, 'remote');
+        if (remote) ticket.remote = remote;
         if (
           /^feedback_accepted:\s*true\s*$/m.test(text) ||
           text.includes('bmad-gh-feedback:accept ')
@@ -890,9 +1101,31 @@ function main() {
     }
     // In a dry-run adoption the tree has no tracker_id yet: show what the real run would read.
     if (DRY_RUN && adoption) {
-      const byRef = new Map(adoption.items.map((i) => [i.ref, i.tracker_id]));
+      const byRef = new Map(adoption.items.map((i) => [i.ref, i]));
       for (const t of tickets) {
-        if (t.container === adoption.folder && byRef.has(t.ref)) t.tracker_id = byRef.get(t.ref);
+        if (t.container === adoption.folder && byRef.has(t.ref)) {
+          const item = byRef.get(t.ref);
+          t.tracker_id = item.tracker_id;
+          if (item.remote) t.remote = item.remote;
+        }
+      }
+    }
+
+    for (const ticket of tickets) {
+      const id = String(ticket.tracker_id ?? '').trim();
+      if (!/^\d+$/.test(id)) continue;
+      const number = Number(id);
+      if (ticket.remote && !remoteMatchesRepo(ticket.remote, boundary.issueRepo, number)) {
+        throw syncError(
+          'remote_repo_mismatch',
+          `Ticket ${ticket.ref} remote ${ticket.remote} does not match the configured issue repo ${boundary.issueRepo}.`,
+        );
+      }
+      if (!ticket.remote && !boundary.sameRepo) {
+        throw syncError(
+          'remote_missing',
+          `Ticket ${ticket.ref} has no local remote field; cannot verify the issue repo ${boundary.issueRepo}.`,
+        );
       }
     }
 
@@ -974,7 +1207,12 @@ function main() {
       ...(single ? { issue: single } : {}),
       status: 'failed',
       retryable,
-      error: { phase, message, rollback },
+      error: {
+        phase,
+        ...(err?.code ? { code: err.code } : {}),
+        message,
+        rollback,
+      },
       synced: plan?.synced ?? [],
       needs_decision: plan?.needsDecision ?? [],
       missing_issues: plan?.missing ?? [],

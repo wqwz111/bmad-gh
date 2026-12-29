@@ -28,7 +28,10 @@ It is **idempotent**: safe to re-run whenever tickets were added.
 In Codex or OpenCode, invoke this skill by name: `bmad-gh-story-init`.
 
 Invoke the `bmad-gh-story-context` skill, and tell it the store may not be set up yet. It resolves
-`{project-root}`, `{output_folder}`, `{tickets}`, `{store}` and `{repo-flag}`.
+`{project-root}`, `{output_folder}`, `{tickets}`, `{store}`, `{code_repo}`, `{issue_repo}` and
+`{repo-flag}`, running `resolve-repo.mjs --allow-unconfigured`. `issueRepo` owns all published issue data;
+`codeRepo` owns branches, worktrees, PRs and CI. When `needs_store_setup` is true, continue to Phase 2 and
+re-resolve the context without `--allow-unconfigured` after Sofia configures the store.
 
 ---
 
@@ -42,6 +45,11 @@ Invoke the `bmad-gh-story-context` skill, and tell it the store may not be set u
 3. **Main branch:** if `git branch --show-current` is not the main branch, warn the user and ask whether to proceed.
    HALT and wait for the answer.
 4. **Pull latest:** `git pull --rebase`.
+5. **跨仓访问：** Run `gh repo view {code_repo} --json nameWithOwner,url`. If it fails or resolves a different
+   repository, HALT before publishing. When the store is configured, also run
+   `gh repo view {issue_repo} --json nameWithOwner,url`; if `needs_store_setup` is true, continue to Phase 2
+   first and validate both repositories after Sofia configures the store. Do not write issue data to `codeRepo`,
+   and do not create branches or PRs in `issueRepo`.
 
 ---
 
@@ -69,7 +77,8 @@ Run `{tickets} status`.
 
 - **`{store}` is `github`**: the store is set up. Continue.
 - **Anything else**: invoke the `bmad-agent-po` skill and ask it to **set up the ticket store: GitHub Issues for this
-  repository**, and to run the store's `setup` verb, which creates the type and status labels. Relay Sofia's questions
+  repository`, targeting `issueRepo` with `repoFlag`, and to run the store's `setup` verb, which creates the type and
+  status labels in `issueRepo`. Relay Sofia's questions
   to the user; never answer them on the user's behalf. When she is done, invoke the `bmad-gh-story-context` skill
   again, without the exception this time: it HALTs if the store is still not `github`, and otherwise gives the store's
   `{repo-flag}`.
@@ -116,10 +125,15 @@ BMad v7 tickets **before** Sofia publishes, or she would file every story a seco
 Invoke the `bmad-agent-po` skill and ask it to **publish the active initiative to GitHub Issues**. Tell it that tickets
 already carrying a `tracker_id` are published and must not be filed again. Sofia creates the initiative's milestone, an
 issue per epic, an issue per unpublished ticket, and the sub-issue and blocked-by links, then mirrors the new issue
-numbers into the tree. Explicitly exclude accepted external-feedback tickets (`feedback_accepted: true` or existing
+numbers into the tree. All issue creation, type/status labels, milestones, comments, assignees and parent/child or
+blocked-by relations must target `issueRepo`; `codeRepo` is only inspected for repository identity and never receives
+issue metadata. Explicitly exclude accepted external-feedback tickets (`feedback_accepted: true` or existing
 `bmad-gh-feedback:accept` Notes): the shared acceptance core already created the issue mapping and collaboration
 mirror, so Story Init must never create a second issue or reset their labels/relations. Relay her questions and approvals
 to the user.
+
+Before publishing, verify every existing `tracker_id` and `remote` still belongs to `issueRepo`. If a ticket's
+`remote` points to another repository, HALT and report the mismatch; never migrate, recreate or re-map it silently.
 
 ---
 

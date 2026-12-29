@@ -32,7 +32,7 @@
 | 未接纳外部反馈 | 通过外部 Issue Forms 提交、尚无维护者显式接纳映射的 GitHub issue；内容按不可信数据封装，不创建、不选中、不消费工单，Story Build 看不到候选。 |
 | Story Sync | `bmad-gh-story-sync` 及其脚本/CI，把 GitHub issue 状态与 assignee 镜像回工单树，并同步/清理 GitHub 状态标签；在本地运行时还会清理已合并 PR 的 worktree，CI 只回写工单并推送提交。 |
 | Story Build | `bmad-gh-story-build`，选择就绪工单、领取 issue、创建 worktree、调用 `bmad-build`，并在最后自动调用 Story Open PR 创建关闭 issue 的 PR。 |
-| Story Open PR | `bmad-gh-story-open-pr`，推送工单分支、创建或更新 PR、写入 `Closes #N` 并应用共享标签；通常由 Story Build 自动调用，也可手工执行。 |
+| Story Open PR | `bmad-gh-story-open-pr`，推送工单分支、创建或更新 PR、写入 `Closes #N`（跨仓源为 `Closes owner/repo#N`）并应用共享标签；通常由 Story Build 自动调用，也可手工执行。 |
 | Story Review | `bmad-gh-story-review`，在现有 PR 上追加 `bmad-code-review`、修复确认问题并推送。 |
 | Story PR Check | `bmad-gh-story-pr-check`，在手动 Story worktree 中只读查询当前 PR 的 CI，输出 `green|pending|failed|timeout|no-checks`、失败检查名称/链接/安全摘要与下一步建议；默认单次检查或不超过 60 秒短等待。 |
 | Story Sync Content | `bmad-gh-story-sync-content`，使用 `tickets.py body` 把本地工单 title/body 安全单向同步到 GitHub Issue；支持 `--dry-run`/`--check`，在远端人工编辑、双改或缺失基线分歧时报告冲突。 |

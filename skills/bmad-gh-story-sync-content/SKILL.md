@@ -10,7 +10,7 @@ description: 'Safely sync local BMad ticket title/body to GitHub Issue content w
 ## 前置核对
 
 - 上游 Sofia GitHub store 只有 `gh issue edit --body-file` 写回能力，没有安全正文更新或冲突检测接口。因此本动作通过 `tickets.py body` 取目标 title/body，再与远端和上次同步基线比较；不得复制或改写正文格式。
-- issue store repo 采用 `_bmad/custom/ticketing-store-config.toml` 的 `[tickets] repo`；为空时使用当前 checkout 仓库。指向其他 GitHub 仓库时，所有 `gh issue` 调用都带 `-R <store-repo>`，并拒绝与本地 `remote` 不匹配的工单。
+- 仓库边界由 `bmad-gh-story-context` 的共享解析器给出 `issueRepo` 与 `codeRepo`：issue 读取、写回和冲突检测只针对 `issueRepo`；`codeRepo` 只用于确认当前代码仓库与报告上下文。当 store repo 指向其他 GitHub 仓库时，所有 `gh issue` 调用都带 `-R <issueRepo>`，并拒绝与本地 `remote` 不匹配的工单；已发布工单缺少 `remote` 时返回 `remote_missing`，指向其他仓库时返回 `remote_repo_mismatch`。
 - 仅处理已发布工单（存在 `tracker_id`）。未发布工单在批量范围中报告为 `skipped/unpublished`。
 
 ## 执行步骤
@@ -44,4 +44,5 @@ description: 'Safely sync local BMad ticket title/body to GitHub Issue content w
 - 写回前会重新读取远端 Issue；如果计划后远端内容再次变化，整批更新中止并报告 `remote_changed`，避免覆盖竞态编辑。
 - 带 `feedback_accepted: true` 或 `bmad-gh-feedback:accept` Notes 的已接纳外部反馈工单默认报告 `external_feedback_source_isolated`，不会自动覆盖原始来源 issue；本地工单正文也不会被远端编辑反向改写。
 - 写入只调用 `gh issue edit <n> -R <store-repo> --title <tickets.py title> --body-file -`，不包含 `--add-label`、`--remove-label`、assignee 或 close 参数。
+- 报告中的 `repo` 与 `issue_repo` 是解析后的 issue 源仓库，`code_repo` 是当前代码仓库，`same_repo` 标明两者是否相同；任何命令都不得把 issue 写入路由到 `code_repo`。
 - 不在日志或输出中打印 Issue 正文、token 或密钥；冲突信息只展示哈希、Issue 链接和错误码。

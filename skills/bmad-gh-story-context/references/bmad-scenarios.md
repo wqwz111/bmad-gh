@@ -51,13 +51,13 @@ BMAD 可选模块 TEA（`bmad-tea@bmad` 4.10.3）在 bmad-gh 中是**固定工�
 
 1. **Sofia 建 standalone backlog ticket**：调用 `bmad-agent-po`（Sofia），在 `_bmad-output/backlog/` 创建 `story-<slug>.md` 或 `bug-<slug>.md`，写清验收条件、风险、依赖与 `refined: true`。standalone ticket 不虚构 Epic 父项。
 2. **发布 GitHub Issue**：由 Sofia（`bmad-agent-po`）配置 GitHub Issues store 并发布该 backlog ticket；store 尚未配置时先执行 GitHub Issues store setup。`bmad-gh-story-init` 面向 active initiative 工单树，不是纯 backlog 的初始化/发布路径。Issue 带类型标签（如 `story`/`bug`）和 `backlog` 状态，工单写回 `tracker_id` 与 `remote`。
-3. **构建与 PR**：运行 `bmad-gh-story-build`，指定 backlog 文件名/工单或选择下一个就绪项。它同步状态、领取 Issue、创建或复用 `story/<ticket_key>` worktree，先完成固定 TEA 测试设计，再调用 `bmad-build`（BMAD v7.3 中为兼容别名；新入口为 `bmad-agent-dev`）完成实现与内置评审，并在 PR 前完成 `bmad-tea-test-review` 与 `bmad-tea-trace`、修复 CONFIRMED 缺口并记录结果；随后自动调用 `bmad-gh-story-open-pr` 推送分支、创建 PR、写入 `Closes #N` 并把 Issue 移到 `review`。
+3. **构建与 PR**：运行 `bmad-gh-story-build`，指定 backlog 文件名/工单或选择下一个就绪项。它同步状态、领取 Issue、创建或复用 `story/<ticket_key>` worktree，先完成固定 TEA 测试设计，再调用 `bmad-build`（BMAD v7.3 中为兼容别名；新入口为 `bmad-agent-dev`）完成实现与内置评审，并在 PR 前完成 `bmad-tea-test-review` 与 `bmad-tea-trace`、修复 CONFIRMED 缺口并记录结果；随后自动调用 `bmad-gh-story-open-pr` 推送分支、创建 PR、写入 `Closes #N`（跨仓为 `Closes owner/repo#N`）并把 Issue 移到 `review`。
 4. **按需检查 CI 与追加评审**：需要当前 PR 的 CI 状态或失败摘要时运行 `bmad-gh-story-pr-check`；它复用 `bmad-gh-github-ops` 的共享模块，输出 `green|pending|failed|timeout|no-checks`，默认不长时间阻塞，`no-checks` 不得当绿灯。需要第二轮代码意见时再运行 `bmad-gh-story-review`。
 5. **合并后同步**：PR 合并并关闭 Issue 后，运行本地 `bmad-gh-story-sync` 把工单标为 `done`，并清理本机已合并 PR 对应的 worktree 与分支。Story Sync CI 只回写 completed 关闭的工单状态并提交，不清理开发机 worktree；需要本地清理时在主检出再运行 `bmad-gh-story-sync`。
 
 - **默认 review**：统一使用 `review=medium`（BMAD v7.3+ `bmad-agent-dev`/`bmad-code-review`）；当前 Story Build 调用的 `bmad-build` 只接受 `quick`/`thorough`/`auto`，完整评审使用 `thorough` 兼容映射。即使工单 `risk` 为 `high`、修改共享契约或触及高风险领域，也不升级到 `high`。
 - **active container 前提**：当前 `bmad-gh` 通过 `tickets.py` 的 active container 上下文定位 backlog 工单。请把 `core.active_initiative` 指向已有容器，或让输出目录只有一个顶层容器供自动推断；纯 backlog-only 项目应先建立并指定容器。
-- **跟踪链**：`_bmad-output/backlog/<ticket>.md` 是本地事实源；GitHub Issue 是协作镜像；PR 通过 `Closes #N` 绑定；`bmad-gh-story-sync` 把完成状态镜像回本地。
+- **跟踪链**：`_bmad-output/backlog/<ticket>.md` 是本地事实源；GitHub Issue 是协作镜像；PR 通过 `Closes #N`（跨仓为 `Closes owner/repo#N`）绑定；`bmad-gh-story-sync` 把完成状态镜像回本地。
 - **正文与状态分离**：本地工单 refine 后用 `bmad-gh-story-sync-content` 将 title/body 安全同步到 Issue；它复用 `tickets.py body`，支持 dry-run/check，遇到远端编辑或本地/远端双改会停下报告冲突。Story Sync 永不改正文。
 
 ### Epic/Initiative
@@ -73,7 +73,7 @@ BMAD 可选模块 TEA（`bmad-tea@bmad` 4.10.3）在 bmad-gh 中是**固定工�
 5. **回顾与关闭**：Epic 的所有叶子工单完成后，运行 `bmad-retrospective` 产出回顾与 verdict，再由 Sofia 执行完成检查并关闭 Epic；所有 Epic 完成后由 Sofia 关闭 Initiative。
 
 - **默认 review**：所有 story 统一使用 `review=medium`（BMAD v7.3+），`bmad-build` 路径使用 `thorough` 兼容映射；共享 API/数据契约、迁移、安全、权限、并发、Autopilot 控制面、跨区域或高业务风险改动仍使用 `review=medium`，通过独立评审与覆盖范围处理风险，不升级到 `high`。
-- **跟踪方式**：Initiative=Milestone，Epic=父 Issue，Story/Spike/Bug=子 Issue，依赖=blocked-by，PR 通过 `Closes #N` 关闭对应 Issue；本地 `_bmad-output/initiative-*` 是事实源，GitHub Issues 是协作镜像。
+- **跟踪方式**：Initiative=Milestone，Epic=父 Issue，Story/Spike/Bug=子 Issue，依赖=blocked-by，PR 通过 `Closes #N`（跨仓为 `Closes owner/repo#N`）关闭对应 Issue；本地 `_bmad-output/initiative-*` 是事实源，GitHub Issues 是协作镜像。
 - **常用校验**：`uv run _bmad/method/scripts/tickets.py --project-root . status` 与 `... trace`，确认依赖、覆盖关系、上下文路径和容器状态。
 
 ### 受控无人值守与 Autopilot
@@ -131,7 +131,7 @@ BMAD 可选模块 TEA（`bmad-tea@bmad` 4.10.3）在 bmad-gh 中是**固定工�
 
 - 本地 `_bmad-output/initiative-*` 或 `_bmad-output/backlog/` 是事实源；GitHub Issues 是协作镜像。Initiative 对应 milestone，Epic 对应父 issue，story/bug/spike 对应子 issue。
 - standalone ticket 与 Epic/Initiative 的发布、领取和 PR 关联分别由 `bmad-gh-story-init`、`bmad-gh-story-build`、`bmad-gh-story-open-pr`、`bmad-gh-story-review` 与 `bmad-gh-story-sync` 串成闭环。
-- PR 通过 `Closes #N` 关联 Issue；PR 合并并 completed 关闭 issue 后，Story Sync 才会回写 `done`。没有已合并 PR 的人工完成关闭需要明确批准。
+- PR 通过 `Closes #N`（跨仓为 `Closes owner/repo#N`）关联 Issue；PR 合并并 completed 关闭 issue 后，Story Sync 才会回写 `done`。没有已合并 PR 的人工完成关闭需要明确批准。
 - Story Sync CI 只回写 completed 关闭的工单状态并提交，不清理开发机 worktree；本地清理由开发者在主检出运行 `bmad-gh-story-sync`。
 - 开始或交付前运行 `uv run _bmad/method/scripts/tickets.py --project-root . status` 与 `... trace`，确认依赖、覆盖、上下文路径与容器状态。
 

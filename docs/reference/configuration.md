@@ -25,16 +25,18 @@ worktree_root = "../my-project-worktrees"
 
 ## Sofia GitHub Issues store
 
-bmad-gh 复用 Sofia 的 GitHub Issues store，不另外维护 issue 映射表。store 配置来自 `_bmad/custom/ticketing-store-config.toml`。如果存在共享 workspace，会先读取 workspace 配置，再用当前项目文件逐键覆盖。
+bmad-gh 复用 Sofia 的 GitHub Issues store，不另外维护 issue 映射表。store 配置来自 `_bmad/custom/ticketing-store-config.toml`。如果存在共享 workspace，会先读取 workspace 配置，再用当前项目文件逐键覆盖；项目层的空字符串或新仓库也会覆盖继承值。所有入口共用 `github-core.mjs` / `bmad-gh-story-context/scripts/resolve-repo.mjs` 的规范化结果，非法或无法解析的配置在写入前 fail-closed。
 
 | 键 | 用途 |
 |---|---|
 | `[tickets] store` | 必须是 `github`；否则同步脚本会要求先运行 Story Init。 |
-| `[tickets] repo` | 留空时，Story Sync 不传 `-R` 并由 `gh` 解析当前/默认仓库；内容同步与 `bmad-gh-github-ops` 会先解析 checkout repo，再对 issue 调用显式传入 `-R`。设置跨仓库值时，所有 issue 读取/写入和内容冲突检测都针对该仓库，并拒绝与本地 `remote` 不匹配的工单；分支和 PR 始终留在当前检出仓库。 |
+| `[tickets] repo` | 留空时解析为当前代码仓库；没有可用 origin 时由 `gh` 解析当前/默认仓库。设置 `owner/repo` 或 `host/owner/repo` 时，规范化后作为项目的唯一 issue 源仓库，并支持 `gh` 的主机限定形式。所有 issue 读取/写入和内容冲突检测都针对 `issueRepo`，并拒绝与本地 `remote` 不匹配的工单；分支、worktree、PR 与 CI 始终留在 `codeRepo`。 |
 | `[tickets.status]` 的 `backlog`、`in-progress`、`review` | 可自定义状态标签名称；同步脚本和 CI 会读取同一配置。 |
 | `[tickets.types]` 的 `story` | 接管旧 issue map 时用于识别或补齐 story 类型标签。 |
 
-跨仓库 issue 时，PR 正文使用 `Closes <owner>/<repo>#N`。该仓的 CI 无法观察另一个仓库的关闭事件，因此合并后需要手工运行 `bmad-gh-story-sync`；Story Setup CI 会检测并提示这种情况。
+同仓时 PR 正文继续使用 `Closes #N`；跨仓 issue 时使用 `Closes <owner>/<repo>#N`。这是 GitHub 与 GitHub Enterprise 的官方 closing keyword 语法，关闭关键字中不写主机名；主机身份由规范化 `issueRepo` 与工单 `remote` 校验。若 issue 源与代码仓库位于不同主机，GitHub 无法由代码仓库 PR 自动关闭 issue，Story Open PR 与 Story Sync 会 fail-closed，并要求合并后显式手工关闭。关闭引用指向其他仓库或只写 `#N` 时不得作为跨仓合并证明。Story Sync 从 `issueRepo` 读取 issue 关闭事件、状态与标签，再从 `codeRepo` 查询对应的已合并 PR，并核对默认分支、同仓 head、PR URL 与关闭引用；手工关闭、错误仓库、fork/跨仓 PR、非默认分支、head 不一致或错误关闭引用只进入 `needs_decision`，不写 `done`。
+
+改配置不会自动迁移旧 issue。已有工单的 `tracker_id`/`remote` 与新 `issueRepo` 不一致时，Story Sync、Content Sync 与 GitHub Ops 会 fail-closed。跨仓时由代码仓库的 Story Sync workflow 处理关闭事件仍需额外的事件桥（后续 story 交付）；当前公开入口支持手工运行 `bmad-gh-story-sync`，并在 `--issue` 时用 `--event-repo` 校验事件来源。
 
 旧版本使用单个 `github-issue-map.json` 保存每条 story 的 issue。Story Init 可以接管这种数据：先用 `--adopt-v2 <path> --dry-run` 预览，人工确认后去掉 `--dry-run` 执行；真正执行时会写入工单的 `tracker_id` 和 `remote`，并把旧 `status:*` 标签迁移到 Sofia store 的标签。这个接管模式只处理旧数据格式，不代表支持 BMAD v6。
 
@@ -48,7 +50,7 @@ bmad-gh 通过 `uv run _bmad/scripts/resolve_config.py` 读取 `core.output_fold
 |---|---|
 | `--dry-run` | 输出将要写入的工单、将移除的标签和接管动作，不实际修改。 |
 | `--issue <n>` | 只同步指定 issue；GitHub Actions 工作流使用此模式。 |
-| `--event-repo <owner/repo>` | 与 `--issue` 同用时，若事件来源仓库与配置的 issue 仓库不一致则跳过处理。 |
+| `--event-repo [host/]owner/repo` | 与 `--issue` 同用时，若事件来源仓库与解析后的 issue 源仓库不一致则跳过；无主机形式按代码仓库 host 解释，GHE 的 `GITHUB_REPOSITORY` 可直接比较。 |
 | `--accept-closed <n,n>` | 在用户明确批准后，把没有已合并 PR 但已完成为关闭的 issue 记为 `done`。 |
 | `--adopt-v2 <path>` | 指定旧 `github-issue-map.json` 执行接管；与 `--dry-run` 组合时只输出接管计划。 |
 
@@ -69,7 +71,7 @@ CI 工作流会运行脚本副本，因此需要把 `_bmad/` 和 `_bmad/custom/t
 
 冲突原因包括 `remote_edited`（远端相对基线变化）、`both_changed`（本地与远端都变化）与 `baseline_missing`（无基线且内容不同）；写回前还会重新读取远端，出现 `remote_changed` 时整批中止。
 
-`skills/bmad-gh-github-ops/scripts/github-ops.mjs` 开放 `find-issue`、`ensure-issue-ref`、`update-status`、`pr-checks`、`comment` 五个动作，统一输出 JSON；写动作的 `--dry-run` 与真实执行使用同一 `plan`。`--repo` 只作断言：issue 动作必须等于 Sofia store repo，PR 动作必须等于当前 checkout repo；`pr-checks` 与 PR `comment` 严格校验完整 head SHA。
+`skills/bmad-gh-github-ops/scripts/github-ops.mjs` 开放 `find-issue`、`ensure-issue-ref`、`update-status`、`pr-checks`、`comment` 五个动作，统一输出 JSON；写动作的 `--dry-run` 与真实执行使用同一 `plan`。`--repo` 只作断言：issue 动作必须等于规范化 `issueRepo`，PR 动作必须等于当前 `codeRepo`；报告同时记录 `issue_repo`、`code_repo`、`same_repo`，Story 分支的 `pr-checks` 输出带源仓库前缀的 `issue_ref`。`pr-checks` 与 PR `comment` 严格校验完整 head SHA、PR URL/head 仓库与同仓库状态。
 
 Story Build 外部交接参数为 `ownership=bmad-gh|caller` 与 `stop_after=claim|worktree|build`；不传参数时默认流程不变。`ownership=caller` 未指定 `stop_after` 时默认在 `build` 后交接，`scripts/story-handoff.mjs` 输出真实 Git branch/head、已执行/未执行副作用与 `caller_actions`，不读写任何持久 marker。
 

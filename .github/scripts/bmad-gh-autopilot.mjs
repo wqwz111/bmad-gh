@@ -11292,7 +11292,10 @@ async function consumeIssue(options = {}) {
 
     startStage('pr');
     const closeCheckoutRepo = github.checkoutRepository();
-    const issuePrefix = storeConfig.repo ? `${storeConfig.repo}#` : '#';
+    const issuePrefix = sharedGithub.closingReferencePrefix({
+      issueRepo: storeConfig.repo || closeCheckoutRepo,
+      codeRepo: closeCheckoutRepo,
+    });
     const prBodyContext = {
       issue,
       issueNumber,

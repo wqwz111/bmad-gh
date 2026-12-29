@@ -69,7 +69,7 @@ Codex CLI 和 OpenCode v2 都会把已安装的 skill 暴露为可按名称调�
 |---|---|---|
 | `bmad-gh-story-init` | 主检出、`main` | 把 v7 工单树连接到 GitHub：配置 Sofia 的 GitHub Issues store、按需接管旧 issue map，并由 Sofia 发布尚未发布的工单；可重复执行。 |
 | `bmad-gh-story-build` | 主检出或 `story/<ticket_key>` worktree | 先同步，再选择指定工单或下一个就绪工单；领取 issue、准备 worktree、执行固定 TEA 测试设计/自动化/评审/追踪门禁并调用 `bmad-build`，最后推送并打开关闭该 issue 的 PR。 |
-| `bmad-gh-story-open-pr` | `story/<ticket_key>` worktree | 推送分支，创建或更新 PR，写入 `Closes #N`、共享标签和 `review` 标签。Story Build 会自动调用，也可手工执行。 |
+| `bmad-gh-story-open-pr` | `story/<ticket_key>` worktree | 推送分支，创建或更新 PR，写入 `Closes #N`（跨仓为 `Closes owner/repo#N`）、共享标签和 `review` 标签。Story Build 会自动调用，也可手工执行。 |
 | `bmad-gh-story-review` | `story/<ticket_key>` worktree | 在 PR 已打开且工作区干净时，额外调用 `bmad-code-review`，提交修复并推送。 |
 | `bmad-gh-story-pr-check` | `story/<ticket_key>` worktree | 只读查询当前 PR 的 CI 状态，输出 `green\|pending\|failed\|timeout\|no-checks` 与安全失败摘要；默认不阻塞。 |
 | `bmad-gh-story-sync-content` | 主检出 | 用 `tickets.py body` 把本地工单 title/body 安全同步到 GitHub Issue，支持 dry-run/check 与远端编辑冲突检测；不改状态。 |

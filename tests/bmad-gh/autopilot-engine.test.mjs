@@ -1072,6 +1072,11 @@ const secretEnv = () => ({
 });
 cfg.calls.push({ cmd: 'uv', args, stdin, secretEnv: secretEnv() });
 save();
+if (args.includes('--no-project')) {
+  const layers = cfg.storeLayers || [{ tickets: { store: 'github', repo: cfg.storeRepo || '' } }];
+  process.stdout.write(JSON.stringify({ layers }));
+  process.exit(0);
+}
 const script = args.find((arg) => arg.endsWith('.py')) || '';
 const projectIndex = args.indexOf('--project-root');
 const rest = projectIndex >= 0 ? args.slice(projectIndex + 2) : args.slice(1);
@@ -1825,6 +1830,7 @@ function makeFixture({
   const cfg = {
     now: NOW,
     project,
+    storeRepo,
     calls: [],
     issues,
     tickets,
@@ -2315,8 +2321,8 @@ describe('PR 正文生成与迁移', () => {
     const after = fixture.readConfig();
     expect(after.prs).toHaveLength(1);
     const pr = after.prs.find((item) => item.number === 77);
-    expect(pr.body).toMatch(/^Closes acme\/demo#3\n\n## 概要\n/);
-    expect((pr.body.match(/Closes acme\/demo#3/g) || []).length).toBe(1);
+    expect(pr.body).toMatch(/^Closes #3\n\n## 概要\n/);
+    expect((pr.body.match(/Closes #3/g) || []).length).toBe(1);
     expect(pr.body).toContain('## 主要改动');
     expect(pr.body).toContain('src/legacy.txt');
     expect(pr.body).not.toMatch(/Autopilot|Policy hash|Run ID|Model profile|Automated BMAD/);
@@ -2361,12 +2367,12 @@ describe('PR 正文生成与迁移', () => {
     expect(consumed.status, consumed.stderr).toBe(0);
     const pr = fixture.readConfig().prs.find((item) => item.number === 78);
     expect(pr.body).toContain('人工维护的说明\n\n- 保留现有背景。');
-    expect(pr.body).toContain('Closes acme/demo#3');
+    expect(pr.body).toContain('Closes #3');
     expect(pr.body).toContain('## TEA Gate');
     expect(pr.body).toContain('结论：PASS');
     expect(pr.body).toContain('test-review-story-demo--e1-s1.md');
     expect(pr.body).toContain('gate-decision-story-demo--e1-s1.json');
-    expect((pr.body.match(/Closes acme\/demo#3/g) || []).length).toBe(1);
+    expect((pr.body.match(/Closes #3/g) || []).length).toBe(1);
     expect((pr.body.match(/## TEA Gate/g) || []).length).toBe(1);
   });
 });
@@ -5777,6 +5783,36 @@ describe('autopilot CLI boundary', () => {
       blocked: false,
       issue: 213,
     });
+
+    const workspace = makeFixture({
+      policyOverrides: { mode: 'auto', intake: typedIntake(), external_feedback: feedbackPolicy() },
+      issues: [internalForm],
+      tickets: [],
+      storeRepo: '',
+    });
+    const workspaceConfig = workspace.readConfig();
+    workspaceConfig.storeLayers = [{ tickets: { store: 'github', repo: 'acme/planning' } }];
+    writeFileSync(workspace.cfgPath, JSON.stringify(workspaceConfig, null, 2));
+    const workspaceAllowed = runGuard(workspace, 213);
+    expect(workspaceAllowed.status, workspaceAllowed.stderr).toBe(0);
+    expect(
+      workspace
+        .readConfig()
+        .calls.some(
+          (call) =>
+            call.cmd === 'gh' &&
+            JSON.stringify(call.args) ===
+              JSON.stringify([
+                'issue',
+                'view',
+                '213',
+                '--json',
+                'number,body,labels,comments,author',
+                '-R',
+                'acme/planning',
+              ]),
+        ),
+    ).toBe(true);
 
     const disabled = makeFixture({
       policyOverrides: {

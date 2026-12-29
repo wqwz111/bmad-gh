@@ -870,6 +870,47 @@ describe('workflow skill safety contracts', () => {
 describe('C1–C4 controlled GitHub sync and handoff contracts', () => {
   const skillText = (skill) => readFileSync(join(SKILLS_ROOT, skill, 'SKILL.md'), 'utf-8');
 
+  it('documents dual code/issue repository routing across manual story skills', () => {
+    const expectations = {
+      'bmad-gh-story-context': [
+        'resolve-repo.mjs',
+        'code_repo',
+        'issue_repo',
+        'issue_repo_qualified',
+        'same_repo',
+        'HOST/OWNER/REPO',
+        'gh pr',
+      ],
+      'bmad-gh-story-init': ['issueRepo', 'codeRepo', 'tracker_id', 'feedback_accepted: true'],
+      'bmad-gh-story-build': ['issue_repo', 'code_repo', 'remote'],
+      'bmad-gh-story-open-pr': [
+        'issueRepo',
+        'codeRepo',
+        'Closes {issue-prefix}#{issue_number}',
+        'PR 与 issue',
+      ],
+      'bmad-gh-story-sync': ['issueRepo', 'codeRepo', '--event-repo', '合并证明'],
+      'bmad-gh-story-sync-content': [
+        'issueRepo',
+        'codeRepo',
+        'remote_missing',
+        'remote_repo_mismatch',
+      ],
+      'bmad-gh-story-pr-check': ['codeRepo', 'issue_ref', '源仓库前缀'],
+      'bmad-gh-github-ops': ['issue_repo', 'code_repo', 'same_repo', 'issue_ref'],
+    };
+    for (const [skill, tokens] of Object.entries(expectations)) {
+      const content = skillText(skill);
+      for (const token of tokens) {
+        expect(content, `${skill}: ${token}`).toContain(token);
+      }
+    }
+    expect(skillText('bmad-gh-story-open-pr')).not.toContain('{repo}');
+    expect(skillText('bmad-gh-story-sync')).not.toContain('{repo}');
+    expect(skillText('bmad-gh-story-context')).toContain('--allow-unconfigured');
+    expect(skillText('bmad-gh-story-pr-check')).toContain('[host/]owner/repo');
+  });
+
   it('C1 documents safe content sync through tickets.py body with dry-run/check and conflict codes', () => {
     const content = skillText('bmad-gh-story-sync-content');
     for (const token of [

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -37,39 +37,29 @@ function parseArgs(argv) {
 }
 
 function runGh(args, projectRoot) {
+  const env = { ...process.env };
+  delete env.GH_REPO;
+  delete env.GH_HOST;
   return execFileSync('gh', args, {
     cwd: projectRoot,
     encoding: 'utf-8',
+    env,
     stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
 }
 
-function parseStoreRepo(projectRoot, parseToml) {
-  const path = join(projectRoot, '_bmad/custom/ticketing-store-config.toml');
-  if (!existsSync(path)) return null;
-  try {
-    const raw = parseToml(readFileSync(path, 'utf-8'));
-    const repo = String(raw?.tickets?.repo ?? '').trim();
-    return repo || null;
-  } catch {
-    return null;
+async function loadSharedGithubCore() {
+  for (const specifier of [
+    '../../bmad-gh-github-ops/scripts/github-core.mjs',
+    './github-core.mjs',
+  ]) {
+    try {
+      return await import(specifier);
+    } catch (error) {
+      if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+    }
   }
-}
-
-function repoParts(repo) {
-  if (!repo) return null;
-  const parts = repo.split('/').filter(Boolean);
-  if (parts.length === 2) return { host: '', owner: parts[0], name: parts[1] };
-  if (parts.length === 3) return { host: parts[0], owner: parts[1], name: parts[2] };
-  return null;
-}
-
-function issueOwnerRepo(projectRoot, storeRepo) {
-  if (storeRepo) return repoParts(storeRepo);
-  const raw = JSON.parse(runGh(['repo', 'view', '--json', 'owner,name'], projectRoot));
-  const owner = raw?.owner?.login ?? raw?.owner?.name;
-  if (!owner || !raw?.name) throw new Error('repository identity is unavailable');
-  return { host: '', owner, name: raw.name };
+  throw new Error('github-core.mjs was not found in the shared skill.');
 }
 
 function authorMetadata(projectRoot, ownerRepo, issue) {
@@ -137,6 +127,12 @@ async function evaluateGuard({ projectRoot, policyPath, issue }) {
   } catch {
     return { ok: false, blocked: true, issue, reason: 'feedback_guard_unavailable' };
   }
+  let sharedGithub;
+  try {
+    sharedGithub = await loadSharedGithubCore();
+  } catch {
+    return { ok: false, blocked: true, issue, reason: 'feedback_guard_unavailable' };
+  }
   let policy;
   try {
     policy = sharedModules.loadPolicy(resolvedPolicy, { projectRoot }).policy;
@@ -148,20 +144,44 @@ async function evaluateGuard({ projectRoot, policyPath, issue }) {
     return { ok: true, blocked: false, issue, reason: null };
   }
 
-  const storeRepo = parseStoreRepo(projectRoot, sharedModules.parseToml);
+  let boundary;
+  try {
+    const config = sharedGithub.readStoreConfig(projectRoot);
+    boundary = sharedGithub.resolveRepositoryBoundary(projectRoot, config, {
+      cwd: projectRoot,
+    });
+  } catch {
+    return { ok: false, blocked: true, issue, reason: 'source_metadata_unavailable' };
+  }
+  const ownerRepo = sharedGithub.parseRepo(boundary.issueRepo);
+  if (!ownerRepo) {
+    return { ok: false, blocked: true, issue, reason: 'source_metadata_unavailable' };
+  }
   const issueArgs = [
     'issue',
     'view',
     String(issue),
     '--json',
     'number,body,labels,comments,author',
+    '-R',
+    boundary.issueRepo,
   ];
-  if (storeRepo) issueArgs.push('-R', storeRepo);
   const issueData = JSON.parse(runGh(issueArgs, projectRoot));
   if (!Array.isArray(issueData?.comments)) throw new Error('issue comments are unavailable');
   const viewer = (() => {
     try {
-      return runGh(['api', 'user', '--jq', '.login'], projectRoot).trim() || null;
+      return (
+        runGh(
+          [
+            'api',
+            'user',
+            ...(ownerRepo.host ? ['--hostname', ownerRepo.host] : []),
+            '--jq',
+            '.login',
+          ],
+          projectRoot,
+        ).trim() || null
+      );
     } catch {
       return null;
     }
@@ -188,8 +208,6 @@ async function evaluateGuard({ projectRoot, policyPath, issue }) {
   }
   const form = sharedModules.parseIssueForm(issueData.body, externalFeedback.templates);
   if (!form) return { ok: true, blocked: false, issue, reason: null };
-  const ownerRepo = issueOwnerRepo(projectRoot, storeRepo);
-  if (!ownerRepo) throw new Error('repository identity is unavailable');
   const metadata = authorMetadata(projectRoot, ownerRepo, issueData);
   const author = sharedModules.assessFeedbackAuthor({
     association: metadata.author_association,

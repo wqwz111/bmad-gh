@@ -30,8 +30,8 @@ import {
   readStoreConfig,
   remoteMatchesRepo,
   repoKey,
-  resolveIssueRepo,
   resolveOutputFolder,
+  resolveRepositoryBoundary,
   runGh,
   runTickets,
   sanitizeCiLink,
@@ -265,7 +265,8 @@ export async function runContentSync(argv, { cwd = process.cwd() } = {}) {
       `BMad ticketing store is ${JSON.stringify(config.store)}, expected "github".`,
     );
   }
-  const issueRepo = resolveIssueRepo(projectRoot, config, { cwd: projectRoot });
+  const boundary = resolveRepositoryBoundary(projectRoot, config, { cwd: projectRoot });
+  const issueRepo = boundary.issueRepo;
   const outputFolder = resolveOutputFolder(projectRoot);
   const stateFile = options['--state-file']
     ? isAbsolute(options['--state-file'])
@@ -381,6 +382,13 @@ export async function runContentSync(argv, { cwd = process.cwd() } = {}) {
         { details: { ref, remote: remoteField, repo: issueRepo } },
       );
     }
+    if (!remoteField && !boundary.sameRepo) {
+      throw new CliError(
+        'remote_missing',
+        `Ticket ${ref} has no local remote field; cannot verify the external issue repo ${issueRepo}.`,
+        { details: { ref, repo: issueRepo } },
+      );
+    }
     const remote = remoteIssue(projectRoot, issueRepo, number);
     if (!remote) {
       const error = {
@@ -492,6 +500,9 @@ export async function runContentSync(argv, { cwd = process.cwd() } = {}) {
       dry_run: options.dryRun,
       check: options.check,
       repo: issueRepo,
+      issue_repo: issueRepo,
+      code_repo: boundary.codeRepo,
+      same_repo: boundary.sameRepo,
       scope: { container: statusFolder ?? containerOption, ticket: ticketOption },
       state_file: stateFile,
       summary: {

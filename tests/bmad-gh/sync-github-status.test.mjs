@@ -112,6 +112,7 @@ describe('parseRepo / sameRepo', () => {
     expect(sameRepo('Acme/Shop', 'acme/shop')).toBe(true);
     expect(sameRepo('github.com/acme/shop', 'acme/shop')).toBe(true);
     expect(sameRepo('acme/planning', 'acme/shop')).toBe(false);
+    expect(sameRepo('acme/shop', 'ghe.example/acme/shop')).toBe(true);
     expect(sameRepo('', 'acme/shop')).toBe(false);
   });
 });
@@ -964,12 +965,46 @@ if (args[0] === 'repo' && args[1] === 'view') {
   out(JSON.stringify(config.repo));
   process.exit(0);
 }
+if (args[0] === 'pr' && args[1] === 'view') {
+  const number = String(args[2]);
+  log({ cmd: 'gh', args });
+  const pr = config.prs?.[number];
+  if (!pr) {
+    fail('Could not resolve to a pull request with the number of ' + number + String.fromCharCode(10));
+    process.exit(1);
+  }
+  out(JSON.stringify(pr));
+  process.exit(0);
+}
 if (args[0] === 'api' && args[1] === 'graphql') {
   log({ cmd: 'gh', args });
   const at = args.indexOf('-F');
   const number = at >= 0 ? args[at + 1].replace(/^num=/, '') : '';
-  const pr = config.mergedPrs?.[number];
-  out(pr ? String(pr) + String.fromCharCode(10) : '');
+  let closer = null;
+  if (config.closers && Object.hasOwn(config.closers, number)) {
+    closer = config.closers[number];
+  } else if (config.mergedPrs?.[number]) {
+    const prNumber = String(config.mergedPrs[number]);
+    const pr = config.timelinePrs?.[prNumber] ?? config.prs?.[prNumber] ?? {};
+    closer = {
+      __typename: 'PullRequest',
+      number: Number(prNumber),
+      state: pr.state ?? 'MERGED',
+      merged: pr.merged ?? true,
+      baseRefName: pr.baseRefName ?? 'main',
+      headRefName: pr.headRefName ?? '',
+      headRefOid: pr.headRefOid ?? '',
+    };
+  }
+  out(
+    JSON.stringify({
+      data: {
+        repository: {
+          issue: { timelineItems: { nodes: closer ? [{ closer }] : [] } },
+        },
+      },
+    }),
+  );
   process.exit(0);
 }
 if (args[0] === 'label' && args[1] === 'list') {
@@ -1032,7 +1067,11 @@ function cliFixture({
   containers,
   issues = [],
   mergedPrs = {},
+  prs = {},
+  closers = {},
   store = { store: 'github' },
+  checkoutUrl = 'https://github.com/acme/shop',
+  defaultBranch = 'main',
   labels = [],
   failMirrorContainers = [],
   failLabelEdit = false,
@@ -1056,6 +1095,7 @@ function cliFixture({
   const containerDirs = {};
   const rowsByContainer = {};
   const filePaths = {};
+  const allTicketRows = [];
   let active = null;
   let defaultContainer = null;
 
@@ -1087,6 +1127,7 @@ function cliFixture({
       const path = join(ticketDir, fileName);
       row.file = pulled ? null : fileName;
       filePaths[`${containerDir}\u0000${ticket.ref}`] = path;
+      allTicketRows.push(row);
       ticketPaths[name] ??= {};
       ticketPaths[name][ticket.ref] = path;
       ticketPaths[name][fileName] = path;
@@ -1099,6 +1140,74 @@ function cliFixture({
 
   const configPath = join(root, 'fixture.json');
   const logPath = join(root, 'calls.jsonl');
+  const checkout = new URL(checkoutUrl);
+  const checkoutHost = checkout.hostname.toLowerCase() === 'github.com' ? '' : checkout.hostname;
+  const checkoutRepo = `${checkoutHost ? `${checkoutHost}/` : ''}acme/shop`;
+  const storeRepoRaw = String(store.repo ?? '').trim();
+  let issueRepo = checkoutRepo;
+  let issueOwner = 'acme';
+  let issueName = 'shop';
+  if (storeRepoRaw) {
+    const parts = storeRepoRaw.split('/');
+    const [owner, name] = parts.length === 3 ? parts.slice(1) : parts;
+    issueOwner = owner;
+    issueName = name;
+    const storeHost = parts.length === 3 ? parts[0] : '';
+    const issueHost =
+      storeHost && storeHost.toLowerCase() !== 'github.com'
+        ? storeHost
+        : storeHost
+          ? ''
+          : checkoutHost;
+    issueRepo = `${issueHost ? `${issueHost}/` : ''}${owner}/${name}`;
+  }
+  const generatedPrs = {};
+  const issuesByPr = new Map();
+  for (const [issueNumber, prNumber] of Object.entries(mergedPrs)) {
+    const key = String(prNumber);
+    if (!issuesByPr.has(key)) issuesByPr.set(key, []);
+    issuesByPr.get(key).push(Number(issueNumber));
+  }
+  for (const [prNumber, issueNumbers] of issuesByPr) {
+    const first = issueNumbers[0];
+    const row = allTicketRows.find((candidate) => Number(candidate.tracker_id) === first);
+    const branch = `story/${row?.ref ?? first}-fixture`;
+    const closeLines = issueNumbers.map((issueNumber) =>
+      issueRepo === checkoutRepo
+        ? `Closes #${issueNumber}`
+        : `Closes ${issueOwner}/${issueName}#${issueNumber}`,
+    );
+    generatedPrs[prNumber] = {
+      number: Number(prNumber),
+      url: `${checkoutUrl.replace(/\/$/, '')}/pull/${prNumber}`,
+      state: 'MERGED',
+      mergedAt: '2026-12-29T00:00:00Z',
+      isCrossRepository: false,
+      headRepository: { nameWithOwner: 'acme/shop' },
+      headRepositoryOwner: { login: 'acme' },
+      headRefName: branch,
+      headRefOid: 'a'.repeat(40),
+      baseRefName: defaultBranch,
+      body: closeLines.join('\n'),
+      closingIssuesReferences: issueNumbers.map((issueNumber) => ({
+        number: issueNumber,
+        repository: {
+          name: issueName,
+          nameWithOwner: `${issueOwner}/${issueName}`,
+          owner: { login: issueOwner },
+        },
+      })),
+    };
+  }
+  const allPrs = {
+    ...generatedPrs,
+    ...Object.fromEntries(
+      Object.entries(prs).map(([number, override]) => [
+        String(number),
+        { ...(generatedPrs[number] ?? {}), ...override },
+      ]),
+    ),
+  };
   const config = {
     outputFolder: output,
     store,
@@ -1107,13 +1216,21 @@ function cliFixture({
     filePaths,
     issues,
     mergedPrs,
+    prs: allPrs,
+    timelinePrs: generatedPrs,
+    closers,
     labels,
     failMirrorContainers,
     failLabelEdit,
     failLabelEdits,
     mirrorChmod,
     failStatus,
-    repo: { owner: { login: 'acme' }, name: 'shop' },
+    repo: {
+      owner: { login: 'acme' },
+      name: 'shop',
+      defaultBranchRef: { name: defaultBranch },
+      url: checkoutUrl,
+    },
     logPath,
   };
   writeFileSync(configPath, JSON.stringify(config, null, 2));
@@ -1389,6 +1506,118 @@ describe('sync CLI', () => {
     );
   });
 
+  it('--issue --event-repo skips a mismatch against the resolved default code repo', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+        },
+      ],
+      issues: [closedIssue(11, 'COMPLETED', 'review')],
+      mergedPrs: { 11: 77 },
+      store: { store: 'github', repo: '' },
+    });
+
+    const result = fixture.run(['--issue', '11', '--event-repo', 'acme/planning']);
+    expect(result.status, result.stderr).toBe(0);
+    const report = JSON.parse(result.stdout);
+    expect(report.skipped).toContain('acme/shop');
+    expectPlanContract(report);
+    expect(fixture.calls().some((call) => call.cmd === 'gh' && call.args.includes('issue'))).toBe(
+      false,
+    );
+  });
+
+  it('rejects a mismatched remote before syncing a cross-repo ticket', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+          remote: 'https://github.com/acme/old/issues/11',
+        },
+      ],
+      issues: [closedIssue(11, 'COMPLETED', 'review')],
+      mergedPrs: { 11: 77 },
+      store: { store: 'github', repo: 'acme/planning' },
+    });
+
+    const result = fixture.run(['--issue', '11']);
+    expect(result.status).not.toBe(0);
+    const report = JSON.parse(result.stdout);
+    expect(report).toMatchObject({
+      status: 'failed',
+      retryable: true,
+      error: { code: 'remote_repo_mismatch' },
+    });
+    expect(
+      fixture.calls().some((call) => call.cmd === 'tickets.py' && call.args[0] === 'mirror'),
+    ).toBe(false);
+    expect(
+      fixture
+        .calls()
+        .some((call) => call.cmd === 'gh' && call.args[0] === 'issue' && call.args[1] === 'edit'),
+    ).toBe(false);
+  });
+
+  it('requires a local remote for published tickets in a cross-repo store', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+        },
+      ],
+      issues: [closedIssue(11, 'COMPLETED', 'review')],
+      mergedPrs: { 11: 77 },
+      store: { store: 'github', repo: 'acme/planning' },
+    });
+
+    const result = fixture.run(['--issue', '11']);
+    expect(result.status).not.toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      status: 'failed',
+      error: { code: 'remote_missing' },
+    });
+  });
+
+  it('rejects invalid issue repository configuration with a structured error before writes', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+        },
+      ],
+      store: { store: 'github', repo: 'https://github.com/acme/planning' },
+    });
+
+    const result = fixture.run(['--issue', '11']);
+    expect(result.status).not.toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      status: 'failed',
+      error: { code: 'invalid_repo' },
+    });
+    expect(fixture.calls().some((call) => call.cmd === 'gh')).toBe(false);
+  });
+
   it('--accept-closed marks a manual close done without checking for a merged PR', () => {
     const fixture = make({
       tickets: [
@@ -1493,6 +1722,93 @@ describe('sync CLI', () => {
         (call) => call.cmd === 'gh' && call.args[0] === 'issue' && call.args[1] === 'edit',
       ),
     ).toBe(false);
+  });
+
+  it('--adopt-v2 rejects a mismatched cross-repo URL before mirroring or editing labels', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '',
+          tracker_status: 'backlog',
+          state: 'backlog',
+        },
+      ],
+      issues: [
+        {
+          ...openIssue(11, 'enhancement', 'status:in-progress'),
+          url: 'https://github.com/acme/planning/issues/11',
+        },
+      ],
+      labels: ['story'],
+      store: { store: 'github', repo: 'acme/planning' },
+    });
+    const mapPath = join(fixture.root, 'github-issue-map.json');
+    writeFileSync(
+      mapPath,
+      JSON.stringify({
+        '1-1': { number: 11, url: 'https://github.com/acme/old/issues/11' },
+      }),
+    );
+
+    const result = fixture.run(['--adopt-v2', mapPath]);
+    expect(result.status).not.toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      status: 'failed',
+      error: { code: 'remote_repo_mismatch' },
+    });
+    const calls = fixture.calls();
+    expect(calls.some((call) => call.cmd === 'tickets.py' && call.args[0] === 'mirror')).toBe(
+      false,
+    );
+    expect(
+      calls.some(
+        (call) => call.cmd === 'gh' && call.args[0] === 'issue' && call.args[1] === 'edit',
+      ),
+    ).toBe(false);
+    expect(
+      calls.some(
+        (call) => call.cmd === 'gh' && call.args[0] === 'label' && call.args[1] === 'create',
+      ),
+    ).toBe(false);
+  });
+
+  it('--adopt-v2 derives a missing cross-repo remote from the configured issue URL', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '',
+          tracker_status: 'backlog',
+          state: 'backlog',
+        },
+      ],
+      issues: [
+        {
+          ...openIssue(11, 'enhancement', 'status:in-progress'),
+          url: 'https://github.com/acme/planning/issues/11',
+        },
+      ],
+      labels: ['story'],
+      store: { store: 'github', repo: 'acme/planning' },
+    });
+    const mapPath = join(fixture.root, 'github-issue-map.json');
+    writeFileSync(mapPath, JSON.stringify({ '1-1': { number: 11 } }));
+
+    const result = fixture.run(['--adopt-v2', mapPath]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).adopted).toMatchObject({
+      linked: [{ ref: '1.1', tracker_id: '11' }],
+      labels_moved: 1,
+    });
+    expect(fixture.readConfig().tickets[fixture.container][0]).toMatchObject({
+      tracker_id: '11',
+      remote: 'https://github.com/acme/planning/issues/11',
+    });
   });
 
   it('--adopt-v2 links tickets and moves labels on a real run', () => {
@@ -2305,6 +2621,7 @@ describe('sync CLI', () => {
           tracker_id: '11',
           tracker_status: 'review',
           state: 'review',
+          remote: 'https://github.com/acme/planning/issues/11',
         },
       ],
       issues: [closedIssue(11, 'COMPLETED', 'review')],
@@ -2314,7 +2631,8 @@ describe('sync CLI', () => {
 
     const result = fixture.run(['--issue', '11', '--event-repo', 'acme/planning']);
     expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout).synced[0]).toMatchObject({ to: 'done', pr: '88' });
+    const report = JSON.parse(result.stdout);
+    expect(report.synced[0]).toMatchObject({ to: 'done', pr: '88' });
 
     const calls = fixture.calls();
     const view = calls.find(
@@ -2326,14 +2644,181 @@ describe('sync CLI', () => {
       (call) => call.cmd === 'gh' && call.args[0] === 'api' && call.args[1] === 'graphql',
     );
     expect(graphql.args).toEqual(
-      expect.arrayContaining(['-f', 'owner=acme', '-f', 'repo=planning', '-F', 'num=11', '--jq']),
+      expect.arrayContaining(['-f', 'owner=acme', '-f', 'repo=planning', '-F', 'num=11']),
     );
     expect(graphql.args.join(' ')).toContain('itemTypes: [CLOSED_EVENT]');
+
+    const pr = calls.find(
+      (call) => call.cmd === 'gh' && call.args[0] === 'pr' && call.args[1] === 'view',
+    );
+    expect(pr.args).toEqual(expect.arrayContaining(['pr', 'view', '88', '-R', 'acme/shop']));
+    expect(report).toMatchObject({
+      issue_repo: 'acme/planning',
+      code_repo: 'acme/shop',
+      same_repo: false,
+    });
 
     const edit = calls.find(
       (call) => call.cmd === 'gh' && call.args[0] === 'issue' && call.args[1] === 'edit',
     );
     expect(edit.args).toEqual(expect.arrayContaining(['-R', 'acme/planning']));
+  });
+
+  it('accepts a cross-repo merged PR only when the close reference binds the issue repo', () => {
+    const base = {
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+          remote: 'https://github.com/acme/planning/issues/11',
+        },
+      ],
+      issues: [closedIssue(11, 'COMPLETED', 'review')],
+      mergedPrs: { 11: 88 },
+      store: { store: 'github', repo: 'acme/planning' },
+    };
+    const valid = make(base);
+    const synced = valid.run(['--issue', '11']);
+    expect(synced.status, synced.stderr).toBe(0);
+    expect(JSON.parse(synced.stdout).synced[0]).toMatchObject({
+      to: 'done',
+      pr: '88',
+    });
+
+    const invalidCases = [
+      ['unqualified closing reference', { body: 'Closes #11' }],
+      ['closing reference to another repo', { body: 'Closes acme/other#11' }],
+      [
+        'wrong closing issue metadata',
+        {
+          closingIssuesReferences: [{ number: 11, repository: { nameWithOwner: 'acme/other' } }],
+        },
+      ],
+      ['wrong base branch', { baseRefName: 'release/next' }],
+      ['cross-repository PR', { isCrossRepository: true }],
+      ['wrong head branch', { headRefName: 'story/other' }],
+      ['wrong head commit', { headRefOid: 'b'.repeat(40) }],
+    ];
+    for (const [label, override] of invalidCases) {
+      const fixture = make({ ...base, prs: { 88: override } });
+      const result = fixture.run(['--issue', '11']);
+      expect(result.status, `${label}: ${result.stderr}`).toBe(0);
+      const report = JSON.parse(result.stdout);
+      expect(report.synced, label).toEqual([]);
+      expect(report.needs_decision, label).toHaveLength(1);
+      expect(report.needs_decision[0].reason, label).toBeTruthy();
+      expect(report.changed_files, label).toEqual([]);
+      expect(
+        fixture.calls().some((call) => call.cmd === 'tickets.py' && call.args[0] === 'mirror'),
+        label,
+      ).toBe(false);
+    }
+  });
+
+  it('does not write done for a manual close even in a cross-repo store', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+          remote: 'https://github.com/acme/planning/issues/11',
+        },
+      ],
+      issues: [closedIssue(11, 'COMPLETED', 'review')],
+      closers: { 11: null },
+      store: { store: 'github', repo: 'acme/planning' },
+    });
+    const result = fixture.run(['--issue', '11']);
+    expect(result.status, result.stderr).toBe(0);
+    const report = JSON.parse(result.stdout);
+    expect(report.synced).toEqual([]);
+    expect(report.needs_decision[0]).toMatchObject({ tracker_id: '11' });
+    expect(report.changed_files).toEqual([]);
+  });
+
+  it('uses GHE hosts for issue timelines and code-repo PR evidence', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+          remote: 'https://ghe.example/acme/planning/issues/11',
+        },
+      ],
+      issues: [closedIssue(11, 'COMPLETED', 'review')],
+      mergedPrs: { 11: 88 },
+      store: { store: 'github', repo: 'ghe.example/acme/planning' },
+      checkoutUrl: 'https://ghe.example/acme/shop',
+    });
+    const result = fixture.run(['--issue', '11', '--event-repo', 'acme/planning']);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).synced[0]).toMatchObject({ to: 'done', pr: '88' });
+    const calls = fixture.calls();
+    expect(
+      calls.find(
+        (call) => call.cmd === 'gh' && call.args[0] === 'api' && call.args[1] === 'graphql',
+      ).args,
+    ).toEqual(
+      expect.arrayContaining([
+        '--hostname',
+        'ghe.example',
+        '-f',
+        'owner=acme',
+        '-f',
+        'repo=planning',
+      ]),
+    );
+    expect(
+      calls.find((call) => call.cmd === 'gh' && call.args[0] === 'pr' && call.args[1] === 'view')
+        .args,
+    ).toEqual(expect.arrayContaining(['-R', 'ghe.example/acme/shop']));
+    expect(
+      calls.find((call) => call.cmd === 'gh' && call.args[0] === 'issue' && call.args[1] === 'edit')
+        .args,
+    ).toEqual(expect.arrayContaining(['-R', 'ghe.example/acme/planning']));
+  });
+
+  it('uses the same cross-repo merge proof plan for dry-run and write-back', () => {
+    const scenario = {
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+          remote: 'https://github.com/acme/planning/issues/11',
+        },
+      ],
+      issues: [closedIssue(11, 'COMPLETED', 'review')],
+      mergedPrs: { 11: 88 },
+      store: { store: 'github', repo: 'acme/planning' },
+    };
+    const dryFixture = make(scenario);
+    const writeFixture = make(scenario);
+    const dry = dryFixture.run(['--issue', '11', '--dry-run']);
+    const write = writeFixture.run(['--issue', '11']);
+    expect(dry.status, dry.stderr).toBe(0);
+    expect(write.status, write.stderr).toBe(0);
+    const dryReport = JSON.parse(dry.stdout);
+    const writeReport = JSON.parse(write.stdout);
+    expect(dryReport.synced).toEqual(writeReport.synced);
+    expect(dryReport.needs_decision).toEqual(writeReport.needs_decision);
+    expect(dryReport.changed_files).toEqual([]);
+    expect(writeReport.changed_files).toHaveLength(1);
   });
 
   it('rejects --issue combined with --adopt-v2', () => {
