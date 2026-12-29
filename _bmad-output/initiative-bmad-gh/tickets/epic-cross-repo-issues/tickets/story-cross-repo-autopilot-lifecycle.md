@@ -13,7 +13,8 @@ hitl: true
 risk: high
 tracker_id: "64"
 remote: "https://github.com/wqwz111/bmad-gh/issues/64"
-tracker_status: backlog
+tracker_status: in-progress
+assignee: "wqwz111"
 ---
 
 # 跨仓 Autopilot 生命周期与授权隔离
