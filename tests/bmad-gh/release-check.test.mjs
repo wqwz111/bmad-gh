@@ -68,6 +68,22 @@ function git(repo, args) {
   return result.stdout.trim();
 }
 
+function commitAll(repo, message) {
+  git(repo, ['add', '.']);
+  git(repo, [
+    '-c',
+    'user.name=Release Check Test',
+    '-c',
+    'user.email=release-check@example.invalid',
+    '-c',
+    'commit.gpgsign=false',
+    'commit',
+    '--quiet',
+    '-m',
+    message,
+  ]);
+}
+
 function listFiles(root) {
   const files = [];
   const walk = (dir) => {
@@ -206,19 +222,7 @@ function createFixture({
   );
 
   git(repo, ['init', '-b', 'main']);
-  git(repo, ['add', '.']);
-  git(repo, [
-    '-c',
-    'user.name=Release Check Test',
-    '-c',
-    'user.email=release-check@example.invalid',
-    '-c',
-    'commit.gpgsign=false',
-    'commit',
-    '--quiet',
-    '-m',
-    'release check fixture',
-  ]);
+  commitAll(repo, 'release check fixture');
   if (tag) git(repo, ['tag', tag]);
   if (dirty) writeFile(repo, 'dirty.txt', 'uncommitted change\n');
 
@@ -274,6 +278,7 @@ describe('release check CLI', () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('Usage: node scripts/release-check.mjs');
     expect(result.stdout).toContain('--version <version>');
+    expect(result.stdout).toContain('--verify-tag <tag>');
     expect(result.stdout).toContain('--timeout-ms <ms>');
     expect(result.stdout).toContain('RELEASE_CHECK_TIMEOUT_MS');
     expect(result.stdout).toContain('default: 300000');
@@ -464,6 +469,146 @@ describe('release check CLI', () => {
     expect(readCommandLog(fixture)).toEqual(REQUIRED_COMMAND_LINES);
   });
 
+  it('verifies an existing SemVer tag that points at HEAD and stays read-only', () => {
+    const fixture = createFixture({ tag: 'v0.2.0' });
+    const before = snapshotRepo(fixture.repo);
+    const head = git(fixture.repo, ['rev-parse', 'HEAD']);
+
+    const result = runReleaseCli(fixture, ['--verify-tag', 'v0.2.0']);
+    expect(result.status, result.stderr).toBe(0);
+    const report = parseReport(result);
+
+    expect(report).toMatchObject({
+      ok: true,
+      status: 'passed',
+      target: { version: '0.2.0', tag: 'v0.2.0' },
+      blockers: [],
+      checks: {
+        versions: { ok: true, expected: '0.2.0', mismatched_files: [] },
+        worktree: { ok: true, clean: true, changes: [] },
+        tag: {
+          ok: true,
+          name: 'v0.2.0',
+          exists: true,
+          target_commit: head,
+          head_commit: head,
+        },
+        required_commands: { ok: true },
+      },
+    });
+    expect(readCommandLog(fixture)).toEqual(REQUIRED_COMMAND_LINES);
+    expect(snapshotRepo(fixture.repo)).toEqual(before);
+  });
+
+  it('verifies annotated tags by resolving them to their commit', () => {
+    const fixture = createFixture();
+    git(fixture.repo, [
+      '-c',
+      'user.name=Release Check Test',
+      '-c',
+      'user.email=release-check@example.invalid',
+      'tag',
+      '-a',
+      'v0.2.0',
+      '-m',
+      'release 0.2.0',
+    ]);
+    const head = git(fixture.repo, ['rev-parse', 'HEAD']);
+
+    const result = runReleaseCli(fixture, ['--verify-tag', 'v0.2.0']);
+    expect(result.status, result.stderr).toBe(0);
+    expect(parseReport(result).checks.tag).toMatchObject({
+      ok: true,
+      exists: true,
+      target_commit: head,
+      head_commit: head,
+    });
+  });
+
+  it('blocks when an existing tag version differs from the package and version declarations', () => {
+    const fixture = createFixture({ tag: 'v0.2.1' });
+
+    const result = runReleaseCli(fixture, ['--verify-tag', 'v0.2.1']);
+    expect(result.status, result.stderr).toBe(1);
+    const report = parseReport(result);
+    expect(report.ok).toBe(false);
+    expect(report.checks.versions.mismatched_files).toEqual([
+      '.codex-plugin/plugin.json',
+      '.agents/plugins/marketplace.json',
+      'package.json',
+      'package-lock.json',
+      'skills/bmod-bmad-gh/bmod.toml',
+    ]);
+    expect(report.blockers.map((blocker) => blocker.code)).toContain('version_mismatch');
+    expect(report.blockers.map((blocker) => blocker.code)).not.toContain('tag_exists');
+    expect(readCommandLog(fixture)).toEqual(REQUIRED_COMMAND_LINES);
+  });
+
+  it('blocks when the existing tag points to a different commit than HEAD', () => {
+    const fixture = createFixture({ tag: 'v0.2.0' });
+    const taggedCommit = git(fixture.repo, ['rev-parse', 'HEAD']);
+    writeFile(fixture.repo, 'later.txt', 'later commit\n');
+    commitAll(fixture.repo, 'later commit');
+    const head = git(fixture.repo, ['rev-parse', 'HEAD']);
+
+    const result = runReleaseCli(fixture, ['--verify-tag', 'v0.2.0']);
+    expect(result.status, result.stderr).toBe(1);
+    const report = parseReport(result);
+    expect(report.ok).toBe(false);
+    expect(report.checks.tag).toMatchObject({
+      ok: false,
+      name: 'v0.2.0',
+      exists: true,
+      target_commit: taggedCommit,
+      head_commit: head,
+    });
+    expect(report.blockers).toContainEqual(
+      expect.objectContaining({
+        code: 'tag_target_mismatch',
+        tag: 'v0.2.0',
+        expected: head,
+        actual: taggedCommit,
+      }),
+    );
+  });
+
+  it('blocks when --verify-tag names a missing tag', () => {
+    const fixture = createFixture();
+
+    const result = runReleaseCli(fixture, ['--verify-tag', 'v0.2.0']);
+    expect(result.status, result.stderr).toBe(1);
+    const report = parseReport(result);
+    expect(report.ok).toBe(false);
+    expect(report.checks.tag).toMatchObject({ ok: false, name: 'v0.2.0', exists: false });
+    expect(report.blockers).toContainEqual(
+      expect.objectContaining({ code: 'tag_not_found', tag: 'v0.2.0' }),
+    );
+  });
+
+  it('blocks when --verify-tag resolves to a non-commit object', () => {
+    const fixture = createFixture();
+    const blob = git(fixture.repo, ['rev-parse', 'HEAD:package.json']);
+    git(fixture.repo, ['tag', 'v0.2.0', blob]);
+
+    const result = runReleaseCli(fixture, ['--verify-tag', 'v0.2.0']);
+    expect(result.status, result.stderr).toBe(1);
+    const report = parseReport(result);
+    expect(report.checks.tag).toMatchObject({ ok: false, name: 'v0.2.0', exists: true });
+    expect(report.blockers).toContainEqual(
+      expect.objectContaining({ code: 'tag_target_invalid', tag: 'v0.2.0' }),
+    );
+  });
+
+  it('blocks conflicting --version and --verify-tag values before running required checks', () => {
+    const fixture = createFixture({ tag: 'v0.2.0' });
+
+    const result = runReleaseCli(fixture, ['--version', '0.2.1', '--verify-tag', 'v0.2.0']);
+    expect(result.status, result.stderr).toBe(1);
+    const report = parseReport(result);
+    expect(report.blockers[0]).toMatchObject({ code: 'invalid_arguments' });
+    expect(report.blockers[0].message).toContain('does not match');
+  });
+
   it('reports a required check that never exits as a timed-out blocker', async () => {
     const fixture = createFixture();
     writeFile(fixture.bin, 'npm', '#!/bin/sh\nsleep 60\n', 0o755);
@@ -580,6 +725,12 @@ exit 1
     [['--unknown'], 'unknown arguments'],
     [['--version'], '--version requires a value'],
     [['--version', 'not-a-version'], 'invalid --version value'],
+    [['--verify-tag'], '--verify-tag requires a value'],
+    [['--verify-tag='], '--verify-tag requires a value'],
+    [['--verify-tag', '0.2.0'], 'invalid --verify-tag value'],
+    [['--verify-tag', 'v0.2'], 'invalid --verify-tag value'],
+    [['--verify-tag', 'v01.2.3'], 'invalid --verify-tag value'],
+    [['--verify-tag=vfoo'], 'invalid --verify-tag value'],
     [['--timeout-ms'], '--timeout-ms requires a value'],
     [['--timeout-ms='], '--timeout-ms requires a value'],
     [['--timeout-ms', '0'], '--timeout-ms must be a positive integer'],
@@ -639,6 +790,8 @@ describe('release check pure helpers', () => {
     expect(parseCliArgs(['--help'])).toEqual({ help: true });
     expect(parseCliArgs(['--version', '0.2.0'])).toEqual({ version: '0.2.0' });
     expect(parseCliArgs(['--version=0.2.0'])).toEqual({ version: '0.2.0' });
+    expect(parseCliArgs(['--verify-tag', 'v0.2.0'])).toEqual({ verifyTag: 'v0.2.0' });
+    expect(parseCliArgs(['--verify-tag=v0.2.0-rc.1'])).toEqual({ verifyTag: 'v0.2.0-rc.1' });
     expect(parseCliArgs(['--timeout-ms', '900000'])).toEqual({ timeoutMs: 900000 });
     expect(parseCliArgs(['--timeout-ms=900000'])).toEqual({ timeoutMs: 900000 });
     expect(parseCliArgs(['--version=0.2.0', '--timeout-ms', '900000'])).toEqual({
@@ -647,6 +800,8 @@ describe('release check pure helpers', () => {
     });
     expect(() => parseCliArgs(['--version'])).toThrow('--version requires a value');
     expect(() => parseCliArgs(['--version', 'v0.2.0'])).toThrow('invalid --version value');
+    expect(() => parseCliArgs(['--verify-tag'])).toThrow('--verify-tag requires a value');
+    expect(() => parseCliArgs(['--verify-tag', '0.2.0'])).toThrow('invalid --verify-tag value');
     expect(() => parseCliArgs(['--timeout-ms'])).toThrow('--timeout-ms requires a value');
     expect(() => parseCliArgs(['--timeout-ms', '0'])).toThrow(
       '--timeout-ms must be a positive integer',

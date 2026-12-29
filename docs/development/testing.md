@@ -11,17 +11,18 @@ npm test
 ```
 
 - `npm run check` 运行 Biome 检查根目录 `host-adapter-contract.mjs`、`.opencode/**/*.js`、`scripts/**/*.mjs`、`skills/**/*.mjs` 与 `tests/**/*.mjs`。
-- `npm test` 运行 Vitest 全部 15 个测试文件；测试不访问真实 GitHub，也不写入工单树。
+- `npm test` 运行 Vitest 全部测试文件；测试不访问真实 GitHub，也不写入工单树。
 - `npm run test:opencode-v2` 在隔离 `HOME`/XDG/npm 缓存中驱动真实 OpenCode v2 宿主门禁；缺少宿主或主版本不是 2 时以 `blocked` 非零退出。
 - `npm ci` 按 `package-lock.json` 安装锁定依赖，适用于本地干净复现和 CI。
-- 发布前在干净的发布提交上运行 `npm run release:check`（可追加 `-- --version <version>`）或 `node scripts/release-check.mjs --version <version>`；未指定版本时取 `package.json` 版本。四项必跑命令的单项超时默认 `300000ms`，可用 `--timeout-ms <ms>` 或 `RELEASE_CHECK_TIMEOUT_MS` 覆盖（CLI 优先，非法值非零退出）；低算力环境可运行 `npm run release:check -- --version 0.2.0 --timeout-ms 900000`。检查器只读汇总版本、工作树、目标 tag 与四项必跑命令并输出单个 JSON，任一阻断非零退出，不修改版本、提交、push、创建 tag 或 GitHub Release。
+- 发布前在干净的发布提交上运行 `npm run release:check`（可追加 `-- --version <version>`）或 `node scripts/release-check.mjs --version <version>`；未指定版本时取 `package.json` 版本。四项必跑命令的单项超时默认 `300000ms`，可用 `--timeout-ms <ms>` 或 `RELEASE_CHECK_TIMEOUT_MS` 覆盖（CLI 优先，非法值非零退出）；低算力环境可运行 `npm run release:check -- --version 0.2.0 --timeout-ms 900000`。检查器只读汇总版本、工作树、尚不存在的目标 tag 与四项必跑命令并输出单个 JSON，任一阻断非零退出，不修改版本、提交、push、创建 tag 或 GitHub Release。
+- 推送 `v*` tag 后，`.github/workflows/release.yml` 在 CI 中运行 `node scripts/release-check.mjs --verify-tag "$RELEASE_TAG" --timeout-ms 900000`：从已存在的 tag 推导版本，验证 tag 解析到当前 `HEAD`、五处版本声明一致、工作树干净及四项必跑命令通过，并复核远端 tag ref 在运行期间未移动，成功后才自动创建带生成 release notes 的 GitHub Release；该路径不发布到 npm，不依赖额外 secret。
 
 ## 测试文件与覆盖范围
 
 | 文件 | 覆盖范围 |
 |---|---|
 | `tests/packaging.test.mjs` | Codex 清单与 marketplace、OpenCode v2 插件与包入口、YAML frontmatter 解析、npm 打包文件集合、共享场景与 Autopilot 自主执行参考分发、场景规则模板 TOML 解析、固定 TEA 规则/场景文档契约、版本一致性、宿主边界、禁用标记、上游引用隔离与中文文档约束。 |
-| `tests/bmad-gh/skills.test.mjs` | skill 目录与 `bmod.toml`、布局与去重、共享 reference 与 SKILL 指针、固定 TEA 在 Story Build/Open PR/Review/Autopilot 中的命令与产物契约、自主执行/人工闸门语义、模块记录和路由、workflow action 固定 SHA、Autopilot 固定安装 `bmad-tea@bmad` 4.10.3、`pull_request.opened`/显式 `workflow_run`/无 `check_suite`/触发器真值表、plan job 仓库级 concurrency 与 consume 按 issue concurrency、`ci.yml` push/pull_request 的 `branches: ['**']` 斜杠分支过滤、可选 `TICKET_SYNC_DEPLOY_KEY` 的 SSH/HTTPS 认证选择、模板逐字节一致与密钥隔离、Autopilot consume 依赖安装与 preflight 恢复步骤顺序、npm/pnpm/Yarn/Corepack 路径、无锁文件跳过与失败路径、Story Sync 已安装文件字节一致、权限与 completed 守卫、setup-uv pin 一致、版本一致性。 |
+| `tests/bmad-gh/skills.test.mjs` | skill 目录与 `bmod.toml`、布局与去重、共享 reference 与 SKILL 指针、固定 TEA 在 Story Build/Open PR/Review/Autopilot 中的命令与产物契约、自主执行/人工闸门语义、模块记录和路由、workflow action 固定 SHA、Release workflow 的 `v*` tag 触发/`contents: write`/无 npm publish 与额外 secret/复用 release-check 后创建自动 notes、Autopilot 固定安装 `bmad-tea@bmad` 4.10.3、`pull_request.opened`/显式 `workflow_run`/无 `check_suite`/触发器真值表、plan job 仓库级 concurrency 与 consume 按 issue concurrency、`ci.yml` push/pull_request 的 `branches: ['**']` 斜杠分支过滤、可选 `TICKET_SYNC_DEPLOY_KEY` 的 SSH/HTTPS 认证选择、模板逐字节一致与密钥隔离、Autopilot consume 依赖安装与 preflight 恢复步骤顺序、npm/pnpm/Yarn/Corepack 路径、无锁文件跳过与失败路径、Story Sync 已安装文件字节一致、权限与 completed 守卫、setup-uv pin 一致、版本一致性。 |
 | `tests/bmad-gh/sync-github-status.test.mjs` | `sync-github-status.mjs` 的 store 配置解析、状态映射、标签清理、分支匹配、同步计划、旧 issue map 接管与 CLI 模式；CLI 测试通过隔离 PATH 上的 fake `uv`/`gh` 驱动真实 `.github/scripts/bmad-story-sync.mjs`，fake `uv` 实际改写工单 frontmatter 字节、fake `gh` 持久化标签变更并支持故障注入，覆盖跨容器写回失败回滚（恢复原字节/权限与删除 pulled 文件）、标签清理失败回滚、幂等重跑、dry-run 与写回计划等价及 JSON 报告契约，不访问网络。 |
 | `tests/bmad-gh/github-ops.test.mjs` | 共享 `github-core.mjs` 的 repo/remote 解析、五态 CI 分类、失败摘要截断/转义、BOM frontmatter 与安全链接；5 个原子 CLI 的 JSON、dry-run 与写回计划一致、外部 issue store repo、严格 PR head 校验、真实 missing-PR 文案、GraphQL CheckRun 摘要补全、`no-checks` 非绿灯、短等待超时，以及手动 `story-pr-check` 入口。 |
 | `tests/bmad-gh/sync-issue-content.test.mjs` | C1 内容同步的计划状态机与 CLI：使用 `tickets.py body`、记录哈希基线、dry-run/check、外部 issue repo、远端编辑/双改/缺失基线冲突和源码边界；不修改状态标签或正文格式。 |
@@ -34,7 +35,7 @@ npm test
 | `tests/bmad-gh/host-adapter.test.mjs` | `host-adapter-contract.mjs` 的统一发现、frontmatter 解析、注册转换与失败隔离，以及参考适配器在隔离 npm 包中注册全部 skill、不复制/修改文件、坏 skill 与宿主拒绝条目隔离、打包边界与生产清单不变。 |
 | `tests/bmad-gh/host-compat-gate.test.mjs` | `scripts/host-compat-gate.mjs` 的两宿主结果合并、通过/失败/阻断状态与退出码、报告 schema、错误聚合与 CLI 参数解析。 |
 | `tests/bmad-gh/tea-gate-validator.test.mjs` | 手工 Story Build/Open PR/Review 使用的确定性 TEA gate CLI：`targetId`/`story_key`/`runKey` 契约、worktree 规范化边界与 symlink 逃逸、TEA 4.10.3 版本、两处 Recommendation 一致、`source_sha` 与 HEAD、未提交代码检测、结构化人工 waiver 字段与显式 `--allow-manual-waiver` 门禁。 |
-| `tests/bmad-gh/release-check.test.mjs` | 只读 `scripts/release-check.mjs` 的临时 Git 仓库真实 CLI 契约：一致/不一致版本、五处声明与 `package-lock.json` 两处字段、脏工作树/已存在 tag/四项必跑命令失败聚合、默认与覆盖超时（CLI/环境变量/非法值）、JSON 参数错误、人工发布清单与授权边界，以及 fake `npm`/`uv`/`gh` 和 HEAD/refs/tags/工作树快照。 |
+| `tests/bmad-gh/release-check.test.mjs` | 只读 `scripts/release-check.mjs` 的临时 Git 仓库真实 CLI 契约：一致/不一致版本、五处声明与 `package-lock.json` 两处字段、默认模式的脏工作树/已存在 tag/四项必跑命令失败聚合、`--verify-tag` 对轻量/附注 tag、tag/package 版本不一致、错误目标提交、缺失 tag 与非提交对象的校验、默认与覆盖超时（CLI/环境变量/非法值）、JSON 参数错误、发布清单与授权边界，以及 fake `npm`/`uv`/`gh` 和 HEAD/refs/tags/工作树快照。 |
 
 运行单个文件：
 
@@ -216,7 +217,7 @@ node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-28T02:00
 
 - **真实发布后的远程安装验证**：`codex plugin marketplace add wqwz111/bmad-gh`、`opencode plugin add "bmad-gh@git+https://github.com/wqwz111/bmad-gh.git"`、`npx skills add wqwz111/bmad-gh/skills --skill '*'` 指向远程源；在提交推送并发布前只能验证本地路径和打包内容，不能声称远程安装已通过。
 - **OpenCode v2 宿主**：`.github/workflows/opencode-v2-regression.yml` 安装真实 `@opencode/cli@2.0.32` 并运行隔离门禁；本地可用 `--opencode` 指向真实二进制（例如 v2.0.32 或本机 v2.6.7，两者分别覆盖 `/builtin/` 与 `skill://<id>/SKILL.md` 内置技能形态）。宿主包或可执行文件不可用时脚本明确返回 `blocked` 与退出码 `2`，不得以 fake-host 结果替代；需在分支保护中将该工作流检查设为必需项以阻断合并。
-- **GitHub Actions 运行时**：主 CI 在 push 与 pull_request 上使用 `branches: ['**']`，所有带 `/` 的 story/功能分支与 `main` 都会触发 `check`。Story Sync workflow 只在 issue completed 关闭时触发；Autopilot workflow 覆盖 `issues`、`issue_comment`、`pull_request`（含 `opened`）、显式 PR CI 的 `workflow_run`、`schedule` 与 `workflow_dispatch`，短暂 `plan` job 使用 per-repo concurrency，`consume` 使用按 `matrix.issue` 的 concurrency。本地测试校验静态契约和脚本行为，不触发远程 workflow。Story Sync 至少需要 `contents: write`、`issues: write` 与 `pull-requests: read`；Autopilot 需要 `contents: write`、`issues: write` 与 `pull-requests: write`。
+- **GitHub Actions 运行时**：主 CI 在 push 与 pull_request 上使用 `branches: ['**']`，所有带 `/` 的 story/功能分支与 `main` 都会触发 `check`。Release workflow 只在推送 `v*` 的 tag 时触发，只申请 `contents: write`，复用 `release-check --verify-tag --timeout-ms 900000` 并复核远端 tag ref 后创建自动 notes 的 GitHub Release；Story Sync workflow 只在 issue completed 关闭时触发；Autopilot workflow 覆盖 `issues`、`issue_comment`、`pull_request`（含 `opened`）、显式 PR CI 的 `workflow_run`、`schedule` 与 `workflow_dispatch`，短暂 `plan` job 使用 per-repo concurrency，`consume` 使用按 `matrix.issue` 的 concurrency。本地测试校验静态契约和脚本行为，不触发远程 workflow；Release workflow 的真实 Actions 运行、tag 推送与 GitHub Release API 写入需要远程验证。Story Sync 至少需要 `contents: write`、`issues: write` 与 `pull-requests: read`；Autopilot 需要 `contents: write`、`issues: write` 与 `pull-requests: write`。
 - **GitHub Actions 机器人推送**：Story Sync CI 与 Autopilot plan 默认使用 `GITHUB_TOKEN`/HTTPS 推送工单到 `main`；当 `main` 启用完整分支保护时，配置可选 secret `TICKET_SYNC_DEPLOY_KEY`（仅该仓库写权限 Deploy Key 的 SSH 私钥）并通过 `ssh-key` 认证，同时把 Deploy Key 加入规则集 bypass。GitHub 不会自动为该推送触发 `ci.yml`，runner 也不会清理开发机 worktree；需要额外验证或本机清理时由维护者执行对应检查与手工 Story Sync。
 - **`gh` 网络与权限**：dry-run 未使用 fake `gh` 时会读取 GitHub Issues，需要有效 `GH_TOKEN`/`gh auth login` 和仓库只读权限。
 - **Autopilot 模型密钥**：GitHub Actions secrets 只在 consume job 与外部反馈隔离 analyze job 各自注入；consume 默认 DeepSeek profile 使用 `DEEPSEEK_API_KEY`，OpenAI profile 使用 `OPENAI_API_KEY`，其他 profile 需按 `api_key_env` 名称添加并注入。外部反馈分析必须使用独立 `EXTERNAL_FEEDBACK_API_KEY` 或与所有非 feedback 角色分离的 `api_key_env`；该密钥不得进入 plan、写回、接纳或 consume。密钥为空时 consume 在调用 Codex 前失败并释放租约，外部反馈分析 fail-closed/skip；不要把真实密钥写入策略、工作流或测试。

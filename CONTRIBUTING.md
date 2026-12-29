@@ -80,23 +80,26 @@ npx vitest run tests/bmad-gh/autopilot-policy.test.mjs tests/bmad-gh/autopilot-e
 
 `tests/packaging.test.mjs` 与 `tests/bmad-gh/skills.test.mjs` 会检查这些值。
 
-发布前使用只读检查器 `npm run release:check` 或 `node scripts/release-check.mjs --version <version>`（未指定 `--version` 时取 `package.json` 版本）。四项必跑命令的单项超时默认 `300000ms`，可用 `--timeout-ms <ms>`（兼容 `--timeout-ms=<ms>`）或 `RELEASE_CHECK_TIMEOUT_MS` 覆盖；CLI 优先于环境变量，非法值会以 `invalid_arguments` 非零退出。它一次核对上述五处版本声明（`package-lock.json` 含两处）、Git 工作树、目标 `v<version>` tag 与 `npm run check`、`npm test`、`uv run _bmad/scripts/resolve_config.py --project-root . --check`、`node .github/scripts/bmad-gh-autopilot.mjs --check` 四项必跑命令，向 stdout 输出单个 JSON 报告；顶层固定含布尔 `ok` 与 `blockers` 数组，版本不一致时 `checks.versions.mismatched_files` 与 `blockers` 列出全部不一致文件（`blockers[].code = "version_mismatch"`）。工作树不干净、目标 tag 已存在或任一必跑检查失败都会非零退出并一次列出全部阻断项（`dirty_worktree`、`tag_exists`、`required_check_failed`）。检查器严格只读，不会修改版本、创建提交、push、创建 tag 或 GitHub Release；`ok: true` 只表示可以审阅人工发布清单，不代表自动发布授权。
+发布前使用只读检查器 `npm run release:check` 或 `node scripts/release-check.mjs --version <version>`（未指定 `--version` 时取 `package.json` 版本）。四项必跑命令的单项超时默认 `300000ms`，可用 `--timeout-ms <ms>`（兼容 `--timeout-ms=<ms>`）或 `RELEASE_CHECK_TIMEOUT_MS` 覆盖；CLI 优先于环境变量，非法值会以 `invalid_arguments` 非零退出。它一次核对上述五处版本声明（`package-lock.json` 含两处）、Git 工作树、目标 `v<version>` tag 与 `npm run check`、`npm test`、`uv run _bmad/scripts/resolve_config.py --project-root . --check`、`node .github/scripts/bmad-gh-autopilot.mjs --check` 四项必跑命令，向 stdout 输出单个 JSON 报告；顶层固定含布尔 `ok` 与 `blockers` 数组，版本不一致时 `checks.versions.mismatched_files` 与 `blockers` 列出全部不一致文件（`blockers[].code = "version_mismatch"`）。默认本地模式要求目标 tag 尚不存在，因此工作树不干净、目标 tag 已存在或任一必跑检查失败都会非零退出并一次列出全部阻断项（`dirty_worktree`、`tag_exists`、`required_check_failed`）。
+
+tag 触发 CI 时，目标 tag 已由推送创建且检出工作树应当干净，因此 workflow 使用 `node scripts/release-check.mjs --verify-tag <v-semver> --timeout-ms 900000`：该模式从 tag 推导目标版本，要求该 tag 解析到当前 `HEAD` 提交，并继续校验五处版本声明、干净工作树与四项必跑命令；tag 与 package/声明版本不一致、tag 指向其他提交、tag 缺失或无法解析到提交时都会阻断。15 分钟单命令预算用于覆盖完整测试套件，避免 runner 上的正常耗时触发默认 5 分钟超时。检查器严格只读，不会修改版本、创建提交、push、创建 tag、调用 `gh` 或创建 GitHub Release；`ok: true` 只表示自动发布前校验通过。
 
 仓库采用 `0.x` 语义化版本（SemVer）：版本形如 `0.MINOR.PATCH`；兼容的新能力提升 `MINOR`，兼容修复提升 `PATCH`，影响公开契约的变更提升 `MINOR` 并在 release note 中明确说明。公开 API 在 `0.x` 阶段仍可能调整，不得复用已发布版本号。
 
-## 发布 tag 与 release 流程
+## 发布 tag 与自动 release 流程
 
 只有维护者在明确安排发布时执行以下流程：
 
 1. 同步更新五处版本声明文件（`package-lock.json` 含两处值），并同步 `skills/bmod-bmad-gh/bmod.toml` 中所需 BMAD skill 版本与文档记录的当前版本。
-2. 在本地提交版本变更，例如 `chore(release): 0.2.0`，确认目标分支工作树干净；先运行 `npm ci` 验证干净安装，再在发布提交上运行 `npm run release:check -- --version 0.2.0`（或 `node scripts/release-check.mjs --version 0.2.0`）并运行 BMAD validators。低算力环境可追加 `--timeout-ms 900000`，或设置 `RELEASE_CHECK_TIMEOUT_MS=900000`。检查器只读汇总五处版本声明、工作树、`v0.2.0` tag 与四项必跑命令，向 stdout 输出单个 JSON；只有 `ok: true` 且 `blockers: []` 才可继续，任一阻断都会非零退出并一次列出全部 `blockers`（`version_mismatch`、`dirty_worktree`、`tag_exists`、`required_check_failed`）。
+2. 在本地提交版本变更，例如 `chore(release): 0.2.0`，确认目标分支工作树干净；先运行 `npm ci` 验证干净安装，再在发布提交上运行 `npm run release:check -- --version 0.2.0`（或 `node scripts/release-check.mjs --version 0.2.0`）并运行 BMAD validators。低算力环境可追加 `--timeout-ms 900000`，或设置 `RELEASE_CHECK_TIMEOUT_MS=900000`。本地预检只读汇总五处版本声明、工作树、尚不存在的 `v0.2.0` tag 与四项必跑命令，向 stdout 输出单个 JSON；只有 `ok: true` 且 `blockers: []` 才可继续，任一阻断都会非零退出并一次列出全部 `blockers`（`version_mismatch`、`dirty_worktree`、`tag_exists`、`required_check_failed`）。
 3. 由维护者显式推送发布提交并创建、推送带 `v` 前缀的 SemVer tag，例如 `v0.2.0`。`release:check` 不会执行 `git push`、创建 tag 或修改版本，也不会把 `ok: true` 当作发布授权。
-4. 由维护者显式创建 GitHub Release：
+4. 推送 `v*` tag 会触发 `.github/workflows/release.yml` 自动发布。workflow 只申请 `contents: write`，所有 action 固定完整提交 SHA；它安装锁定依赖后运行 `node scripts/release-check.mjs --verify-tag "$RELEASE_TAG" --timeout-ms 900000`，确认事件 tag 是合法 SemVer、指向当前发布提交、与五处版本声明一致，并重跑全部必跑检查。校验通过后，workflow 使用内置 `github.token` 查询远端 tag ref，确认运行期间 tag 仍指向本地已校验的同一对象；若 tag 被移动则中止。随后执行：
 
    ```bash
-   gh release create v0.2.0 --generate-notes
+   gh release create "$RELEASE_TAG" --verify-tag --generate-notes
    ```
 
+   校验失败时不会创建 GitHub Release。该流程不执行 `npm publish`（本包不在 npm registry 发布），不依赖额外 secret。维护者不需要手工重复创建同一 Release。
 5. 在 release 发布后验证远程安装：Codex marketplace、OpenCode v2 git/npm 安装和 BMAD 模块更新源均能解析到同一版本。
 
 本仓库的常规开发任务不得自行 bump 版本、创建 tag 或发布 release。

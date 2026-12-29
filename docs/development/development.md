@@ -23,7 +23,7 @@ npm ci
 | `npm run test:opencode-v2` | 在隔离环境运行真实 OpenCode v2 宿主回归门禁（0 passed / 1 failed / 2 blocked）。 |
 | `npm run test:watch` | 监听模式运行 Vitest。 |
 | `npm run check` | 运行 Biome 检查与格式校验。 |
-| `npm run release:check` | 运行只读发布前检查：版本声明、Git 工作树、目标 tag、可配置单项超时的必跑命令与 JSON 报告。 |
+| `npm run release:check` | 运行只读发布前检查：版本声明、Git 工作树、目标 tag、可配置单项超时的必跑命令与 JSON 报告；`--verify-tag <v-semver>` 供 tag 触发 CI 验证已存在 tag。 |
 
 ## 测试
 
@@ -37,7 +37,7 @@ tests/
     autopilot-policy.test.mjs   # 策略解析/校验、story 标签与执行超时、全天/日期窗口、时区、跨年、跨午夜、DST、窗口外动作与 Codex profile 构造
     autopilot-engine.test.mjs   # 选择、租约、自然中文评论、meta 去重、命令授权、生命周期、超时进程组、guardrails 与 fake gh/uv/codex 端到端
     opencode-v2-host.test.mjs   # OpenCode v2 真实安装/API 门禁、插件失败隔离、workflow 与包脚本静态契约
-    release-check.test.mjs      # 发布前检查：版本、工作树、tag、必跑命令、JSON 与只读边界
+    release-check.test.mjs      # 发布前检查：版本、工作树、tag/--verify-tag、必跑命令、JSON 与只读边界
   fixtures/
     fake-opencode.mjs           # 仅用于门禁分支测试的 OpenCode CLI/HTTP 替身，不进入发布包
   packaging.test.mjs            # Codex/OpenCode v2/npm 打包、YAML 解析、宿主边界、文档与上游隔离
@@ -85,9 +85,9 @@ done
 
 ### Workflow pins
 
-`.github/workflows/ci.yml`、`.github/workflows/opencode-v2-regression.yml`、`skills/bmad-gh-story-sync/assets/bmad-story-sync.yml` 与
+`.github/workflows/ci.yml`、`.github/workflows/release.yml`、`.github/workflows/opencode-v2-regression.yml`、`skills/bmad-gh-story-sync/assets/bmad-story-sync.yml` 与
 `skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml` 中的每个 action 都必须固定到完整 40 位提交 SHA，并在行尾保留
-`# vN...` tag 注释。所有使用 `astral-sh/setup-uv` 的 workflow 固定相同的 `astral-sh/setup-uv` 提交，BMAD 检出固定到 v7.2.1 提交；OpenCode v2 门禁的 `checkout`、`setup-node` 与 `upload-artifact` 同样固定完整 SHA。
+`# vN...` tag 注释。所有使用 `astral-sh/setup-uv` 的 workflow 固定相同的 `astral-sh/setup-uv` 提交，BMAD 检出固定到 v7.2.1 提交；Release 与 CI 共用 `checkout`、`setup-node` 与 `setup-uv` 固定提交，OpenCode v2 门禁的 `checkout`、`setup-node` 与 `upload-artifact` 同样固定完整 SHA。
 
 Autopilot workflow 中的 npm 包也固定版本：Codex CLI 为 `@openai/codex@0.180.0`，BMAD 为 `bmad-method@7.2.1`，
 `bmad-gh` 插件通过完整提交 `a0e9579778a1f5f4a7d0abe9f07f6e523ec0e91b # v0.1.0` 安装。tag 可能移动，提交不会。
@@ -123,7 +123,9 @@ npm run check
 仓库名、插件名、npm 包名与 `[bmod] code` 都是 `bmad-gh`。`tests/packaging.test.mjs` 与
 `tests/bmad-gh/skills.test.mjs` 会一起校验这些值。BMAD 更新检查读取 `main` 上的 `bmod.toml`，因此合并新版本后用户即可看到更新。
 
-发布前检查使用 `npm run release:check -- --version <version>` 或 `node scripts/release-check.mjs --version <version>`（未指定 `--version` 时取 `package.json` 版本）。四项必跑命令的单项超时默认为 `300000ms`，可用 `--timeout-ms <ms>`（兼容 `--timeout-ms=<ms>`）或 `RELEASE_CHECK_TIMEOUT_MS` 覆盖；CLI 优先于环境变量，非法值会返回 `invalid_arguments` 阻断。`scripts/release-check.mjs` 只读核对上述五处版本声明（`package-lock.json` 含两处）、Git 工作树、目标 `v<version>` tag 与四项必跑命令，并向 stdout 输出单个 JSON；顶层固定含 `ok` 与 `blockers`，版本不一致时 `checks.versions.mismatched_files` 与 `blockers` 列出全部不一致文件，工作树不干净、tag 已存在或必跑命令失败也会一次列出全部阻断项。`ok: true` 只提供人工发布清单，检查器不会修改版本、提交、push、创建 tag 或 GitHub Release，本地与 CI 可复用同一 JSON 契约。
+发布前检查使用 `npm run release:check -- --version <version>` 或 `node scripts/release-check.mjs --version <version>`（未指定 `--version` 时取 `package.json` 版本），默认要求目标 `v<version>` tag 尚不存在。四项必跑命令的单项超时默认为 `300000ms`，可用 `--timeout-ms <ms>`（兼容 `--timeout-ms=<ms>`）或 `RELEASE_CHECK_TIMEOUT_MS` 覆盖；CLI 优先于环境变量，非法值会返回 `invalid_arguments` 阻断。`scripts/release-check.mjs` 只读核对上述五处版本声明（`package-lock.json` 含两处）、Git 工作树、目标 `v<version>` tag 与四项必跑命令，并向 stdout 输出单个 JSON；顶层固定含 `ok` 与 `blockers`，版本不一致时 `checks.versions.mismatched_files` 与 `blockers` 列出全部不一致文件，工作树不干净、tag 已存在或必跑命令失败也会一次列出全部阻断项。
+
+tag 触发 `.github/workflows/release.yml` 时，目标 tag 已存在且检出工作树干净；workflow 调用 `node scripts/release-check.mjs --verify-tag "$RELEASE_TAG" --timeout-ms 900000`，从 tag 推导目标版本，校验 tag 解析到当前 `HEAD`、五处版本声明一致、工作树干净及四项必跑命令通过。随后使用内置 `github.token` 查询远端 tag ref，确认运行期间未移动，再运行 `gh release create "$RELEASE_TAG" --verify-tag --generate-notes`。校验或复核失败时不会创建 Release；该流程不执行 `npm publish`，不依赖额外 secret。检查器本身不会修改版本、提交、push、创建 tag、调用 `gh` 或创建 GitHub Release，本地与 CI 可复用同一 JSON 契约。
 
 ## 项目结构
 
@@ -132,6 +134,7 @@ bmad-gh/
 ├── .agents/plugins/marketplace.json             # Codex 本地 marketplace
 ├── .codex-plugin/plugin.json                    # Codex 插件清单
 ├── .github/workflows/ci.yml                     # npm 检查/测试 + BMAD v7 validators
+├── .github/workflows/release.yml                # v* SemVer tag 自动校验与 GitHub Release
 ├── .github/workflows/opencode-v2-regression.yml  # 统一宿主兼容门禁（参考适配器 + OpenCode v2）
 ├── .github/workflows/bmad-story-sync.yml        # 仓库 dogfood 的 Story Sync workflow 副本
 ├── .github/workflows/bmad-gh-autopilot.yml       # 仓库 dogfood 的 Autopilot workflow 副本
