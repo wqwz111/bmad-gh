@@ -230,6 +230,7 @@ context:
 
 - Branch：`story/9.4-跨仓外部反馈与显式接纳闭环`。
 - 实现分支基线：`dc87f35b375269e6bf044b07a5d17ee106cc9df0`。
-- PR：由 `bmad-gh-story-open-pr` 创建并指向 `main`（PR 链接与合并结果在创建后回填）。
-- 交付流程：完成 TEA test-review 与 trace 后提交、推送、创建 PR、等待必需检查绿灯并合并；随后在主检出运行 Story Sync 将工单树与 issue `#65` 回写为 `done` 并关闭。
+- 实现提交：`d02cef97cd83280bb0ec2840a4fb3093a343fb7e`。
+- PR：[wqwz111/bmad-gh#71](https://github.com/wqwz111/bmad-gh/pull/71)（指向 `main`）。
+- 交付流程：完成 TEA test-review 与 trace 后提交、推送并创建 PR；等待必需状态检查绿灯且无冲突后合并；随后在主检出运行 Story Sync 将工单树与 issue `#65` 回写为 `done` 并关闭。
 - 未 bump 版本、未打 tag、未创建 Release。
