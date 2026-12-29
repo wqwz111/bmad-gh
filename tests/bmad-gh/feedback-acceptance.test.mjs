@@ -237,6 +237,7 @@ function fakeBmad(outputFolder, options = {}) {
 function proposalFor(issue, comments = [], semanticOverrides = {}, wrapper = {}) {
   const sourceHash = proposalApi.computeFeedbackSourceHash(issue, comments, {
     viewerLogin: 'github-actions[bot]',
+    sourceRepo: wrapper.sourceRepo,
   });
   const built = proposalApi.buildFeedbackProposal({
     semantic: semantic(semanticOverrides),
@@ -371,6 +372,210 @@ describe('Story 8.1 feedback acceptance', () => {
     const replay = ctx.run();
     expect(replay).toMatchObject({ ok: true, status: 'noop', reason: 'already_materialized' });
     expect(ctx.bmad.entries).toHaveLength(1);
+  });
+
+  it('accepts feedback from an independent issueRepo and rejects a source repository mismatch', () => {
+    const planningUrl = 'https://github.com/acme/planning/issues/120';
+    const crossRepo = setup({
+      issue: { url: planningUrl },
+      options: { issueRepo: 'acme/planning' },
+      wrapper: { sourceRepo: 'acme/planning', remote: planningUrl },
+    });
+    const accepted = crossRepo.run();
+    expect(accepted, JSON.stringify(accepted)).toMatchObject({
+      ok: true,
+      status: 'accepted',
+      audit: {
+        source_repo: 'acme/planning',
+        source_ref: 'acme/planning#120',
+        remote: planningUrl,
+      },
+      ticket: { refined: true },
+    });
+    expect(crossRepo.bmad.entries[0]).toMatchObject({
+      tracker_id: '120',
+      remote: planningUrl,
+    });
+    const auditComment = crossRepo.github.state.comments.at(-1).body;
+    const feedbackMarkerLine = auditComment
+      .split('\n')
+      .find((line) => line.startsWith('<!-- bmad-gh-autopilot:feedback '));
+    const acceptMarkerLine = auditComment
+      .split('\n')
+      .find((line) => line.startsWith('<!-- bmad-gh-feedback:accept '));
+    expect(feedbackMarkerLine).toContain('"source_repo":"acme/planning"');
+    expect(feedbackMarkerLine).toContain(`"remote":"${planningUrl}"`);
+    expect(acceptMarkerLine).toContain('"source_repo":"acme/planning"');
+    const unchanged = acceptanceApi.evaluateAcceptedFeedbackChange({
+      issue: crossRepo.issue,
+      comments: crossRepo.github.state.comments,
+      options: {
+        policy: crossRepo.policy,
+        viewerLogin: 'github-actions[bot]',
+        issueRepo: 'acme/planning',
+        sourceRepo: 'acme/planning',
+        remote: planningUrl,
+      },
+    });
+    expect(unchanged).toMatchObject({
+      accepted: true,
+      changed: false,
+      source_repo: 'acme/planning',
+    });
+
+    const wrongRepo = setup({
+      issue: { url: 'https://github.com/acme/other/issues/120' },
+      options: { issueRepo: 'acme/planning' },
+      wrapper: { sourceRepo: 'acme/planning', remote: planningUrl },
+    });
+    const rejected = wrongRepo.run();
+    expect(rejected).toMatchObject({
+      ok: false,
+      status: 'rejected',
+      reason: 'source_repo_mismatch',
+    });
+    expect(wrongRepo.bmad.entries).toEqual([]);
+  });
+
+  it('accepts legacy source-less proposals without reporting a false change conflict', () => {
+    const { root, outputFolder, backlog } = makeTree();
+    const issue = feedbackIssue(125, {
+      url: 'https://github.com/acme/planning/issues/125',
+      labels: [{ name: 'feedback:proposed' }],
+      authorAssociation: 'NONE',
+      authorPermission: 'none',
+      comments: [],
+    });
+    const policy = resolvedPolicy();
+    const built = proposalApi.buildFeedbackProposal({
+      semantic: semantic(),
+      issue: issue.number,
+      sourceHash: core.feedbackSourceHash(issue, []),
+      policyHash: proposalApi.hashFeedbackPolicy(policy.external_feedback),
+      modelProfile: 'feedback',
+      modelRole: 'feedback_analysis',
+    });
+    expect(built.ok, JSON.stringify(built.errors ?? built.error)).toBe(true);
+    issue.comments = [
+      {
+        id: 1250,
+        body: proposalApi.renderFeedbackProposalComment(built.proposal),
+        author: { login: 'github-actions[bot]' },
+        authorAssociation: 'NONE',
+      },
+      {
+        id: 1251,
+        body: '/bmad accept-feedback bug',
+        author: { login: 'maintainer' },
+        authorAssociation: 'OWNER',
+      },
+    ];
+    const github = fakeGithub(issue);
+    const bmad = fakeBmad(outputFolder);
+    const accepted = acceptanceApi.acceptFeedbackProposal({
+      projectRoot: root,
+      outputFolder,
+      backlogPath: backlog,
+      issue,
+      comments: issue.comments,
+      issueRepo: 'acme/planning',
+      sourceRepo: 'acme/planning',
+      policy,
+      bmad,
+      github,
+      requestedType: 'bug',
+      commandCommentId: 1251,
+      now: '2026-12-28T00:00:03Z',
+      viewerLogin: 'github-actions[bot]',
+      storeStatusLabels: { backlog: 'backlog', 'in-progress': 'in-progress', review: 'review' },
+    });
+    expect(accepted).toMatchObject({ ok: true, status: 'accepted' });
+    const unchanged = acceptanceApi.evaluateAcceptedFeedbackChange({
+      issue,
+      comments: github.state.comments,
+      options: {
+        policy,
+        viewerLogin: 'github-actions[bot]',
+        issueRepo: 'acme/planning',
+        sourceRepo: 'acme/planning',
+        remote: issue.url,
+      },
+    });
+    expect(unchanged).toMatchObject({
+      accepted: true,
+      changed: false,
+      source_repo: 'acme/planning',
+    });
+  });
+
+  it('rejects a cross-repo epic target without a matching remote', () => {
+    const { root, outputFolder } = makeEpicTree();
+    const issue = feedbackIssue(132, {
+      url: 'https://github.com/acme/planning/issues/132',
+      labels: [{ name: 'feedback:proposed' }],
+      authorAssociation: 'NONE',
+      authorPermission: 'none',
+      comments: [],
+    });
+    const policy = resolvedPolicy();
+    const built = proposalApi.buildFeedbackProposal({
+      semantic: semantic({
+        target: {
+          kind: 'epic',
+          ref: 'epic-demo',
+          covers: ['E08-REQ-05'],
+          reason: '属于既有 Epic。',
+        },
+      }),
+      issue,
+      sourceRepo: 'acme/planning',
+      remote: issue.url,
+      sourceHash: proposalApi.computeFeedbackSourceHash(issue, [], {
+        sourceRepo: 'acme/planning',
+      }),
+      policyHash: proposalApi.hashFeedbackPolicy(policy.external_feedback),
+      modelProfile: 'feedback',
+      modelRole: 'feedback_analysis',
+    });
+    expect(built.ok, JSON.stringify(built.errors ?? built.error)).toBe(true);
+    issue.comments = [
+      {
+        id: 1320,
+        body: proposalApi.renderFeedbackProposalComment(built.proposal),
+        author: { login: 'github-actions[bot]' },
+        authorAssociation: 'NONE',
+      },
+      {
+        id: 1321,
+        body: '/bmad accept-feedback bug',
+        author: { login: 'maintainer' },
+        authorAssociation: 'OWNER',
+      },
+    ];
+    const github = fakeGithub(issue);
+    const bmad = fakeBmad(outputFolder);
+    const result = acceptanceApi.acceptFeedbackProposal({
+      projectRoot: root,
+      outputFolder,
+      issue,
+      comments: issue.comments,
+      issueRepo: 'acme/planning',
+      sourceRepo: 'acme/planning',
+      policy,
+      bmad,
+      github,
+      requestedType: 'bug',
+      commandCommentId: 1321,
+      now: '2026-12-28T00:00:03Z',
+      viewerLogin: 'github-actions[bot]',
+      storeStatusLabels: { backlog: 'backlog', 'in-progress': 'in-progress', review: 'review' },
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      status: 'rejected',
+      reason: 'target_epic_repo_mismatch',
+    });
+    expect(bmad.entries).toEqual([]);
   });
 
   it('renders spike and story fields from the validated proposal without regenerating them', () => {

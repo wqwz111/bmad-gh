@@ -128,7 +128,7 @@ issue per epic, an issue per unpublished ticket, and the sub-issue and blocked-b
 numbers into the tree. All issue creation, type/status labels, milestones, comments, assignees and parent/child or
 blocked-by relations must target `issueRepo`; `codeRepo` is only inspected for repository identity and never receives
 issue metadata. Explicitly exclude accepted external-feedback tickets (`feedback_accepted: true` or existing
-`bmad-gh-feedback:accept` Notes): the shared acceptance core already created the issue mapping and collaboration
+`bmad-gh-feedback:accept` Notes): the shared acceptance core already created the issue mapping (with `tracker_id`/`remote` pointing to `issueRepo`) and collaboration
 mirror, so Story Init must never create a second issue or reset their labels/relations. Relay her questions and approvals
 to the user.
 

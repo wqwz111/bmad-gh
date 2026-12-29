@@ -110,8 +110,11 @@ describe('external feedback analysis policy and isolation', () => {
     const forbidden = {
       GITHUB_TOKEN: 'github-token-sentinel',
       GH_TOKEN: 'gh-token-sentinel',
+      GH_ENTERPRISE_TOKEN: 'enterprise-token-sentinel',
       GH_PAT: 'github-pat-sentinel',
       AUTOPILOT_GITHUB_TOKEN: 'autopilot-github-sentinel',
+      TICKET_ISSUE_TOKEN: 'issue-token-sentinel',
+      TICKET_BRIDGE_TOKEN: 'bridge-token-sentinel',
       TICKET_SYNC_DEPLOY_KEY: 'deploy-key-sentinel',
       AWS_SECRET_ACCESS_KEY: 'aws-secret-sentinel',
       DEEPSEEK_API_KEY: 'deepseek-sentinel',
@@ -256,6 +259,10 @@ describe('isolated workflow, installation copies and OKR-7 reports', () => {
     expect(analyze).not.toContain('actions/checkout');
     expect(analyze).not.toContain('GH_TOKEN');
     expect(analyze).not.toContain('GITHUB_TOKEN');
+    expect(analyze).not.toContain('GH_ENTERPRISE_TOKEN');
+    expect(analyze).not.toContain('AUTOPILOT_GITHUB_TOKEN');
+    expect(analyze).not.toContain('TICKET_ISSUE_TOKEN');
+    expect(analyze).not.toContain('TICKET_BRIDGE_TOKEN');
     expect(analyze).not.toContain('TICKET_SYNC_DEPLOY_KEY');
     expect(analyze).not.toContain('secrets.DEEPSEEK_API_KEY');
     expect(analyze).not.toContain('secrets.OPENAI_API_KEY');

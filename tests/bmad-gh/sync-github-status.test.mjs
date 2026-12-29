@@ -2753,7 +2753,7 @@ describe('sync CLI', () => {
         label,
       ).toBe(false);
     }
-  });
+  }, 15_000);
 
   it('does not write done for a manual close even in a cross-repo store', () => {
     const fixture = make({

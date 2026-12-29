@@ -218,6 +218,7 @@ function runBridgeDispatchStep(
   workflow,
   env = {},
   stepName = 'Send minimal closed-event dispatch',
+  options = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), 'bmad-story-sync-bridge-'));
   try {
@@ -228,7 +229,13 @@ function runBridgeDispatchStep(
     writeFileSync(scriptPath, stepRunScript(workflow, stepName));
     writeFileSync(
       join(bin, 'gh'),
-      String.raw`#!/usr/bin/env node
+      options.failWithToken
+        ? String.raw`#!/usr/bin/env node
+const token = process.env.GH_TOKEN || process.env.GH_ENTERPRISE_TOKEN || '';
+process.stderr.write('bridge gh failed with ' + token + '\n');
+process.exit(1);
+`
+        : String.raw`#!/usr/bin/env node
 const fs = require('node:fs');
 const input = fs.readFileSync(0, 'utf8');
 const names = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GH_HOST', 'TICKET_ISSUE_TOKEN', 'TICKET_BRIDGE_TOKEN', 'TICKET_SYNC_DEPLOY_KEY'];
@@ -1114,7 +1121,14 @@ describe('C1–C4 controlled GitHub sync and handoff contracts', () => {
         'HOST/OWNER/REPO',
         'gh pr',
       ],
-      'bmad-gh-story-init': ['issueRepo', 'codeRepo', 'tracker_id', 'feedback_accepted: true'],
+      'bmad-gh-story-init': [
+        'issueRepo',
+        'codeRepo',
+        'tracker_id',
+        'remote',
+        'feedback_accepted: true',
+        'bmad-gh-feedback:accept',
+      ],
       'bmad-gh-story-build': ['issue_repo', 'code_repo', 'remote'],
       'bmad-gh-story-open-pr': [
         'issueRepo',
@@ -1158,6 +1172,18 @@ describe('C1–C4 controlled GitHub sync and handoff contracts', () => {
     ]) {
       expect(content, token).toContain(token);
     }
+  });
+
+  it('Story Init excludes accepted feedback tickets and halts on mismatched tracker remotes', () => {
+    const content = skillText('bmad-gh-story-init');
+    expect(content).toContain('Explicitly exclude accepted external-feedback tickets');
+    expect(content).toContain('feedback_accepted: true');
+    expect(content).toContain('bmad-gh-feedback:accept');
+    expect(content).toContain('must never create a second issue');
+    expect(content).toContain(
+      'verify every existing `tracker_id` and `remote` still belongs to `issueRepo`',
+    );
+    expect(content).toContain('points to another repository, HALT');
   });
 
   it('C2 keeps Story Build ownership/stop_after explicit and emits structured side effects without markers', () => {
@@ -2252,6 +2278,9 @@ printf '${tool} %s\\n' "$*" >> "$FAKE_TOOL_LOG"
     expect(template).toContain(`[ "$ISSUE_REPO" = "$SERVER_HOST/$GITHUB_REPOSITORY" ]`);
     expect(template).toContain('normalize_repo()');
     expect(template).toContain(
+      `if [ "$FEEDBACK_ANALYSIS" = "true" ] && [ "$FEEDBACK_CANDIDATES" -gt 0 ]; then`,
+    );
+    expect(template).not.toContain(
       `if [ "$FEEDBACK_ANALYSIS" = "true" ] && [ "$FEEDBACK_CANDIDATES" -gt 0 ] && [ "$SAME_REPO" = "true" ]; then`,
     );
 
@@ -2288,6 +2317,7 @@ printf '${tool} %s\\n' "$*" >> "$FAKE_TOOL_LOG"
       expect(bridge, token).toContain(token);
     }
     expect(bridge).not.toContain('actions/checkout');
+    expect(bridge).not.toContain('github.token');
     expect(bridge).not.toMatch(/gh issue (?:edit|comment|close)/);
     expect(bridge).not.toContain('TICKET_ISSUE_TOKEN');
 
@@ -2347,6 +2377,48 @@ printf '${tool} %s\\n' "$*" >> "$FAKE_TOOL_LOG"
     expect(JSON.parse(ghe.calls[0].input).client_payload.event_repo).toBe(
       'ghe.example/acme/planning',
     );
+
+    for (const invalidEnv of [
+      { TICKET_BRIDGE_TOKEN: '' },
+      { TICKET_BRIDGE_TARGET_REPO: 'invalid-target' },
+      { EVENT_REPO: 'invalid repo' },
+      { ISSUE_NUMBER: '3; echo injected' },
+      { EVENT_ACTION: 'bad action' },
+    ]) {
+      const invalid = runBridgeDispatchStep(
+        bridge,
+        {
+          TICKET_BRIDGE_TOKEN: 'bridge-token-sentinel',
+          TICKET_BRIDGE_TARGET_REPO: 'acme/demo',
+          EVENT_REPO: 'acme/planning',
+          ISSUE_NUMBER: '3',
+          EVENT_ACTION: 'labeled',
+          GITHUB_SERVER_URL: 'https://github.com',
+          ...invalidEnv,
+        },
+        'Send minimal Autopilot issue-event dispatch',
+      );
+      expect(invalid.result.status, JSON.stringify(invalidEnv)).not.toBe(0);
+      expect(invalid.calls).toEqual([]);
+      expect(invalid.result.stdout + invalid.result.stderr).not.toContain('bridge-token-sentinel');
+    }
+
+    const failed = runBridgeDispatchStep(
+      bridge,
+      {
+        TICKET_BRIDGE_TOKEN: 'bridge-token-sentinel',
+        TICKET_BRIDGE_TARGET_REPO: 'acme/demo',
+        EVENT_REPO: 'acme/planning',
+        ISSUE_NUMBER: '3',
+        EVENT_ACTION: 'labeled',
+        GITHUB_SERVER_URL: 'https://github.com',
+      },
+      'Send minimal Autopilot issue-event dispatch',
+      { failWithToken: true },
+    );
+    expect(failed.result.status).not.toBe(0);
+    expect(failed.result.stdout + failed.result.stderr).not.toContain('bridge-token-sentinel');
+    expect(failed.result.stderr).toContain('[REDACTED]');
   });
 
   it('does not mutate issues from the observe-mode plan failure handler', () => {

@@ -96,7 +96,7 @@ jobs:
           SAME_REPO=$(jq -r 'if .same_repo == true then "true" elif .same_repo == false then "false" else "" end' "$REPORT")
           FEEDBACK_ANALYSIS=$(jq -r '.external_feedback.analysis.configured // false' "$REPORT")
           FEEDBACK_CANDIDATES=$(jq '.external_feedback.analysis_candidates // [] | length' "$REPORT")
-          if [ "$FEEDBACK_ANALYSIS" = "true" ] && [ "$FEEDBACK_CANDIDATES" -gt 0 ] && [ "$SAME_REPO" = "true" ]; then
+          if [ "$FEEDBACK_ANALYSIS" = "true" ] && [ "$FEEDBACK_CANDIDATES" -gt 0 ]; then
             FEEDBACK_COLLECT=true
           else
             FEEDBACK_COLLECT=false
@@ -478,6 +478,8 @@ jobs:
         with:
           node-version: lts/*
 
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: autopilot-plan-${{ github.run_id }}
@@ -487,6 +489,7 @@ jobs:
         id: collect
         env:
           GH_TOKEN: ${{ github.token }}
+          TICKET_ISSUE_TOKEN: ${{ secrets.TICKET_ISSUE_TOKEN }}
         run: |
           INPUT_DIR="$RUNNER_TEMP/feedback-analysis-input"
           node .github/scripts/feedback-pipeline.mjs collect \
@@ -581,6 +584,8 @@ jobs:
         with:
           node-version: lts/*
 
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: autopilot-feedback-proposal-${{ matrix.issue }}-${{ github.run_id }}
@@ -589,6 +594,7 @@ jobs:
       - name: Write back validated proposal
         env:
           GH_TOKEN: ${{ github.token }}
+          TICKET_ISSUE_TOKEN: ${{ secrets.TICKET_ISSUE_TOKEN }}
         run: |
           node .github/scripts/feedback-pipeline.mjs writeback \
             --policy _bmad/custom/gh-autopilot.toml \

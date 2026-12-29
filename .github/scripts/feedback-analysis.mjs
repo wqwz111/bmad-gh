@@ -12,6 +12,12 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  normalizeSourceRepo,
+  remoteMatchesSourceRepo,
+  sameSourceRepo,
+  sourceRefFor,
+} from './feedback-core.mjs';
+import {
   buildOkr7Metrics,
   FEEDBACK_PROPOSAL_LIMITS,
   FEEDBACK_PROPOSAL_ROLE,
@@ -27,7 +33,9 @@ export const ANALYSIS_OUTPUT_SCHEMA = 'bmad-gh-feedback-analysis-output/v1';
 const ENV_NAME_RE = /^[A-Z_][A-Z0-9_]*$/;
 const PROFILE_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const RESERVED_ENV_RE =
-  /^(?:GH_TOKEN|GITHUB_TOKEN|GITHUB_ENTERPRISE_TOKEN|AUTOPILOT_GITHUB_TOKEN|TICKET_SYNC_DEPLOY_KEY|BMAD_GH_GIT_TOKEN)$/i;
+  /^(?:GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|AUTOPILOT_GITHUB_TOKEN|TICKET_ISSUE_TOKEN|TICKET_BRIDGE_TOKEN|TICKET_SYNC_DEPLOY_KEY|BMAD_GH_GIT_TOKEN)$/i;
+const RESERVED_ANALYSIS_KEY_ENV_RE =
+  /(?:^|_)(?:PRIVATE_KEY|ACCESS_KEY|DEPLOY_KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?|PAT)$/i;
 const SECRET_LIKE_ENV_RE =
   /(?:^|_)(?:API_KEY|PRIVATE_KEY|ACCESS_KEY|DEPLOY_KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?|PAT)$/i;
 
@@ -104,7 +112,7 @@ export function validateIsolatedAnalysisEnvironment({ env = process.env, apiKeyE
       error: { code: 'invalid_api_key_env', message: 'analysis api_key_env is invalid' },
     };
   }
-  if (RESERVED_ENV_RE.test(apiKeyEnv)) {
+  if (RESERVED_ENV_RE.test(apiKeyEnv) || RESERVED_ANALYSIS_KEY_ENV_RE.test(apiKeyEnv)) {
     return {
       ok: false,
       reason: 'isolation_failed',
@@ -249,6 +257,18 @@ function validateAnalysisInput(input) {
   }
   const issue = normalizeIssueNumber(input.issue ?? input.envelope?.issue?.number);
   if (!issue) add('issue', 'issue must be a positive integer');
+  const sourceRepo = normalizeSourceRepo(
+    input.source_repo ?? input.envelope?.source_repo ?? input.envelope?.source?.repository,
+  );
+  if (
+    ((input.source_repo !== undefined && input.source_repo !== null) ||
+      (input.envelope?.source_repo !== undefined && input.envelope?.source_repo !== null) ||
+      (input.envelope?.source?.repository !== undefined &&
+        input.envelope?.source?.repository !== null)) &&
+    !sourceRepo
+  ) {
+    add('source_repo', 'source_repo must be a canonical OWNER/REPO or HOST/OWNER/REPO reference');
+  }
   if (!isObject(input.envelope)) {
     add('envelope', 'untrusted feedback envelope is required');
   } else {
@@ -260,6 +280,15 @@ function validateAnalysisInput(input) {
     }
     if (normalizeIssueNumber(input.envelope.issue?.number) !== issue) {
       add('envelope.issue.number', 'feedback envelope issue does not match input issue');
+    }
+    const envelopeSourceRepo = normalizeSourceRepo(
+      input.envelope.source_repo ?? input.envelope.source?.repository,
+    );
+    if (sourceRepo && envelopeSourceRepo && !sameSourceRepo(sourceRepo, envelopeSourceRepo)) {
+      add('source_repo', 'source_repo does not match the untrusted envelope');
+    }
+    if (sourceRepo && input.remote && !remoteMatchesSourceRepo(input.remote, sourceRepo, issue)) {
+      add('remote', 'remote does not match source_repo and issue');
     }
   }
   if (!/^[a-f0-9]{64}$/.test(String(input.source_hash ?? ''))) {
@@ -326,7 +355,7 @@ function validateAnalysisInput(input) {
     const endpoint = feedbackProviderEndpoint(profile);
     if (!endpoint.ok) add('analysis.profile.base_url', endpoint.error.message);
   }
-  return { ok: errors.length === 0, errors, issue };
+  return { ok: errors.length === 0, errors, issue, sourceRepo };
 }
 
 function blockedResult(
@@ -366,6 +395,13 @@ export async function analyzeFeedbackRequest(input, options = {}) {
     command: 'analyze',
     generated_at: now,
     issue: normalizeIssueNumber(input?.issue ?? input?.envelope?.issue?.number),
+    source_repo: normalizeSourceRepo(
+      input?.source_repo ?? input?.envelope?.source_repo ?? input?.envelope?.source?.repository,
+    ),
+    source_ref: sourceRefFor(
+      input?.source_repo ?? input?.envelope?.source_repo ?? input?.envelope?.source?.repository,
+      input?.issue ?? input?.envelope?.issue?.number,
+    ),
   };
   const validated = validateAnalysisInput(input);
   if (!validated.ok) {
@@ -414,6 +450,8 @@ export async function analyzeFeedbackRequest(input, options = {}) {
     model,
     envelope: input.envelope,
     issue: validated.issue,
+    sourceRepo: validated.sourceRepo,
+    remote: input.remote ?? input.envelope?.source?.remote ?? input.envelope?.issue?.url,
     references: input.references ?? {},
     sourceHash: input.source_hash,
     policyHash: input.policy_hash,

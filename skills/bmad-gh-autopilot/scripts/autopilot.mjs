@@ -2371,9 +2371,17 @@ function shouldIntake(issue, policy, context = {}) {
   return issueLabels(issue).some((name) => !INTERNAL_LABELS.has(name.toLowerCase()));
 }
 
-function evaluateFeedbackConsumeGate({ issue, policy, github, markerTrust, comments }) {
+function evaluateFeedbackConsumeGate({
+  issue,
+  policy,
+  github,
+  markerTrust,
+  comments,
+  issueRepo = '',
+}) {
   if (!policy.external_feedback?.enabled) return { blocked: false, reason: null };
   const number = Number(issue.number);
+  const sourceRepo = sharedFeedback.normalizeSourceRepo(issueRepo || issue.source_repo);
   let issueComments = comments ?? issue.comments;
   if (!Array.isArray(issueComments)) {
     try {
@@ -2385,6 +2393,32 @@ function evaluateFeedbackConsumeGate({ issue, policy, github, markerTrust, comme
   const trustedMarkers = readAutopilotMarkers(issueComments, markerTrust).feedback.filter(
     (marker) => marker?.external !== false,
   );
+  if (
+    sourceRepo &&
+    trustedMarkers.some(
+      (marker) =>
+        !sharedFeedback.feedbackMarkerSourceMatches(marker, {
+          issue,
+          issueNumber: number,
+          issueRepo: sourceRepo,
+        }),
+    )
+  ) {
+    return { blocked: true, reason: 'source_repo_mismatch' };
+  }
+  if (
+    sharedFeedbackAcceptance
+      .parseFeedbackAcceptanceMarkers(issueComments, {
+        ...markerTrust,
+        policy,
+        issue,
+        issueRepo: sourceRepo,
+        remote: issue.url ?? null,
+      })
+      .ignored.some((item) => item.reason === 'source_repo_mismatch')
+  ) {
+    return { blocked: true, reason: 'source_repo_mismatch' };
+  }
   if (trustedMarkers.some((marker) => marker?.accepted === true)) {
     return { blocked: false, reason: null };
   }
@@ -2434,6 +2468,7 @@ function evaluateFeedbackConsumeGate({ issue, policy, github, markerTrust, comme
     author_open_count: 0,
     now: new Date().toISOString(),
     secrets: autopilotSecretValues(policy),
+    sourceRepo,
   });
   if (!evaluation.isolated) return { blocked: false, reason: null };
   return {
@@ -4152,6 +4187,7 @@ function createGitHub({
   };
   const normalizeIssue = (issue) => ({
     ...issue,
+    source_repo: canonicalRepoString(issueIdentity()),
     labels: (issue.labels ?? []).map((label) =>
       typeof label === 'string' ? { name: label } : label,
     ),
@@ -6166,11 +6202,6 @@ function executePlan(options = {}) {
     closing_reference_supported: boundary.closingReferenceSupported,
     matched: true,
   };
-  if (!boundary.sameRepo && policy.external_feedback?.enabled) {
-    report.warnings.push(
-      'Cross-repository external feedback workflow jobs are reserved for Story 9.4; feedback analysis and writeback are skipped until that story is delivered.',
-    );
-  }
   if (issueEvent && options.eventRepo) {
     const defaultHost = parseRepo(boundary.codeRepo)?.host || 'github.com';
     if (
@@ -6239,6 +6270,7 @@ function executePlan(options = {}) {
   }
   const checkoutRepo = boundary.codeRepo;
   const ticketRepo = boundary.issueRepo;
+  report.external_feedback.source_repo = ticketRepo;
   let viewerLogin = null;
   try {
     viewerLogin = github.viewerLogin();
@@ -6329,7 +6361,13 @@ function executePlan(options = {}) {
   const acceptedFeedbackNumbers = new Set();
   for (const issue of issues) {
     const trustedFeedback = summaryFor(issue).markers.feedback.filter(
-      (marker) => marker?.external !== false,
+      (marker) =>
+        marker?.external !== false &&
+        sharedFeedback.feedbackMarkerSourceMatches(marker, {
+          issue,
+          issueNumber: issue.number,
+          issueRepo: ticketRepo,
+        }),
     );
     if (trustedFeedback.some((marker) => marker?.accepted === true)) {
       acceptedFeedbackNumbers.add(Number(issue.number));
@@ -6345,13 +6383,26 @@ function executePlan(options = {}) {
       const allFeedbackMarkers = summaryFor(issue).markers.feedback.filter(
         (marker) => marker?.external !== false,
       );
+      const number = Number(issue.number);
+      if (
+        allFeedbackMarkers.some(
+          (marker) =>
+            !sharedFeedback.feedbackMarkerSourceMatches(marker, {
+              issue,
+              issueNumber: number,
+              issueRepo: ticketRepo,
+            }),
+        )
+      ) {
+        externalFeedbackNumbers.add(number);
+        continue;
+      }
       const acceptedMarker = allFeedbackMarkers.some((marker) => marker?.accepted === true);
       const unacceptedMarkers = allFeedbackMarkers.filter((marker) => marker?.accepted !== true);
       const existingLabels = sharedFeedback.feedbackLabelsOn(issue, feedbackPolicy.status_labels);
       if (acceptedMarker || (unacceptedMarkers.length === 0 && existingLabels.length === 0)) {
         continue;
       }
-      const number = Number(issue.number);
       externalFeedbackNumbers.add(number);
       if (unacceptedMarkers.length > 0) {
         countedFeedbackIssues.add(number);
@@ -6390,6 +6441,30 @@ function executePlan(options = {}) {
       const allFeedbackMarkers = summaryFor(issue).markers.feedback.filter(
         (marker) => marker?.external !== false,
       );
+      if (
+        allFeedbackMarkers.some(
+          (marker) =>
+            !sharedFeedback.feedbackMarkerSourceMatches(marker, {
+              issue,
+              issueNumber: number,
+              issueRepo: ticketRepo,
+            }),
+        )
+      ) {
+        externalFeedbackNumbers.add(number);
+        report.external_feedback.skipped.push({
+          issue: number,
+          reason: 'source_repo_mismatch',
+          applied: false,
+        });
+        appendAction(report, {
+          type: 'external_feedback_skip',
+          issue: number,
+          reason: 'source_repo_mismatch',
+          applied: false,
+        });
+        continue;
+      }
       const unacceptedMarkers = allFeedbackMarkers.filter((marker) => marker?.accepted !== true);
       const acceptedMarker = allFeedbackMarkers.some((marker) => marker?.accepted === true);
       const bodyTooLong =
@@ -6413,6 +6488,7 @@ function executePlan(options = {}) {
         author_open_count: authorKey ? openAuthorCounts.get(authorKey) || 0 : 0,
         now: nowIso,
         secrets: knownSecrets,
+        sourceRepo: ticketRepo,
       };
       let evaluation;
       if (allFeedbackMarkers.length > 0) {
@@ -6720,6 +6796,8 @@ function executePlan(options = {}) {
           backlogPath: resolveTicketContainer(bmad.outputFolder(), 'backlog'),
           issue,
           comments: issue.comments ?? [],
+          issueRepo: ticketRepo,
+          sourceRepo: ticketRepo,
           policy,
           bmad,
           github,
@@ -7732,11 +7810,29 @@ function executePlan(options = {}) {
           viewerLogin,
           trustedLogins: markerTrust.trustedLogins,
           policy,
+          issueRepo: ticketRepo,
+          sourceRepo: ticketRepo,
+          remote: issue.url ?? null,
         },
       });
       const issueOpen = String(issue.state ?? '').toUpperCase() === 'OPEN';
       const localStatus = String(ticket.tracker_status ?? '').toLowerCase();
       if (issueOpen) {
+        if (feedbackState.repository_mismatch) {
+          report.lifecycle.push({
+            type: 'external_feedback_change_conflict',
+            issue: number,
+            ticket_ref: ticket.ref,
+            action: 'warn_pause',
+            reason: 'source_repo_mismatch',
+            local_state: localStatus || null,
+            applied: false,
+          });
+          if (canMutateGitHub && !normalizedLabelSet(issue).has(INTERNAL_PAUSED_LABEL)) {
+            github.editIssue(number, { addLabels: [INTERNAL_PAUSED_LABEL] });
+          }
+          continue;
+        }
         if (policy.consume.auto_merge && autoMergedPr) {
           const completed = completeMergedIssue({
             issue,
@@ -11261,6 +11357,7 @@ async function consumeIssue(options = {}) {
     github,
     markerTrust,
     comments: issue.comments,
+    issueRepo: boundary.issueRepo,
   });
   if (feedbackGate.blocked) {
     report.status = 'blocked';

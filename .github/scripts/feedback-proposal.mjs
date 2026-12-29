@@ -7,7 +7,11 @@ import {
   defaultExternalFeedbackPolicy,
   feedbackLabelsOn,
   feedbackSourceHash,
+  normalizeSourceRepo,
+  remoteMatchesSourceRepo,
+  sameSourceRepo,
   sanitizeUntrustedText,
+  sourceRefFor,
 } from './feedback-core.mjs';
 
 export const FEEDBACK_PROPOSAL_MARKER_PREFIX = '<!-- bmad-gh-feedback:proposal ';
@@ -74,6 +78,9 @@ const SECURITY_BLOCKED_FIELDS = new Set([
   'reject',
   'accept',
   'issue',
+  'source_repo',
+  'source_ref',
+  'remote',
   'source_hash',
   'policy_hash',
   'proposal_version',
@@ -112,6 +119,9 @@ const RISK_FIELDS = Object.freeze(['level', 'reason']);
 const TARGET_FIELDS = Object.freeze(['kind', 'ref', 'covers', 'reason']);
 const MARKER_PAYLOAD_FIELDS = Object.freeze([
   'issue',
+  'source_repo',
+  'source_ref',
+  'remote',
   'source_hash',
   'policy_hash',
   'proposal_version',
@@ -762,7 +772,7 @@ export function verifyFeedbackProposalHash(proposal) {
 }
 
 export function computeProposalDedupeKey(proposal) {
-  return sha256Canonical({
+  const payload = {
     issue: proposal?.issue ?? null,
     source_hash: proposal?.source_hash ?? null,
     policy_hash: proposal?.policy_hash ?? null,
@@ -770,11 +780,14 @@ export function computeProposalDedupeKey(proposal) {
     schema_version: proposal?.schema_version ?? null,
     model_profile: proposal?.model_profile ?? null,
     model_role: proposal?.model_role ?? null,
-  });
+  };
+  if (proposal?.source_repo) payload.source_repo = proposal.source_repo;
+  if (proposal?.remote) payload.remote = proposal.remote;
+  return sha256Canonical(payload);
 }
 
 function copyMarker(value) {
-  return {
+  const copy = {
     issue: value.issue,
     source_hash: value.source_hash,
     policy_hash: value.policy_hash,
@@ -801,6 +814,10 @@ function copyMarker(value) {
     status: value.status,
     proposal_hash: value.proposal_hash,
   };
+  if (value.source_repo !== undefined) copy.source_repo = value.source_repo;
+  if (value.source_ref !== undefined) copy.source_ref = value.source_ref;
+  if (value.remote !== undefined) copy.remote = value.remote;
+  return copy;
 }
 
 export function buildFeedbackProposal(options = {}) {
@@ -831,8 +848,28 @@ export function buildFeedbackProposal(options = {}) {
     semantic.classification === 'needs_clarification' ? 'needs_clarification' : 'proposed';
   const modelProfile = options.modelProfile ?? options.model_profile;
   const modelRole = options.modelRole ?? options.model_role;
+  const sourceRepo = normalizeSourceRepo(
+    options.sourceRepo ??
+      options.source_repo ??
+      options.issueRepo ??
+      options.issue?.source_repo ??
+      options.issue?.repository,
+  );
+  const remote =
+    typeof options.remote === 'string' && options.remote.trim()
+      ? options.remote.trim()
+      : typeof options.issue?.url === 'string' && options.issue.url.trim()
+        ? options.issue.url.trim()
+        : null;
   const payload = {
     issue: issueNumber,
+    ...(sourceRepo
+      ? {
+          source_repo: sourceRepo,
+          source_ref: sourceRefFor(sourceRepo, issueNumber),
+        }
+      : {}),
+    ...(remote ? { remote } : {}),
     source_hash: options.sourceHash,
     policy_hash: options.policyHash,
     proposal_version:
@@ -889,6 +926,64 @@ export function validateFeedbackProposal(proposal, options = {}) {
     errors.push(
       validationIssue('policy_hash', 'invalid_policy_hash', 'policy_hash must be SHA-256 hex'),
     );
+  }
+  if (proposal.source_repo !== undefined && proposal.source_repo !== null) {
+    const normalized = normalizeSourceRepo(proposal.source_repo);
+    if (!normalized) {
+      errors.push(
+        validationIssue(
+          'source_repo',
+          'invalid_source_repo',
+          'source_repo must be a canonical OWNER/REPO or HOST/OWNER/REPO reference',
+        ),
+      );
+    }
+    if (
+      normalized &&
+      proposal.source_ref !== undefined &&
+      proposal.source_ref !== null &&
+      proposal.source_ref !== sourceRefFor(normalized, proposal.issue)
+    ) {
+      errors.push(
+        validationIssue(
+          'source_ref',
+          'source_ref_mismatch',
+          'source_ref must match source_repo and issue',
+        ),
+      );
+    }
+    if (
+      normalized &&
+      proposal.remote !== undefined &&
+      proposal.remote !== null &&
+      !remoteMatchesSourceRepo(proposal.remote, normalized, proposal.issue)
+    ) {
+      errors.push(
+        validationIssue(
+          'remote',
+          'remote_repo_mismatch',
+          'remote must match source_repo and issue',
+        ),
+      );
+    }
+  } else if (
+    proposal.source_ref !== undefined &&
+    proposal.source_ref !== null &&
+    (proposal.source_repo === undefined || proposal.source_repo === null)
+  ) {
+    errors.push(
+      validationIssue('source_ref', 'source_repo_missing', 'source_ref requires source_repo'),
+    );
+  }
+  if (proposal.remote !== undefined && proposal.remote !== null) {
+    try {
+      const parsed = new URL(String(proposal.remote));
+      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+        throw new Error('invalid remote URL');
+      }
+    } catch {
+      errors.push(validationIssue('remote', 'invalid_remote', 'remote must be a valid issue URL'));
+    }
   }
   const identity = validateModelIdentity(proposal);
   errors.push(...identity.errors);
@@ -955,6 +1050,7 @@ function pickCurrent(current) {
   const value = {};
   const mapping = [
     ['issue', current?.issue],
+    ['source_repo', current?.sourceRepo ?? current?.source_repo],
     ['source_hash', current?.sourceHash ?? current?.source_hash],
     ['policy_hash', current?.policyHash ?? current?.policy_hash],
     ['proposal_version', current?.proposalVersion ?? current?.proposal_version],
@@ -973,6 +1069,7 @@ export function evaluateProposalFreshness(proposal, current = {}) {
   const staleReasons = [];
   const labels = {
     issue: 'issue_changed',
+    source_repo: 'source_repo_changed',
     source_hash: 'source_changed',
     policy_hash: 'policy_changed',
     proposal_version: 'proposal_version_changed',
@@ -1176,7 +1273,10 @@ export function filterFeedbackSourceComments(comments = [], options = {}) {
 }
 
 export function computeFeedbackSourceHash(issue, comments = [], options = {}) {
-  return feedbackSourceHash(issue, filterFeedbackSourceComments(comments, options));
+  return feedbackSourceHash(issue, filterFeedbackSourceComments(comments, options), {
+    sourceRepo:
+      options.sourceRepo ?? options.source_repo ?? options.issueRepo ?? options.issue_repo,
+  });
 }
 
 function escapeMarkdown(value) {
@@ -1580,6 +1680,10 @@ function normalizeTicketRefs(items) {
     const type = String(raw.type ?? existing?.type ?? 'ticket').toLowerCase();
     const trackerId =
       raw.tracker_id ?? raw.trackerId ?? existing?.tracker_id ?? existing?.trackerId ?? null;
+    const remote =
+      raw.remote !== undefined && raw.remote !== null && String(raw.remote).trim()
+        ? String(raw.remote).trim()
+        : (existing?.remote ?? null);
     const mergedAliases = new Set([...(existing?.aliases ?? []), ...aliases]);
     const details = { ...copyReferenceDetails(existing ?? {}), ...copyReferenceDetails(raw) };
     byRef.set(ref, {
@@ -1589,6 +1693,7 @@ function normalizeTicketRefs(items) {
       ...details,
       covers: [...covers],
       tracker_id: trackerId === null || trackerId === undefined ? null : String(trackerId),
+      ...(remote ? { remote } : {}),
       aliases: [...mergedAliases],
     });
   }
@@ -1664,6 +1769,7 @@ export function collectReadonlyProposalReferences(options = {}) {
     existing.covers = [...new Set([...existing.covers, ...ticket.covers])];
     if (!existing.title && ticket.title) existing.title = ticket.title;
     if (!existing.tracker_id && ticket.tracker_id) existing.tracker_id = ticket.tracker_id;
+    if (!existing.remote && ticket.remote) existing.remote = ticket.remote;
   };
 
   for (const file of markdownFiles) {
@@ -1698,6 +1804,9 @@ export function collectReadonlyProposalReferences(options = {}) {
         title: title || meta?.title || '',
         covers: covers.length > 0 ? covers : (meta?.covers ?? []),
         tracker_id: frontmatter.tracker_id !== undefined ? String(frontmatter.tracker_id) : null,
+        ...(typeof frontmatter.remote === 'string' && frontmatter.remote.trim()
+          ? { remote: frontmatter.remote.trim() }
+          : {}),
         aliases,
       });
       continue;
@@ -1727,6 +1836,9 @@ export function collectReadonlyProposalReferences(options = {}) {
       title: title || entry?.title || '',
       covers: covers.length > 0 ? covers : (entry?.covers ?? []),
       tracker_id: frontmatter.tracker_id !== undefined ? String(frontmatter.tracker_id) : null,
+      ...(typeof frontmatter.remote === 'string' && frontmatter.remote.trim()
+        ? { remote: frontmatter.remote.trim() }
+        : {}),
       aliases,
     });
   }
@@ -1781,6 +1893,13 @@ export function validateProposalReferences(proposal, rawReferences = {}) {
   const errors = [];
   const resolved = { duplicate_candidates: [], dependencies: [], target_epic: null };
   const currentIssue = normalizeIssueNumber(proposal?.issue);
+  const proposalSourceRepo = normalizeSourceRepo(proposal?.source_repo);
+  const matchesCurrentTicket = (ticket) => {
+    if (!currentIssue || Number(ticket?.tracker_id) !== currentIssue) return false;
+    if (!proposalSourceRepo) return true;
+    const remote = String(ticket?.remote ?? '').trim();
+    return Boolean(remote && remoteMatchesSourceRepo(remote, proposalSourceRepo, currentIssue));
+  };
 
   for (let position = 0; position < (proposal?.duplicate_candidates ?? []).length; position++) {
     const item = proposal.duplicate_candidates[position];
@@ -1821,7 +1940,7 @@ export function validateProposalReferences(proposal, rawReferences = {}) {
         );
         continue;
       }
-      if (currentIssue && Number(match.ticket.tracker_id) === currentIssue) {
+      if (matchesCurrentTicket(match.ticket)) {
         errors.push(
           validationIssue(
             field,
@@ -1875,7 +1994,7 @@ export function validateProposalReferences(proposal, rawReferences = {}) {
         );
         continue;
       }
-      if (currentIssue && Number(match.ticket.tracker_id) === currentIssue) {
+      if (matchesCurrentTicket(match.ticket)) {
         errors.push(
           validationIssue(field, 'self_reference', 'dependency cannot reference the current issue'),
         );
@@ -1969,6 +2088,10 @@ function envelopeIssueNumber(envelope) {
 export function buildFeedbackProposalModelInput(options = {}) {
   const errors = [];
   const envelope = options.envelope;
+  const envelopeSourceRepo = normalizeSourceRepo(
+    envelope?.source_repo ?? envelope?.source?.repository,
+  );
+  const requestedSourceRepo = normalizeSourceRepo(options.sourceRepo ?? options.source_repo);
   const modelProfile = options.modelProfile ?? options.model_profile;
   const modelRole = options.modelRole ?? options.model_role;
   const proposalVersion =
@@ -1998,6 +2121,32 @@ export function buildFeedbackProposalModelInput(options = {}) {
     if (!envelopeIssueNumber(envelope)) {
       errors.push(
         validationIssue('envelope.issue.number', 'invalid_envelope', 'envelope issue is invalid'),
+      );
+    }
+    if (
+      envelope?.source_repo !== undefined &&
+      envelope?.source_repo !== null &&
+      !envelopeSourceRepo
+    ) {
+      errors.push(
+        validationIssue(
+          'envelope.source_repo',
+          'invalid_envelope',
+          'envelope source_repo is invalid',
+        ),
+      );
+    }
+    if (
+      requestedSourceRepo &&
+      envelopeSourceRepo &&
+      !sameSourceRepo(requestedSourceRepo, envelopeSourceRepo)
+    ) {
+      errors.push(
+        validationIssue(
+          'source_repo',
+          'source_repo_mismatch',
+          'source_repo does not match the untrusted envelope',
+        ),
       );
     }
   }
@@ -2148,6 +2297,14 @@ export async function runFeedbackProposalModel(options = {}) {
   const modelRole = options.modelRole ?? options.model_role;
   const proposalVersion = options.proposalVersion ?? options.proposal_version;
   const schemaVersion = options.schemaVersion ?? options.schema_version;
+  const sourceRepo = normalizeSourceRepo(
+    options.sourceRepo ??
+      options.source_repo ??
+      options.envelope?.source_repo ??
+      options.envelope?.source?.repository,
+  );
+  const remote =
+    options.remote ?? options.envelope?.source?.remote ?? options.envelope?.issue?.url ?? null;
   const modelIdentityInfo = {
     modelProfile: modelProfile ?? null,
     modelRole: modelRole ?? null,
@@ -2245,6 +2402,7 @@ export async function runFeedbackProposalModel(options = {}) {
     envelope: options.envelope,
     issue: options.issue,
     references: options.references,
+    sourceRepo,
     modelProfile,
     modelRole,
     proposalVersion,
@@ -2308,6 +2466,8 @@ export async function runFeedbackProposalModel(options = {}) {
             const built = buildFeedbackProposal({
               semantic: parsed.value,
               issue: issueNumber,
+              sourceRepo,
+              remote,
               sourceHash: options.sourceHash ?? options.envelope?.content_sha256,
               policyHash: options.policyHash,
               modelProfile,
@@ -2391,13 +2551,22 @@ function writebackAllowed(mode, dryRun) {
   return dryRun === false && ['apply', 'assist', 'auto'].includes(String(mode));
 }
 
+function sourceRepoOption(options = {}, fallback = null) {
+  for (const key of ['sourceRepo', 'source_repo', 'issueRepo', 'issue_repo']) {
+    if (options[key] !== undefined) return normalizeSourceRepo(options[key]);
+  }
+  return normalizeSourceRepo(options.issue?.source_repo ?? options.issue?.repository ?? fallback);
+}
+
 function publicPlanBase(options) {
+  const sourceRepo = sourceRepoOption(options);
   return {
     schema_version: 1,
     ok: false,
     status: 'skipped',
     reason: null,
     issue: normalizeIssueNumber(options.issue?.number ?? options.issue),
+    source_repo: sourceRepo || null,
     source_hash: null,
     policy_hash: options.policyHash ?? null,
     mode: options.mode ?? 'observe',
@@ -2414,6 +2583,7 @@ function proposalCurrentContext(options, base, fallback = {}) {
   const model = options.modelResult?.model ?? {};
   return {
     issue: base.issue,
+    sourceRepo: Object.hasOwn(base, 'source_repo') ? base.source_repo : fallback.sourceRepo,
     sourceHash: base.source_hash,
     policyHash: base.policy_hash ?? fallback.policyHash,
     proposalVersion:
@@ -2474,6 +2644,7 @@ export function planFeedbackProposalWriteback(options = {}) {
       },
     };
   }
+  base.source_repo = sourceRepoOption(options);
   const policyHash =
     options.policyHash ?? (options.policy ? hashFeedbackPolicy(options.policy) : null);
   if (policyHash === null) {
@@ -2509,6 +2680,7 @@ export function planFeedbackProposalWriteback(options = {}) {
     trustedLogins: options.trustedLogins,
     commandUsers: options.commandUsers ?? 'maintainers',
     trustedAssociations: options.trustedAssociations,
+    sourceRepo: base.source_repo,
   };
   const computedSourceHash = computeFeedbackSourceHash(options.issue, comments, trustOptions);
   if (options.sourceHash !== undefined && options.sourceHash !== null) {
@@ -2610,6 +2782,7 @@ export function planFeedbackProposalWriteback(options = {}) {
     schemaVersion: proposal.schema_version,
     modelProfile: proposal.model_profile,
     modelRole: proposal.model_role,
+    sourceRepo: proposal.source_repo,
   });
   const existing = parsed.entries.map((entry) => publicExistingProposal(entry, current));
   const expired = existing.filter((item) => item.status === 'expired');
@@ -2621,6 +2794,39 @@ export function planFeedbackProposalWriteback(options = {}) {
         'issue',
         'issue_mismatch',
         'proposal issue does not match the writeback issue',
+      ),
+    );
+  }
+  const proposalSourceRepo = normalizeSourceRepo(proposal.source_repo);
+  if (proposal.source_repo !== undefined && !proposalSourceRepo) {
+    contextErrors.push(
+      validationIssue('source_repo', 'invalid_source_repo', 'proposal source_repo is invalid'),
+    );
+  }
+  if (
+    proposalSourceRepo &&
+    base.source_repo &&
+    !sameSourceRepo(proposalSourceRepo, base.source_repo)
+  ) {
+    contextErrors.push(
+      validationIssue(
+        'source_repo',
+        'source_repo_mismatch',
+        'proposal source_repo does not match the current issue repository',
+      ),
+    );
+  }
+  const effectiveSourceRepo = proposalSourceRepo ?? base.source_repo;
+  if (
+    effectiveSourceRepo &&
+    options.issue?.url &&
+    !remoteMatchesSourceRepo(options.issue.url, effectiveSourceRepo, proposal.issue)
+  ) {
+    contextErrors.push(
+      validationIssue(
+        'remote',
+        'source_repo_mismatch',
+        'current issue remote does not match the proposal source repository',
       ),
     );
   }

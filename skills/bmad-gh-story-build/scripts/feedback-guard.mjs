@@ -36,16 +36,99 @@ function parseArgs(argv) {
   return options;
 }
 
-function runGh(args, projectRoot) {
+const SECRET_ENV_RE =
+  /(?:^|_)(?:API_KEY|PRIVATE_KEY|ACCESS_KEY|DEPLOY_KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?|PAT)$/i;
+
+function baseChildEnvironment() {
   const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (SECRET_ENV_RE.test(key)) delete env[key];
+  }
   delete env.GH_REPO;
   delete env.GH_HOST;
+  delete env.GITHUB_ACTIONS;
+  return env;
+}
+
+function isGitHubEnterpriseServerHost(host) {
+  const value = String(host || '')
+    .trim()
+    .toLowerCase();
+  return Boolean(value) && value !== 'github.com' && !value.endsWith('.ghe.com');
+}
+
+function issueGhEnvironment({ sameRepo, host = '' }) {
+  const env = baseChildEnvironment();
+  const token = sameRepo
+    ? String(process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '').trim()
+    : String(process.env.TICKET_ISSUE_TOKEN || '').trim();
+  if (!sameRepo && !token && String(process.env.GITHUB_ACTIONS || '').toLowerCase() === 'true') {
+    throw new Error('TICKET_ISSUE_TOKEN is required for cross-repository feedback checks.');
+  }
+  if (host && host !== 'github.com') {
+    env.GH_HOST = host;
+    if (token && isGitHubEnterpriseServerHost(host)) env.GH_ENTERPRISE_TOKEN = token;
+    else if (token) env.GH_TOKEN = token;
+    return env;
+  }
+  if (token) env.GH_TOKEN = token;
+  return env;
+}
+
+function runGh(args, projectRoot, env = process.env) {
   return execFileSync('gh', args, {
     cwd: projectRoot,
     encoding: 'utf-8',
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
+}
+
+function codeGhEnvironment() {
+  const env = baseChildEnvironment();
+  const token = String(process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '').trim();
+  let host = '';
+  try {
+    const hostname = new URL(process.env.GITHUB_SERVER_URL || '').hostname.toLowerCase();
+    if (hostname && hostname !== 'github.com') host = hostname;
+  } catch {
+    host = '';
+  }
+  if (host) {
+    env.GH_HOST = host;
+    if (token && isGitHubEnterpriseServerHost(host)) env.GH_ENTERPRISE_TOKEN = token;
+    else if (token) env.GH_TOKEN = token;
+  } else if (token) {
+    env.GH_TOKEN = token;
+  }
+  return env;
+}
+
+function resolveCodeCheckout(projectRoot) {
+  const data = JSON.parse(
+    runGh(
+      ['repo', 'view', '--json', 'owner,name,defaultBranchRef,url'],
+      projectRoot,
+      codeGhEnvironment(),
+    ),
+  );
+  const owner = data.owner?.login ?? data.owner?.name;
+  const name = data.name;
+  let host = '';
+  try {
+    const hostname = data.url ? new URL(data.url).hostname.toLowerCase() : '';
+    if (hostname && hostname !== 'github.com') host = hostname;
+  } catch {
+    host = '';
+  }
+  if (!owner || !name) throw new Error('GitHub code repository identity is unavailable.');
+  return {
+    repo: host ? `${host}/${owner}/${name}` : `${owner}/${name}`,
+    host,
+    owner,
+    name,
+    defaultBranch: data.defaultBranchRef?.name || 'main',
+  };
 }
 
 async function loadSharedGithubCore() {
@@ -62,7 +145,7 @@ async function loadSharedGithubCore() {
   throw new Error('github-core.mjs was not found in the shared skill.');
 }
 
-function authorMetadata(projectRoot, ownerRepo, issue) {
+function authorMetadata(projectRoot, ownerRepo, issue, ghEnv) {
   const login = String(issue?.author?.login ?? '').trim();
   if (!login) throw new Error('issue author login is unavailable');
   const issueNumber = Number(issue.number);
@@ -83,6 +166,7 @@ function authorMetadata(projectRoot, ownerRepo, issue) {
       '.data.repository.issue.authorAssociation',
     ],
     projectRoot,
+    ghEnv,
   ).toUpperCase();
   const permission = runGh(
     [
@@ -93,6 +177,7 @@ function authorMetadata(projectRoot, ownerRepo, issue) {
       '.permission',
     ],
     projectRoot,
+    ghEnv,
   ).toLowerCase();
   if (
     !association ||
@@ -123,6 +208,7 @@ async function evaluateGuard({ projectRoot, policyPath, issue }) {
     sharedModules = {
       ...(await import('../../bmad-gh-autopilot/scripts/autopilot.mjs')),
       ...(await import('../../bmad-gh-feedback-intake/scripts/feedback-core.mjs')),
+      ...(await import('../../bmad-gh-feedback-intake/scripts/feedback-acceptance.mjs')),
     };
   } catch {
     return { ok: false, blocked: true, issue, reason: 'feedback_guard_unavailable' };
@@ -146,9 +232,13 @@ async function evaluateGuard({ projectRoot, policyPath, issue }) {
 
   let boundary;
   try {
-    const config = sharedGithub.readStoreConfig(projectRoot);
+    const config = sharedGithub.readStoreConfig(projectRoot, {
+      env: baseChildEnvironment(),
+    });
+    const checkout = resolveCodeCheckout(projectRoot);
     boundary = sharedGithub.resolveRepositoryBoundary(projectRoot, config, {
       cwd: projectRoot,
+      checkout,
     });
   } catch {
     return { ok: false, blocked: true, issue, reason: 'source_metadata_unavailable' };
@@ -157,16 +247,25 @@ async function evaluateGuard({ projectRoot, policyPath, issue }) {
   if (!ownerRepo) {
     return { ok: false, blocked: true, issue, reason: 'source_metadata_unavailable' };
   }
+  let ghEnv;
+  try {
+    ghEnv = issueGhEnvironment({
+      sameRepo: boundary.sameRepo,
+      host: ownerRepo.host || '',
+    });
+  } catch {
+    return { ok: false, blocked: true, issue, reason: 'issue_token_missing' };
+  }
   const issueArgs = [
     'issue',
     'view',
     String(issue),
     '--json',
-    'number,body,labels,comments,author',
+    'number,body,labels,comments,author,url',
     '-R',
     boundary.issueRepo,
   ];
-  const issueData = JSON.parse(runGh(issueArgs, projectRoot));
+  const issueData = JSON.parse(runGh(issueArgs, projectRoot, ghEnv));
   if (!Array.isArray(issueData?.comments)) throw new Error('issue comments are unavailable');
   const viewer = (() => {
     try {
@@ -180,6 +279,7 @@ async function evaluateGuard({ projectRoot, policyPath, issue }) {
             '.login',
           ],
           projectRoot,
+          ghEnv,
         ).trim() || null
       );
     } catch {
@@ -192,6 +292,32 @@ async function evaluateGuard({ projectRoot, policyPath, issue }) {
       trustedLogins: viewer ? [viewer] : [],
     })
     .feedback.filter((marker) => marker?.external !== false);
+  if (
+    markers.some(
+      (marker) =>
+        !sharedModules.feedbackMarkerSourceMatches(marker, {
+          issue: issueData,
+          issueNumber: issue,
+          issueRepo: boundary.issueRepo,
+        }),
+    )
+  ) {
+    return { ok: false, blocked: true, issue, reason: 'source_repo_mismatch' };
+  }
+  if (
+    sharedModules
+      .parseFeedbackAcceptanceMarkers(issueData.comments, {
+        policy,
+        issue: issueData,
+        issueRepo: boundary.issueRepo,
+        remote: issueData.url ?? null,
+        viewerLogin: viewer,
+        trustedLogins: viewer ? [viewer] : [],
+      })
+      .ignored.some((item) => item.reason === 'source_repo_mismatch')
+  ) {
+    return { ok: false, blocked: true, issue, reason: 'source_repo_mismatch' };
+  }
   if (markers.some((marker) => marker?.accepted === true)) {
     return { ok: true, blocked: false, issue, reason: null };
   }
@@ -208,7 +334,7 @@ async function evaluateGuard({ projectRoot, policyPath, issue }) {
   }
   const form = sharedModules.parseIssueForm(issueData.body, externalFeedback.templates);
   if (!form) return { ok: true, blocked: false, issue, reason: null };
-  const metadata = authorMetadata(projectRoot, ownerRepo, issueData);
+  const metadata = authorMetadata(projectRoot, ownerRepo, issueData, ghEnv);
   const author = sharedModules.assessFeedbackAuthor({
     association: metadata.author_association,
     permission: metadata.author_permission,

@@ -102,9 +102,12 @@ jobs:
           if (targetHost) args.push('--hostname', targetHost);
           args.push('--method', 'POST', `repos/${target.owner}/${target.name}/dispatches`, '--input', '-');
           try {
-            execFileSync('gh', args, { input: body, env, stdio: ['pipe', 'inherit', 'inherit'] });
+            execFileSync('gh', args, { input: body, env, stdio: ['pipe', 'pipe', 'pipe'] });
           } catch (error) {
-            const detail = String(error?.stderr || error?.message || 'gh api failed').replaceAll(token, '[REDACTED]');
+            const detail = String(error?.stderr || error?.message || 'gh api failed')
+              .replaceAll(token, '[REDACTED]')
+              .replace(/\s+/g, ' ')
+              .trim();
             process.stderr.write(`::error::${detail}\n`);
             process.exit(1);
           }

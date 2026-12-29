@@ -469,6 +469,144 @@ export function feedbackLabelsOn(issue, statusLabels = DEFAULT_FEEDBACK_STATUS_L
     .filter((label) => labels.has(label.toLowerCase()));
 }
 
+function normalizeFeedbackIssueNumber(value) {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+  if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value.trim())) return null;
+  const number = Number(value.trim());
+  return Number.isSafeInteger(number) ? number : null;
+}
+
+function parseSourceRepo(value) {
+  const text = String(value ?? '').trim();
+  if (!text || text.includes('://') || /[\s@]/.test(text)) return null;
+  const parts = text.split('/');
+  if (parts.length < 2 || parts.length > 3 || parts.some((part) => !part)) return null;
+  const safeSegment = (part) => /^[A-Za-z0-9._-]+$/.test(part) && part !== '.' && part !== '..';
+  if (parts.some((part) => !safeSegment(part))) return null;
+  let host = '';
+  let owner = parts[0];
+  let name = parts[1];
+  if (parts.length === 3) {
+    host = parts[0].toLowerCase();
+    owner = parts[1];
+    name = parts[2];
+  }
+  if (host === 'github.com') host = '';
+  return { host, owner, name };
+}
+
+export function normalizeSourceRepo(value) {
+  const parsed = parseSourceRepo(value);
+  if (!parsed) return null;
+  return `${parsed.host ? `${parsed.host}/` : ''}${parsed.owner}/${parsed.name}`;
+}
+
+export function sameSourceRepo(left, right) {
+  const a = parseSourceRepo(left);
+  const b = parseSourceRepo(right);
+  if (!a || !b) return false;
+  return (
+    (a.host || 'github.com') === (b.host || 'github.com') &&
+    a.owner.toLowerCase() === b.owner.toLowerCase() &&
+    a.name.toLowerCase() === b.name.toLowerCase()
+  );
+}
+
+export function sourceRefFor(sourceRepo, issueNumber) {
+  const repo = normalizeSourceRepo(sourceRepo);
+  const number = normalizeFeedbackIssueNumber(issueNumber);
+  return repo && number ? `${repo}#${number}` : null;
+}
+
+export function remoteMatchesSourceRepo(remote, sourceRepo, expectedIssue = null) {
+  const repo = parseSourceRepo(sourceRepo);
+  if (!repo || !remote) return false;
+  let parsed;
+  try {
+    parsed = new URL(String(remote).trim());
+  } catch {
+    return false;
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+    return false;
+  }
+  const parts = parsed.pathname.split('/').filter(Boolean);
+  if (parts.length !== 4 || parts[2] !== 'issues') return false;
+  const [owner, name, , numberText] = parts;
+  if (owner.toLowerCase() !== repo.owner.toLowerCase()) return false;
+  if (name.toLowerCase() !== repo.name.toLowerCase()) return false;
+  if (parsed.hostname.toLowerCase() !== (repo.host || 'github.com')) return false;
+  const number = normalizeFeedbackIssueNumber(numberText);
+  if (!number) return false;
+  const expected = normalizeFeedbackIssueNumber(expectedIssue);
+  return expected === null || number === expected;
+}
+
+function parseSourceRef(value) {
+  const text = String(value ?? '').trim();
+  const separator = text.lastIndexOf('#');
+  if (separator <= 0) return null;
+  const repo = normalizeSourceRepo(text.slice(0, separator));
+  const issue = normalizeFeedbackIssueNumber(text.slice(separator + 1));
+  return repo && issue ? { repo, issue } : null;
+}
+
+export function feedbackMarkerSourceMatches(marker, context = {}) {
+  if (!isObject(marker)) return false;
+  const issue = isObject(context.issue) ? context.issue : null;
+  const expectedNumber = normalizeFeedbackIssueNumber(
+    context.issueNumber ?? issue?.number ?? context.issue,
+  );
+  const expectedRepo = normalizeSourceRepo(
+    context.issueRepo ?? context.sourceRepo ?? issue?.source_repo,
+  );
+  const hasIssue = marker.issue !== undefined && marker.issue !== null;
+  const hasSourceIssue = marker.source_issue !== undefined && marker.source_issue !== null;
+  const hasSourceRepo =
+    marker.source_repo !== undefined &&
+    marker.source_repo !== null &&
+    String(marker.source_repo).trim() !== '';
+  if (hasIssue && normalizeFeedbackIssueNumber(marker.issue) === null) return false;
+  if (hasSourceIssue && normalizeFeedbackIssueNumber(marker.source_issue) === null) {
+    return false;
+  }
+  if (hasSourceRepo && !normalizeSourceRepo(marker.source_repo)) return false;
+  const ref = marker.source_ref ? parseSourceRef(marker.source_ref) : null;
+  const markerRepo = normalizeSourceRepo(marker.source_repo ?? ref?.repo);
+  const markerNumber = normalizeFeedbackIssueNumber(
+    marker.issue ?? marker.source_issue ?? ref?.issue,
+  );
+  if (expectedNumber !== null && markerNumber !== expectedNumber) return false;
+  if (marker.source_ref && !ref) return false;
+  if (ref && markerNumber !== null && ref.issue !== markerNumber) return false;
+  if (markerRepo) {
+    if (expectedRepo && !sameSourceRepo(markerRepo, expectedRepo)) return false;
+    if (ref && !sameSourceRepo(ref.repo, markerRepo)) return false;
+    if (marker.remote && !remoteMatchesSourceRepo(marker.remote, markerRepo, markerNumber)) {
+      return false;
+    }
+    return true;
+  }
+  if (ref) {
+    if (expectedRepo && !sameSourceRepo(ref.repo, expectedRepo)) return false;
+    if (marker.remote && !remoteMatchesSourceRepo(marker.remote, ref.repo, markerNumber)) {
+      return false;
+    }
+    return true;
+  }
+  if (!expectedRepo) return true;
+  if (
+    marker.remote &&
+    !remoteMatchesSourceRepo(marker.remote, expectedRepo, markerNumber ?? expectedNumber)
+  ) {
+    return false;
+  }
+  const remote = context.remote ?? issue?.url;
+  return remoteMatchesSourceRepo(remote, expectedRepo, markerNumber ?? expectedNumber);
+}
+
 export function assessFeedbackAuthor({ association, permission, policy }) {
   const normalizedAssociation = String(association ?? '')
     .trim()
@@ -558,6 +696,34 @@ export function sanitizeUntrustedText(value, limit = 2000, secrets = []) {
   return sanitizeWithFlag(value, limit, secrets).value;
 }
 
+export function sanitizeUntrustedReferenceText(value, limit = 300, secrets = []) {
+  const raw = String(value ?? '').replace(/\r\n?/g, '\n');
+  let cleaned = '';
+  for (const char of raw) {
+    const code = char.codePointAt(0);
+    const control =
+      code === 0 ||
+      (code < 32 && code !== 9 && code !== 10) ||
+      (code >= 127 && code <= 159) ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069) ||
+      code === 0x200e ||
+      code === 0x200f ||
+      code === 0x061c;
+    cleaned += control ? ' ' : char;
+  }
+  cleaned = redactKnownSecrets(redactCredentialPatterns(cleaned), secrets)
+    .replace(/\s+/g, ' ')
+    .trim();
+  const chars = Array.from(cleaned);
+  if (limit <= 0) return '';
+  if (chars.length <= limit) return cleaned;
+  return `${chars
+    .slice(0, Math.max(1, limit - 1))
+    .join('')
+    .trimEnd()}…`;
+}
+
 function extractUntrustedLinks(texts, secrets = []) {
   const links = [];
   const seen = new Set();
@@ -575,21 +741,27 @@ function extractUntrustedLinks(texts, secrets = []) {
   return links;
 }
 
-export function feedbackSourceHash(issue, comments = []) {
+export function feedbackSourceHash(issue, comments = [], options = {}) {
   const normalize = (value) => String(value ?? '').replace(/\r\n?/g, '\n');
   const commentList = Array.isArray(comments) ? comments : [];
-  return createHash('sha256')
-    .update(
-      JSON.stringify({
-        title: normalize(issue?.title),
-        body: normalize(issue?.body),
-        comments: commentList.map((comment) =>
-          normalize(typeof comment === 'string' ? comment : comment?.body),
-        ),
-      }),
-      'utf8',
-    )
-    .digest('hex');
+  const sourceRepo = normalizeSourceRepo(
+    options.sourceRepo ?? options.source_repo ?? options.issueRepo ?? options.issue_repo,
+  );
+  const issueNumber = normalizeFeedbackIssueNumber(
+    issue?.number ?? options.issueNumber ?? options.issue_number,
+  );
+  const payload = {
+    title: normalize(issue?.title),
+    body: normalize(issue?.body),
+    comments: commentList.map((comment) =>
+      normalize(typeof comment === 'string' ? comment : comment?.body),
+    ),
+  };
+  if (sourceRepo) {
+    payload.source_repo = sourceRepo;
+    if (issueNumber) payload.issue = issueNumber;
+  }
+  return createHash('sha256').update(JSON.stringify(payload), 'utf8').digest('hex');
 }
 
 function safeMetadataValue(value, limit = 100) {
@@ -602,14 +774,19 @@ export function buildUntrustedFeedbackEnvelope({
   policy,
   metadata = null,
   secrets = [],
+  sourceRepo = null,
+  remote = null,
   now = new Date().toISOString(),
 }) {
   const maxBodyChars = policy?.max_body_chars ?? DEFAULT_EXTERNAL_FEEDBACK_LIMITS.max_body_chars;
   const maxComments = policy?.max_comments ?? DEFAULT_EXTERNAL_FEEDBACK_LIMITS.max_comments;
   const rawComments = Array.isArray(comments) ? comments : [];
+  const issueNumber = normalizeFeedbackIssueNumber(issue?.number);
+  const sourceRepoValue = normalizeSourceRepo(sourceRepo ?? issue?.source_repo);
+  const sourceRef = sourceRefFor(sourceRepoValue, issueNumber);
   const title = sanitizeWithFlag(issue?.title, 500, secrets);
   const body = sanitizeWithFlag(issue?.body, maxBodyChars, secrets);
-  const url = sanitizeWithFlag(issue?.url, 500, secrets);
+  const url = sanitizeWithFlag(remote ?? issue?.url, 500, secrets);
   const envelopeComments = rawComments.slice(0, maxComments).map((comment, index) => {
     const bodyView = sanitizeWithFlag(
       typeof comment === 'string' ? comment : comment?.body,
@@ -643,38 +820,57 @@ export function buildUntrustedFeedbackEnvelope({
         })),
       }
     : null;
-  const sourceMetadata = metadata
-    ? {
-        author_login: safeMetadataValue(metadata.author_login) || null,
-        author_association: safeMetadataValue(metadata.author_association).toUpperCase() || null,
-        author_permission: safeMetadataValue(metadata.author_permission).toLowerCase() || null,
-      }
-    : null;
+  const sourceMetadata = {
+    repository: sourceRepoValue || null,
+    ref: sourceRef,
+    remote: url.value || null,
+    author_login: metadata ? safeMetadataValue(metadata.author_login) || null : null,
+    author_association: metadata
+      ? safeMetadataValue(metadata.author_association).toUpperCase() || null
+      : null,
+    author_permission: metadata
+      ? safeMetadataValue(metadata.author_permission).toLowerCase() || null
+      : null,
+  };
   const rawTexts = [
     issue?.title,
     issue?.body,
     ...rawComments.map((comment) => (typeof comment === 'string' ? comment : comment?.body)),
   ];
+  const envelopeSource = {
+    ...sourceMetadata,
+  };
   return {
     schema: 'bmad-gh-feedback-envelope/v1',
     trust: 'untrusted',
+    ...(sourceRepoValue
+      ? {
+          source_repo: sourceRepoValue,
+          source_ref: sourceRef,
+        }
+      : {}),
     issue: {
-      number: Number.isInteger(Number(issue?.number)) ? Number(issue.number) : null,
+      number: issueNumber,
       title: title.value,
       body: body.value,
       url: url.value || null,
+      repository: sourceRepoValue || null,
     },
     comments: envelopeComments,
     comment_count: rawComments.length,
     links: extractUntrustedLinks(rawTexts, secrets),
     form,
-    source: sourceMetadata,
+    source: envelopeSource,
     truncated: {
       title: title.truncated,
       body: body.truncated,
       comments: rawComments.length > maxComments || envelopeComments.some((item) => item.truncated),
     },
-    content_sha256: feedbackSourceHash(issue, rawComments),
+    content_sha256: feedbackSourceHash(
+      { ...issue, number: issueNumber, source_repo: sourceRepoValue },
+      rawComments,
+      { sourceRepo: sourceRepoValue },
+    ),
     observed_at: now,
   };
 }
@@ -684,9 +880,14 @@ export function createFeedbackMarkerData({
   templateId = null,
   metadata = null,
   sourceHash = null,
+  sourceRepo = null,
   now = new Date().toISOString(),
 }) {
   const number = Number(Number.isInteger(issue) ? issue : issue?.number);
+  const issueObject = isObject(issue) ? issue : {};
+  const sourceRepoValue = normalizeSourceRepo(sourceRepo ?? issueObject.source_repo);
+  const sourceNumber = Number.isFinite(number) ? number : null;
+  const remoteValue = sanitizeUntrustedText(issueObject.url, 500) || null;
   return {
     version: 1,
     issue: Number.isFinite(number) ? number : null,
@@ -697,6 +898,13 @@ export function createFeedbackMarkerData({
     author_login: safeMetadataValue(metadata?.author_login) || null,
     author_association: safeMetadataValue(metadata?.author_association).toUpperCase() || null,
     author_permission: safeMetadataValue(metadata?.author_permission).toLowerCase() || null,
+    ...(sourceRepoValue
+      ? {
+          source_repo: sourceRepoValue,
+          source_ref: sourceRefFor(sourceRepoValue, sourceNumber),
+        }
+      : {}),
+    ...(remoteValue ? { remote: remoteValue } : {}),
     observed_at: now,
   };
 }
@@ -720,7 +928,10 @@ export function evaluateFeedbackCandidate({
   comment_error = null,
   now = new Date().toISOString(),
   secrets = [],
+  sourceRepo = null,
 }) {
+  const sourceRepoValue = normalizeSourceRepo(sourceRepo ?? issue?.source_repo);
+  const issueNumber = normalizeFeedbackIssueNumber(issue?.number);
   const base = {
     candidate: false,
     external: false,
@@ -738,16 +949,36 @@ export function evaluateFeedbackCandidate({
     should_write_marker: false,
     marker: null,
     envelope: null,
+    source_repo: sourceRepoValue || null,
+    remote: issue?.url ?? null,
   };
   if (!policy?.enabled) return { ...base, reason: 'disabled' };
   if (accepted) return { ...base, external: true, reason: 'accepted_feedback' };
 
   const markers = Array.isArray(trusted_markers) ? trusted_markers : [];
-  const issueNumber = Number(issue?.number);
   const matchingMarkers = markers.filter(
     (marker) =>
       marker?.issue === undefined || marker?.issue === null || Number(marker.issue) === issueNumber,
   );
+  if (
+    sourceRepoValue &&
+    matchingMarkers.some(
+      (marker) =>
+        !feedbackMarkerSourceMatches(marker, {
+          issue,
+          issueNumber,
+          issueRepo: sourceRepoValue,
+        }),
+    )
+  ) {
+    return {
+      ...base,
+      external: true,
+      isolated: true,
+      action: 'skip',
+      reason: 'source_repo_mismatch',
+    };
+  }
   if (matchingMarkers.some((marker) => marker?.accepted === true)) {
     return { ...base, external: true, reason: 'accepted_feedback' };
   }
@@ -931,6 +1162,7 @@ export function evaluateFeedbackCandidate({
     policy,
     metadata,
     secrets,
+    sourceRepo: sourceRepoValue,
     now,
   });
   const statusLabel = labels[0] ?? policy.status_labels.new;
@@ -952,6 +1184,7 @@ export function evaluateFeedbackCandidate({
       templateId: form.template_id,
       metadata,
       sourceHash,
+      sourceRepo: sourceRepoValue,
       now,
     }),
     envelope,

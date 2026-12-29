@@ -5890,7 +5890,7 @@ describe('autopilot CLI boundary', () => {
                 'view',
                 '213',
                 '--json',
-                'number,body,labels,comments,author',
+                'number,body,labels,comments,author,url',
                 '-R',
                 'acme/planning',
               ]),
@@ -15944,5 +15944,365 @@ describe('跨仓 Autopilot 生命周期与授权隔离', () => {
     );
     expect(fixture.readConfig().issues[0].state).toBe('CLOSED');
     expect(fixture.readConfig().tickets[0].tracker_status).toBe('done');
+  });
+});
+
+describe('跨仓外部反馈来源与隔离', () => {
+  const ISSUE_REPO = 'acme/planning';
+  const CODE_TOKEN = 'code-token-sentinel';
+  const ISSUE_TOKEN = 'issue-token-sentinel';
+  const BASE_ENV = {
+    GH_TOKEN: CODE_TOKEN,
+    TICKET_ISSUE_TOKEN: ISSUE_TOKEN,
+  };
+
+  it('records issueRepo source identity in cross-repo feedback markers and analysis candidates', () => {
+    const issueUrl = `https://github.com/${ISSUE_REPO}/issues/65`;
+    const feedbackIssue = openIssue(65, {
+      title: 'Cross repo feedback',
+      body: bugFormBody(),
+      author: { login: 'external-user' },
+      authorAssociation: 'NONE',
+      labels: [],
+      url: issueUrl,
+    });
+    const fixture = makeFixture({
+      storeRepo: ISSUE_REPO,
+      policyOverrides: {
+        mode: 'auto',
+        intake: typedIntake(),
+        external_feedback: feedbackPolicy(),
+      },
+      issues: [feedbackIssue],
+      tickets: [],
+    });
+    const result = fixture.run(['plan', '--now', NOW], BASE_ENV);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.warnings.some((warning) => warning.includes('reserved for Story 9.4'))).toBe(
+      false,
+    );
+    expect(result.json.external_feedback.source_repo).toBe(ISSUE_REPO);
+    expect(result.json.external_feedback.analysis_candidates).toContain(65);
+    const cfg = fixture.readConfig();
+    expect(cfg.tickets).toEqual([]);
+    const feedbackComment = cfg.issues[0].comments.find((comment) =>
+      comment.body.includes('bmad-gh-autopilot:feedback'),
+    );
+    expect(feedbackComment).toBeTruthy();
+    expect(markerData(feedbackComment.body, 'feedback')).toMatchObject({
+      issue: 65,
+      source_repo: ISSUE_REPO,
+      source_ref: `${ISSUE_REPO}#65`,
+      remote: issueUrl,
+    });
+    const issueWrites = cfg.calls.filter(
+      (call) =>
+        call.cmd === 'gh' && call.args[0] === 'issue' && ['edit', 'comment'].includes(call.args[1]),
+    );
+    expect(issueWrites.length).toBeGreaterThan(0);
+    for (const call of issueWrites) {
+      expect(call.args).toEqual(expect.arrayContaining(['-R', ISSUE_REPO]));
+      expect(call.ghToken).toBe(ISSUE_TOKEN);
+    }
+  });
+
+  it('blocks accepted feedback markers whose remote does not belong to issueRepo', () => {
+    const wrongUrl = 'https://github.com/acme/other/issues/210';
+    const issue = openIssue(210, {
+      title: 'Accepted feedback from wrong remote',
+      body: bugFormBody(),
+      author: { login: 'external-user' },
+      authorAssociation: 'NONE',
+      labels: [{ name: 'story' }],
+      url: wrongUrl,
+    });
+    issue.comments = [
+      botComment(
+        2100,
+        marker('feedback', {
+          version: 1,
+          issue: 210,
+          external: true,
+          accepted: true,
+          template_id: 'bug',
+        }),
+      ),
+    ];
+    const fixture = makeFixture({
+      storeRepo: ISSUE_REPO,
+      policyOverrides: {
+        mode: 'auto',
+        intake: typedIntake(),
+        external_feedback: feedbackPolicy(),
+      },
+      issues: [issue],
+      tickets: [],
+    });
+    const result = fixture.run(['plan', '--now', NOW], BASE_ENV);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.external_feedback.skipped).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ issue: 210, reason: 'source_repo_mismatch' }),
+      ]),
+    );
+    expect(fixture.readConfig().tickets).toEqual([]);
+
+    const guard = spawnSync(
+      process.execPath,
+      [FEEDBACK_GUARD, '--issue', '210', '--project-root', fixture.project],
+      {
+        cwd: fixture.project,
+        env: {
+          ...process.env,
+          PATH: [fixture.bin, process.env.PATH].join(delimiter),
+          FAKE_AUTOPILOT_CONFIG: fixture.cfgPath,
+          GITHUB_ACTIONS: 'true',
+          GH_TOKEN: CODE_TOKEN,
+          TICKET_ISSUE_TOKEN: ISSUE_TOKEN,
+        },
+        encoding: 'utf-8',
+      },
+    );
+    expect(guard.status, guard.stderr).toBe(2);
+    expect(JSON.parse(guard.stdout)).toMatchObject({
+      ok: false,
+      blocked: true,
+      issue: 210,
+      reason: 'source_repo_mismatch',
+    });
+    const guardCalls = fixture
+      .readConfig()
+      .calls.filter(
+        (call) =>
+          call.cmd === 'gh' &&
+          (call.args[0] === 'issue' || (call.args[0] === 'api' && call.args[1] === 'user')),
+      );
+    expect(guardCalls.length).toBeGreaterThan(0);
+    for (const call of guardCalls) expect(call.ghToken).toBe(ISSUE_TOKEN);
+    expect(guardCalls.some((call) => call.ghToken === CODE_TOKEN)).toBe(false);
+
+    const matchingIssue = openIssue(211, {
+      title: 'Accepted legacy feedback',
+      body: bugFormBody(),
+      author: { login: 'external-user' },
+      authorAssociation: 'NONE',
+      labels: [{ name: 'story' }],
+      url: `https://github.com/${ISSUE_REPO}/issues/211`,
+    });
+    matchingIssue.comments = [
+      botComment(
+        2110,
+        marker('feedback', {
+          version: 1,
+          issue: 211,
+          external: true,
+          accepted: true,
+          template_id: 'bug',
+        }),
+      ),
+    ];
+    const matchingFixture = makeFixture({
+      storeRepo: ISSUE_REPO,
+      policyOverrides: {
+        mode: 'auto',
+        intake: typedIntake(),
+        external_feedback: feedbackPolicy(),
+      },
+      issues: [matchingIssue],
+      tickets: [],
+    });
+    const allowed = spawnSync(
+      process.execPath,
+      [FEEDBACK_GUARD, '--issue', '211', '--project-root', matchingFixture.project],
+      {
+        cwd: matchingFixture.project,
+        env: {
+          ...process.env,
+          PATH: [matchingFixture.bin, process.env.PATH].join(delimiter),
+          FAKE_AUTOPILOT_CONFIG: matchingFixture.cfgPath,
+          GITHUB_ACTIONS: 'true',
+          GH_TOKEN: CODE_TOKEN,
+          TICKET_ISSUE_TOKEN: ISSUE_TOKEN,
+        },
+        encoding: 'utf-8',
+      },
+    );
+    expect(allowed.status, allowed.stderr).toBe(0);
+    expect(JSON.parse(allowed.stdout)).toMatchObject({
+      ok: true,
+      blocked: false,
+      issue: 211,
+    });
+  });
+
+  it('keeps local state when a cross-repo accepted source issue changes', () => {
+    const issueUrl = `https://github.com/${ISSUE_REPO}/issues/65`;
+    const issue = openIssue(65, {
+      title: 'Accepted cross-repo feedback',
+      body: bugFormBody(),
+      author: { login: 'external-user' },
+      authorAssociation: 'NONE',
+      labels: [{ name: 'story' }],
+      url: issueUrl,
+    });
+    issue.comments = [
+      botComment(
+        6500,
+        marker('feedback', {
+          version: 1,
+          issue: 65,
+          external: true,
+          accepted: true,
+          source_repo: ISSUE_REPO,
+          source_ref: `${ISSUE_REPO}#65`,
+          remote: issueUrl,
+          source_hash: 'a'.repeat(64),
+        }),
+      ),
+    ];
+    const fixture = makeFixture({
+      storeRepo: ISSUE_REPO,
+      policyOverrides: {
+        mode: 'auto',
+        intake: typedIntake(),
+        external_feedback: feedbackPolicy(),
+      },
+      issues: [issue],
+      tickets: [
+        {
+          ...readyRow(65, '1.1', { remote: issueUrl }),
+          tracker_status: 'backlog',
+          state: 'backlog',
+        },
+      ],
+    });
+    const result = fixture.run(['plan', '--now', NOW], BASE_ENV);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.lifecycle).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'external_feedback_change_conflict',
+          issue: 65,
+          action: 'warn_pause',
+        }),
+      ]),
+    );
+    expect(fixture.readConfig().tickets[0].tracker_status).toBe('backlog');
+    expect(fixture.readConfig().issues[0].labels.map((label) => label.name)).toContain(
+      'autopilot:paused',
+    );
+  });
+
+  it('pauses accepted cross-repo feedback when an acceptance marker belongs to another repository', () => {
+    const issueUrl = `https://github.com/${ISSUE_REPO}/issues/66`;
+    const issue = openIssue(66, {
+      title: 'Accepted cross-repo feedback with wrong acceptance marker',
+      body: bugFormBody(),
+      author: { login: 'external-user' },
+      authorAssociation: 'NONE',
+      labels: [{ name: 'story' }],
+      url: issueUrl,
+    });
+    issue.comments = [
+      botComment(
+        6600,
+        marker('feedback', {
+          version: 1,
+          issue: 66,
+          external: true,
+          accepted: true,
+          source_repo: ISSUE_REPO,
+          source_ref: `${ISSUE_REPO}#66`,
+          remote: issueUrl,
+        }),
+      ),
+      botComment(
+        6601,
+        `<!-- bmad-gh-feedback:accept ${JSON.stringify({
+          source_repo: 'acme/other',
+          source_ref: `${ISSUE_REPO}#66`,
+          source_issue: 66,
+          requested_type: 'bug',
+          source_hash: 'a'.repeat(64),
+        })} -->`,
+      ),
+    ];
+    const fixture = makeFixture({
+      storeRepo: ISSUE_REPO,
+      policyOverrides: {
+        mode: 'auto',
+        intake: typedIntake(),
+        external_feedback: feedbackPolicy(),
+      },
+      issues: [issue],
+      tickets: [
+        {
+          ...readyRow(66, '1.1', { remote: issueUrl }),
+          tracker_status: 'backlog',
+          state: 'backlog',
+        },
+      ],
+    });
+    const result = fixture.run(['plan', '--now', NOW], BASE_ENV);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.lifecycle).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'external_feedback_change_conflict',
+          issue: 66,
+          action: 'warn_pause',
+          reason: 'source_repo_mismatch',
+        }),
+      ]),
+    );
+    const cfg = fixture.readConfig();
+    expect(cfg.tickets[0].tracker_status).toBe('backlog');
+    expect(cfg.issues[0].labels.map((label) => label.name)).toContain('autopilot:paused');
+    const writes = cfg.calls.filter(
+      (call) =>
+        call.cmd === 'gh' && call.args[0] === 'issue' && ['edit', 'comment'].includes(call.args[1]),
+    );
+    expect(writes.length).toBeGreaterThan(0);
+    for (const call of writes) {
+      expect(call.args).toEqual(expect.arrayContaining(['-R', ISSUE_REPO]));
+      expect(call.ghToken).toBe(ISSUE_TOKEN);
+      expect(call.ghToken).not.toBe(CODE_TOKEN);
+    }
+
+    const guard = spawnSync(
+      process.execPath,
+      [FEEDBACK_GUARD, '--issue', '66', '--project-root', fixture.project],
+      {
+        cwd: fixture.project,
+        env: {
+          ...process.env,
+          PATH: [fixture.bin, process.env.PATH].join(delimiter),
+          FAKE_AUTOPILOT_CONFIG: fixture.cfgPath,
+          GITHUB_ACTIONS: 'true',
+          GH_TOKEN: CODE_TOKEN,
+          TICKET_ISSUE_TOKEN: ISSUE_TOKEN,
+        },
+        encoding: 'utf-8',
+      },
+    );
+    expect(guard.status, guard.stderr).toBe(2);
+    expect(JSON.parse(guard.stdout)).toMatchObject({
+      ok: false,
+      blocked: true,
+      issue: 66,
+      reason: 'source_repo_mismatch',
+    });
+
+    const consumed = fixture.run(
+      ['consume', '--now', NOW, '--issue', '66', '--run-id', 'run-66'],
+      BASE_ENV,
+    );
+    expect(consumed.status).toBe(1);
+    expect(consumed.json).toMatchObject({
+      status: 'blocked',
+      blocked_reason: 'source_repo_mismatch',
+      applied: false,
+    });
+    expect(fixture.readConfig().codexCalls ?? []).toEqual([]);
   });
 });
