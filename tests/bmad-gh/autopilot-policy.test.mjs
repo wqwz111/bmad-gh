@@ -181,6 +181,15 @@ function expectPolicyError(raw, pattern) {
 }
 
 describe('autopilot policy schema', () => {
+  it('rejects repository fields because repository identity comes from the shared ticket store', () => {
+    for (const field of ['repo', 'issue_repo', 'code_repo']) {
+      expectPolicyError(
+        { ...basePolicy(), [field]: 'acme/planning' },
+        new RegExp(`${field}.*unknown key`, 'i'),
+      );
+    }
+  });
+
   it('parses the template as observe without auto-merge and the repository policy as auto with auto-merge and DeepSeek peak-valley windows', () => {
     const loaded = loadPolicy(TEMPLATE, { projectRoot: REPO_ROOT });
     expect(loaded.policy.version).toBe(1);

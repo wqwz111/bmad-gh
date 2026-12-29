@@ -38,6 +38,8 @@ bmad-gh 复用 Sofia 的 GitHub Issues store，不另外维护 issue 映射表�
 
 改配置不会自动迁移旧 issue。已有工单的 `tracker_id`/`remote` 与新 `issueRepo` 不一致时，Story Sync、Content Sync 与 GitHub Ops 会 fail-closed。代码仓库的 Story Sync workflow 在跨仓模式下支持 `workflow_dispatch`（按 issue 或全量）、每小时 `schedule`（同仓配置会跳过）与经校验的 `repository_dispatch`；它从 `issueRepo` 读取 issue、从 `codeRepo` 获取 PR 合并证明并推送工单镜像。需要即时响应时，在 issue 仓库部署 `skills/bmad-gh-story-sync/assets/bmad-story-sync-bridge.yml` 提供的最小 relay；否则可在合并后手工运行 `bmad-gh-story-sync`、触发 `workflow_dispatch` 或等待定时同步。
 
+Autopilot 复用同一 `[tickets] repo` 解析 `issueRepo` 与当前 `codeRepo`，策略文件不重复配置仓库；每份 plan/consume 报告记录 `issue_repo`、`code_repo`、`same_repo` 与 `repository_boundary`。跨仓 issue 操作只使用 `TICKET_ISSUE_TOKEN`，代码、PR 与合并只使用代码仓库 `GH_TOKEN`/`AUTOPILOT_GITHUB_TOKEN`；事件仓库、工单 `remote` 或 token 身份不匹配时零写入并记录结构化 `skip_reason`。需要即时响应外部 issue 事件时，在 issue 仓库部署 `skills/bmad-gh-autopilot/assets/bmad-autopilot-bridge.yml` 的最小 relay；也可通过 `workflow_dispatch` 或 `schedule` 由代码仓库重新读取 live issue。
+
 旧版本使用单个 `github-issue-map.json` 保存每条 story 的 issue。Story Init 可以接管这种数据：先用 `--adopt-v2 <path> --dry-run` 预览，人工确认后去掉 `--dry-run` 执行；真正执行时会写入工单的 `tracker_id` 和 `remote`，并把旧 `status:*` 标签迁移到 Sofia store 的标签。这个接管模式只处理旧数据格式，不代表支持 BMAD v6。
 
 ## 同步脚本参数
@@ -63,9 +65,9 @@ CI 工作流会运行脚本副本，因此需要把 `_bmad/` 和 `_bmad/custom/t
 
 | 配置位置 | 名称 | 允许用途 | 禁止事项 |
 | --- | --- | --- | --- |
-| 代码仓库 Actions secret | `TICKET_ISSUE_TOKEN` | 仅外部 `issueRepo` 的 issue 读取/状态标签与 metadata；只在外部 mirror 步骤注入 | 不得授予 `codeRepo` 内容写权限；不得注入 checkout、提交、Codex 或模型；不得在外部 issue 场景用 `GITHUB_TOKEN` 代替 |
+| 代码仓库 Actions secret | `TICKET_ISSUE_TOKEN` | 仅外部 `issueRepo` 的 issue 读取/状态标签与 metadata；只注入 Story Sync mirror 与 Autopilot plan/consume 的 issue 调用 | 不得授予 `codeRepo` 内容写权限；不得注入 checkout、提交、Codex 或模型；不得在外部 issue 场景用 `GITHUB_TOKEN` 代替 |
 | 代码仓库 Actions secret（可选） | `TICKET_SYNC_DEPLOY_KEY` | 仅 `codeRepo` checkout 的 `ssh-key` 与受保护 `main` 推送 | 不得进入 issue 操作、报告、artifact、Codex 或模型 |
-| issue 仓库 Actions secret（可选桥接） | `TICKET_BRIDGE_TOKEN` | 仅向 `codeRepo` 发送 `repository_dispatch` | 不得读取 issue 仓库，不得 checkout 代码仓库或注入其他 job |
+| issue 仓库 Actions secret（可选桥接） | `TICKET_BRIDGE_TOKEN` | 仅向 `codeRepo` 发送 Story Sync 关闭事件或 Autopilot issue 事件的 `repository_dispatch` | 不得读取 issue 仓库，不得 checkout 代码仓库或注入其他 job |
 | issue 仓库 Actions variable（可选桥接） | `TICKET_BRIDGE_TARGET_REPO` | 指定 `codeRepo` 的 `[host/]owner/repo` | 不是凭据；必须通过格式校验 |
 
 外部 issue 场景下，脚本为 issue 调用与 code PR/推送调用分别构造最小 `gh` 环境，并剔除其他 token。GitHub Enterprise Server（主机名不是 `github.com` 且不以 `.ghe.com` 结尾）上，脚本会把所选的对应令牌映射为 `gh` 的 `GH_ENTERPRISE_TOKEN` 与 `GH_HOST`；GitHub.com 与 `*.ghe.com` 使用 `GH_TOKEN`。事件桥在非 `github.com` 主机上会把 `event_repo` 规范化为带主机形式，避免跨主机同名仓库混淆。GitHub Actions 中缺少 `TICKET_ISSUE_TOKEN` 时在首次 GitHub 调用前 fail-closed；本地手工运行可使用仓库范围 `gh` 登录，但代码仓库 `GITHUB_TOKEN`/`GH_TOKEN` 不会转发给外部 issue 仓库。
@@ -94,6 +96,7 @@ Story Build 外部交接参数为 `ownership=bmad-gh|caller` 与 `stop_after=cla
 ## Autopilot intake 与分支保护推送
 
 - **类型映射与分诊：** `_bmad/custom/gh-autopilot.toml` 的 `[intake.type_labels]` 将 `story`/`spike`/`bug` 叶子类型与 `epic` 容器类型映射到仓库标签别名；`[intake.triage]` 的 `mode = "opt_in"` 仅在 `intake.mode = "labeled"`、显式配置 `type_labels`、issue 带显式 opt-in 标签、仓库所有者（owner）/成员（member）作者关联与确定性规则恰好命中一条时补类型标签。`epic` 不会自动建立叶子工单，模板默认 `mode = "observe"` 不修改 issue。旧策略的 `require_labels` 与 `intake.mode` 语义保持不变。
+- **跨仓仓库边界与双仓权限：** Autopilot 的 issue 列表、标签、评论、租约、marker、命令、反馈接纳与关闭只写 `issueRepo`；worktree、分支、PR、PR 标签/评论、CI 与合并只写 `codeRepo`。跨仓 Actions 需要 `TICKET_ISSUE_TOKEN`，缺失时在首次 issue 仓库操作前 fail-closed；`AUTOPILOT_GITHUB_TOKEN` 只用于代码 push/PR，不能替代 issue token。GitHub Enterprise Server 上按 scope 映射 `GH_ENTERPRISE_TOKEN`/`GH_HOST`。`repository_dispatch` 只接受 `{kind, event_repo, issue, action}` 最小 payload，代码仓库重新读取 live issue；事件、`remote` 或 token 身份不匹配时零写入。跨仓 `/bmad` 高影响命令还要求在 `codeRepo` 具备 `write`/`maintain`/`admin`，无法查询权限时不租约、不运行 Codex、不改 issue。跨仓外部反馈 collect/analyze/writeback job 由 Story 9.4 接入，9.3 在跨仓配置下不触发该 job，避免以代码 token 访问 `issueRepo`。
 - **外部反馈入口：** `_bmad/custom/gh-autopilot.toml` 的 `[external_feedback]` 默认 `enabled = false`。启用前，维护者将 `skills/bmad-gh-feedback-intake/assets/issue-templates/*.yml` 复制到 `.github/ISSUE_TEMPLATE/`，创建 `status_labels` 中的 `feedback:new`、`feedback:proposed`、`feedback:needs-clarification`，并审阅 `author_associations`、`max_body_chars`、`max_comments`、`max_per_run`、`max_per_author_open` 与 `[[external_feedback.templates]]`。入口结合 `author_association`、collaborator 权限与配置表单结构判定来源，首次只写可信 feedback marker 与 `feedback:new`；`max_per_run` 限制每轮可执行的新反馈状态标签/marker 写入，被来源、正文、评论或作者限额跳过的候选不占该写入预算。标签不能单独授权，未接纳反馈即使被人工添加类型标签或移除状态标签也不会被旧 intake、triage、Autopilot 选择或 Story Build 消费；Story Build 在 claim 前运行 `feedback-guard.mjs`，对未接纳 marker、`feedback:*` 标签或表单+外部作者直接阻断。限额、GitHub 查询、限流或来源元数据查询失败时 fail-closed；`observe`/dry-run 零写入。
 - **共享反馈安装副本：** `skills/bmad-gh-feedback-intake/scripts/` 下的 `feedback-core.mjs`、`feedback-proposal.mjs`、`feedback-analysis.mjs`、`feedback-pipeline.mjs` 与 `feedback-acceptance.mjs` 由 Story Setup Autopilot 逐字节安装到 `.github/scripts/`，由安装流程与仓库测试校验源与安装副本一致；运行时使用安装副本。`feedback-core.mjs` 只实现非语义边界，`feedback-acceptance.mjs` 实现 `/bmad accept-feedback` 的非语义复核、审计、锁、独立 backlog/现有 epic 两阶段落地、标签/父子/blocked-by/milestone 镜像与接纳后变更检测，不调用模型。
 - **模型分析配置：** `[external_feedback.analysis]` 显式选择 `model_profile`（优先）或 `models.roles.feedback_analysis`，并配置 `max_attempts`、`timeout_seconds` 与 `max_output_chars`。启用外部反馈时，所选 profile 必须存在并定义 `api_key_env`，且该密钥环境变量不得与 `triage`/`plan`/`implement`/`review` 使用的 profile 重叠；否则 `--check` 与运行前解析 fail-closed。安装模板默认 `external_feedback.enabled = false`，提供使用 `EXTERNAL_FEEDBACK_API_KEY` 的 `feedback` profile；启用后由 `feedback-analyze` job 单独注入该密钥，plan、writeback、接纳与 consume 均不接收。

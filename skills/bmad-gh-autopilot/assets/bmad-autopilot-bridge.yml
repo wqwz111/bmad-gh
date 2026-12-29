@@ -1,0 +1,112 @@
+name: BMAD Autopilot Issue Bridge
+
+# Install this minimal relay in the independent issue repository, not in the code repository.
+# It sends one repository_dispatch to the code repository for issue lifecycle events.
+# Required in the issue repository: secret TICKET_BRIDGE_TOKEN (contents: write on the code repo)
+# and variable TICKET_BRIDGE_TARGET_REPO ([HOST/]OWNER/REPO). No code checkout or issue write occurs.
+# The code repository re-reads the live issue and never trusts payload state, body, or labels.
+
+on:
+  issues:
+    types: [opened, edited, labeled, unlabeled, reopened, closed, assigned, unassigned]
+  issue_comment:
+    types: [created]
+
+concurrency:
+  group: bmad-autopilot-bridge
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  dispatch:
+    if: github.event_name != 'issue_comment' || !github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send minimal Autopilot issue-event dispatch
+        env:
+          TICKET_BRIDGE_TOKEN: ${{ secrets.TICKET_BRIDGE_TOKEN }}
+          TICKET_BRIDGE_TARGET_REPO: ${{ vars.TICKET_BRIDGE_TARGET_REPO }}
+          EVENT_REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          EVENT_ACTION: ${{ github.event.action }}
+        run: |
+          node <<'NODE'
+          const { execFileSync } = require('node:child_process');
+
+          function fail(message) {
+            process.stderr.write(`::error::${message}\n`);
+            process.exit(1);
+          }
+
+          const safe = (value) => /^[A-Za-z0-9._-]+$/.test(value) && value !== '.' && value !== '..';
+          const splitRepo = (raw, allowHost) => {
+            const parts = String(raw || '').trim().split('/');
+            if ((!allowHost && parts.length !== 2) || parts.length < 2 || parts.length > 3 || parts.some((part) => !safe(part))) {
+              return null;
+            }
+            if (parts.length === 3) {
+              const host = parts[0].toLowerCase();
+              if (!/^[a-z0-9.-]+$/.test(host)) return null;
+              return { host, owner: parts[1], name: parts[2] };
+            }
+            return { host: '', owner: parts[0], name: parts[1] };
+          };
+
+          const token = String(process.env.TICKET_BRIDGE_TOKEN || '').trim();
+          const target = splitRepo(process.env.TICKET_BRIDGE_TARGET_REPO, true);
+          const eventRepo = String(process.env.EVENT_REPO || '').trim();
+          const eventParts = splitRepo(eventRepo, true);
+          const issue = String(process.env.ISSUE_NUMBER || '').trim();
+          const action = String(process.env.EVENT_ACTION || '').trim();
+          if (!token) fail('TICKET_BRIDGE_TOKEN is required in the issue repository.');
+          if (!target) fail('TICKET_BRIDGE_TARGET_REPO must use [HOST/]OWNER/REPO.');
+          if (!eventParts) fail('The issue repository identity is invalid.');
+          if (!/^\d+$/.test(issue) || Number(issue) <= 0) fail('The issue number is invalid.');
+          if (!/^[a-z_]+$/.test(action)) fail('The issue event action is invalid.');
+
+          let serverHost = '';
+          try {
+            const hostname = new URL(String(process.env.GITHUB_SERVER_URL || '')).hostname.toLowerCase();
+            if (hostname && hostname !== 'github.com') serverHost = hostname;
+          } catch {
+            serverHost = '';
+          }
+          const canonicalEventRepo =
+            eventParts.host || !serverHost
+              ? eventRepo
+              : `${serverHost}/${eventParts.owner}/${eventParts.name}`;
+          const body = JSON.stringify({
+            event_type: 'bmad-autopilot-issue-event',
+            client_payload: {
+              kind: 'autopilot-issue-event',
+              event_repo: canonicalEventRepo,
+              issue: Number(issue),
+              action,
+            },
+          });
+          const env = {};
+          for (const [key, value] of Object.entries(process.env)) {
+            if (!/(?:TOKEN|SECRET|KEY|PASSWORD)$/i.test(key)) env[key] = value;
+          }
+          delete env.GH_HOST;
+          delete env.GH_REPO;
+          const targetHost = target.host && target.host !== 'github.com' ? target.host : '';
+          if (targetHost && !targetHost.endsWith('.ghe.com')) {
+            env.GH_ENTERPRISE_TOKEN = token;
+            env.GH_HOST = targetHost;
+          } else {
+            env.GH_TOKEN = token;
+          }
+          const args = ['api'];
+          if (targetHost) args.push('--hostname', targetHost);
+          args.push('--method', 'POST', `repos/${target.owner}/${target.name}/dispatches`, '--input', '-');
+          try {
+            execFileSync('gh', args, { input: body, env, stdio: ['pipe', 'inherit', 'inherit'] });
+          } catch (error) {
+            const detail = String(error?.stderr || error?.message || 'gh api failed').replaceAll(token, '[REDACTED]');
+            process.stderr.write(`::error::${detail}\n`);
+            process.exit(1);
+          }
+          process.stdout.write(`Autopilot issue event dispatched to ${process.env.TICKET_BRIDGE_TARGET_REPO} for ${canonicalEventRepo}#${issue}.\n`);
+          NODE

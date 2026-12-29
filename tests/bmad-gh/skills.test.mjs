@@ -74,12 +74,13 @@ function consumeFailureStepScript(workflow) {
   return script.join('\n').replaceAll(matrixIssue, '3');
 }
 
-function runConsumeFailureStep(workflow, reportContent, existingComment = '') {
+function runConsumeFailureStep(workflow, reportContent, existingComment = '', extraEnv = {}) {
   const root = mkdtempSync(join(tmpdir(), 'bmad-autopilot-fallback-'));
   try {
     const bin = join(root, 'bin');
     const scriptPath = join(root, 'consume-failure.sh');
     const logPath = join(root, 'gh-calls.jsonl');
+    const authLogPath = join(root, 'gh-auth.jsonl');
     const reportPath = join(root, 'bmad-gh-autopilot-consume-3.json');
     mkdirSync(bin, { recursive: true });
     if (reportContent !== null) writeFileSync(reportPath, reportContent);
@@ -116,6 +117,10 @@ process.stdout.write(String(value) + '\n');
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify(args) + '\n');
+fs.appendFileSync(process.env.FAKE_GH_AUTH_LOG, JSON.stringify({
+  args,
+  env: Object.fromEntries(['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GH_HOST', 'TICKET_ISSUE_TOKEN'].map((name) => [name, process.env[name] || null])),
+}) + '\n');
 if (args[0] === 'label' && args[1] === 'list') {
   process.stdout.write('autopilot:failed\n');
 } else if (args[0] === 'issue' && args[1] === 'view') {
@@ -133,8 +138,10 @@ if (args[0] === 'label' && args[1] === 'list') {
         RUNNER_TEMP: root,
         ISSUE_NUMBER: '3',
         FAKE_GH_LOG: logPath,
+        FAKE_GH_AUTH_LOG: authLogPath,
         FAKE_EXISTING_COMMENT: existingComment,
         PATH: [bin, process.env.PATH].join(delimiter),
+        ...extraEnv,
       },
       encoding: 'utf-8',
     });
@@ -145,7 +152,14 @@ if (args[0] === 'label' && args[1] === 'list') {
           .filter(Boolean)
           .map((line) => JSON.parse(line))
       : [];
-    return { result, calls };
+    const authCalls = existsSync(authLogPath)
+      ? readFileSync(authLogPath, 'utf-8')
+          .trim()
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => JSON.parse(line))
+      : [];
+    return { result, calls, authCalls };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -200,14 +214,18 @@ function runGitAuthSelectionStep(workflow, name, remoteUrl) {
   }
 }
 
-function runBridgeDispatchStep(workflow, env = {}) {
+function runBridgeDispatchStep(
+  workflow,
+  env = {},
+  stepName = 'Send minimal closed-event dispatch',
+) {
   const root = mkdtempSync(join(tmpdir(), 'bmad-story-sync-bridge-'));
   try {
     const bin = join(root, 'bin');
     const scriptPath = join(root, 'bridge.sh');
     const logPath = join(root, 'gh-calls.jsonl');
     mkdirSync(bin, { recursive: true });
-    writeFileSync(scriptPath, stepRunScript(workflow, 'Send minimal closed-event dispatch'));
+    writeFileSync(scriptPath, stepRunScript(workflow, stepName));
     writeFileSync(
       join(bin, 'gh'),
       String.raw`#!/usr/bin/env node
@@ -1526,6 +1544,8 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       'schedule:',
       'cron:',
       'workflow_dispatch:',
+      'repository_dispatch:',
+      'types: [bmad-autopilot-issue-event]',
       `group: bmad-gh-autopilot-plan-${ghExpr('github.repository')}`,
       `group: bmad-gh-autopilot-consume-${ghExpr('github.repository')}-${ghExpr('matrix.issue')}`,
       'cancel-in-progress: false',
@@ -1777,6 +1797,43 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     );
     expect(blocked.result.status, blocked.result.stderr).toBe(0);
     expect(blocked.calls).toEqual([]);
+  });
+
+  it('routes cross-repo consume failure fallback through the issue token and issue repository', () => {
+    const result = runConsumeFailureStep(template, null, '', {
+      ISSUE_REPO: 'acme/planning',
+      SAME_REPO: 'false',
+      TICKET_ISSUE_TOKEN: 'issue-token-sentinel',
+      GH_TOKEN: 'code-token-sentinel',
+    });
+    expect(result.result.status, result.result.stderr).toBe(0);
+    const issueCalls = result.authCalls.filter((call) => ['issue', 'label'].includes(call.args[0]));
+    expect(issueCalls.length).toBeGreaterThan(0);
+    for (const call of issueCalls) {
+      expect(call.args).toEqual(expect.arrayContaining(['-R', 'acme/planning']));
+      expect(call.env.GH_TOKEN).toBe('issue-token-sentinel');
+      expect(call.env.GITHUB_TOKEN).toBeNull();
+      expect(call.env.TICKET_ISSUE_TOKEN).toBeNull();
+    }
+
+    const missingScope = runConsumeFailureStep(template, null, '', {
+      ISSUE_REPO: 'acme/planning',
+      SAME_REPO: '',
+      TICKET_ISSUE_TOKEN: 'issue-token-sentinel',
+      GH_TOKEN: 'code-token-sentinel',
+    });
+    expect(missingScope.result.status, missingScope.result.stderr).toBe(0);
+    expect(
+      missingScope.authCalls
+        .filter((call) => ['issue', 'label'].includes(call.args[0]))
+        .every(
+          (call) =>
+            call.args.includes('-R') &&
+            call.args.includes('acme/planning') &&
+            call.env.GH_TOKEN === 'issue-token-sentinel' &&
+            call.env.TICKET_ISSUE_TOKEN === null,
+        ),
+    ).toBe(true);
   });
 
   it('keeps runner context at step scope and avoids dynamic max-parallel expressions', () => {
@@ -2176,6 +2233,120 @@ printf '${tool} %s\\n' "$*" >> "$FAKE_TOOL_LOG"
       `AUTOPILOT_GITHUB_TOKEN: ${ghExpr('secrets.AUTOPILOT_GITHUB_TOKEN')}`,
     );
     expect(consumePart).toContain(`GH_TOKEN: ${ghExpr('github.token')}`);
+  });
+
+  it('routes cross-repo Autopilot issue tokens only to issue operations and keeps the bridge token out of code workflows', () => {
+    expect(template).not.toContain('TICKET_BRIDGE_TOKEN');
+    const [planPart, consumePart] = template.split(/^\s{2}consume:\s*$/m);
+    const planStep = workflowStepBlock(
+      planPart,
+      '- name: Plan, sync, commands, leases, and selection',
+    );
+    expect(planStep).toContain(`TICKET_ISSUE_TOKEN: ${ghExpr('secrets.TICKET_ISSUE_TOKEN')}`);
+    expect(planStep).not.toContain('AUTOPILOT_GITHUB_TOKEN');
+    expect(planStep).not.toMatch(/DEEPSEEK_API_KEY|OPENAI_API_KEY/);
+    expect(template).toContain(
+      `if .same_repo == true then "true" elif .same_repo == false then "false" else "" end`,
+    );
+    expect(template).not.toContain("SAME_REPO=$(jq -r '.same_repo // empty'");
+    expect(template).toContain(`[ "$ISSUE_REPO" = "$SERVER_HOST/$GITHUB_REPOSITORY" ]`);
+    expect(template).toContain('normalize_repo()');
+    expect(template).toContain(
+      `if [ "$FEEDBACK_ANALYSIS" = "true" ] && [ "$FEEDBACK_CANDIDATES" -gt 0 ] && [ "$SAME_REPO" = "true" ]; then`,
+    );
+
+    const consumeStep = workflowStepBlock(consumePart, '- name: Consume selected issue');
+    for (const token of ['GH_TOKEN', 'TICKET_ISSUE_TOKEN', 'AUTOPILOT_GITHUB_TOKEN']) {
+      expect(consumeStep).toContain(
+        `${token}: ${ghExpr(token === 'GH_TOKEN' ? 'github.token' : `secrets.${token}`)}`,
+      );
+    }
+    const recoveryStep = workflowStepBlock(
+      consumePart,
+      '- name: Recover dependency installation failure',
+    );
+    expect(recoveryStep).toContain(`TICKET_ISSUE_TOKEN: ${ghExpr('secrets.TICKET_ISSUE_TOKEN')}`);
+    expect(recoveryStep).not.toMatch(/DEEPSEEK_API_KEY|OPENAI_API_KEY|AUTOPILOT_GITHUB_TOKEN/);
+    const failureStep = workflowStepBlock(consumePart, '- name: Report consume failure');
+    expect(failureStep).toContain(`TICKET_ISSUE_TOKEN: ${ghExpr('secrets.TICKET_ISSUE_TOKEN')}`);
+    expect(failureStep).not.toMatch(/DEEPSEEK_API_KEY|OPENAI_API_KEY/);
+  });
+
+  it('ships a minimal Autopilot issue-event bridge without checkout, issue writes, or extra credentials', () => {
+    const bridge = readFileSync(join(autopilotRoot, 'assets/bmad-autopilot-bridge.yml'), 'utf-8');
+    for (const token of [
+      'name: BMAD Autopilot Issue Bridge',
+      'permissions: {}',
+      'issues:',
+      'types: [opened, edited, labeled, unlabeled, reopened, closed, assigned, unassigned]',
+      'issue_comment:',
+      'TICKET_BRIDGE_TOKEN',
+      'TICKET_BRIDGE_TARGET_REPO',
+      'bmad-autopilot-issue-event',
+      'Send minimal Autopilot issue-event dispatch',
+    ]) {
+      expect(bridge, token).toContain(token);
+    }
+    expect(bridge).not.toContain('actions/checkout');
+    expect(bridge).not.toMatch(/gh issue (?:edit|comment|close)/);
+    expect(bridge).not.toContain('TICKET_ISSUE_TOKEN');
+
+    const result = runBridgeDispatchStep(
+      bridge,
+      {
+        TICKET_BRIDGE_TOKEN: 'bridge-token-sentinel',
+        TICKET_BRIDGE_TARGET_REPO: 'acme/demo',
+        EVENT_REPO: 'acme/planning',
+        ISSUE_NUMBER: '3',
+        EVENT_ACTION: 'labeled',
+        GITHUB_SERVER_URL: 'https://github.com',
+      },
+      'Send minimal Autopilot issue-event dispatch',
+    );
+    expect(result.result.status, result.result.stderr).toBe(0);
+    expect(result.calls).toHaveLength(1);
+    expect(result.calls[0].args).toEqual(
+      expect.arrayContaining([
+        'api',
+        '--method',
+        'POST',
+        'repos/acme/demo/dispatches',
+        '--input',
+        '-',
+      ]),
+    );
+    expect(result.calls[0].secretEnv).toEqual({ GH_TOKEN: 'bridge-token-sentinel' });
+    expect(JSON.parse(result.calls[0].input)).toEqual({
+      event_type: 'bmad-autopilot-issue-event',
+      client_payload: {
+        kind: 'autopilot-issue-event',
+        event_repo: 'acme/planning',
+        issue: 3,
+        action: 'labeled',
+      },
+    });
+
+    const ghe = runBridgeDispatchStep(
+      bridge,
+      {
+        TICKET_BRIDGE_TOKEN: 'bridge-token-sentinel',
+        TICKET_BRIDGE_TARGET_REPO: 'ghe.example/acme/demo',
+        EVENT_REPO: 'acme/planning',
+        ISSUE_NUMBER: '3',
+        EVENT_ACTION: 'reopened',
+        GITHUB_SERVER_URL: 'https://ghe.example',
+      },
+      'Send minimal Autopilot issue-event dispatch',
+    );
+    expect(ghe.result.status, ghe.result.stderr).toBe(0);
+    expect(ghe.calls[0].args).toEqual(expect.arrayContaining(['--hostname', 'ghe.example']));
+    expect(ghe.calls[0].secretEnv).toEqual({
+      GH_ENTERPRISE_TOKEN: 'bridge-token-sentinel',
+      GH_HOST: 'ghe.example',
+    });
+    expect(JSON.parse(ghe.calls[0].input).client_payload.event_repo).toBe(
+      'ghe.example/acme/planning',
+    );
   });
 
   it('does not mutate issues from the observe-mode plan failure handler', () => {

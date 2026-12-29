@@ -1,4 +1,5 @@
 # bmad-gh Autopilot 一仓一策模板。
+# 策略只描述运行规则；issueRepo/codeRepo 由共享解析器读取 [tickets] repo 与当前代码检出，不在此重复配置。
 # 保守默认 observe 且 auto_merge = false：只生成可审计计划与同步，不修改 GitHub issue，不执行 consume，也不自动合并。
 # 维护者必须配置 GitHub Actions secret DEEPSEEK_API_KEY、确认 guardrails 并审阅 dry-run，
 # 再显式切换 mode 并按需开启 auto_merge，才会进入受控无人值守交付。
