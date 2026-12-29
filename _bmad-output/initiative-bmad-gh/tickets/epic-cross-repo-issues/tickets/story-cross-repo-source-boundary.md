@@ -13,7 +13,8 @@ hitl: true
 risk: high
 tracker_id: "62"
 remote: "https://github.com/wqwz111/bmad-gh/issues/62"
-tracker_status: backlog
+tracker_status: in-progress
+assignee: "wqwz111"
 ---
 
 # 跨仓 Issue 源抽象与手工交付闭环
