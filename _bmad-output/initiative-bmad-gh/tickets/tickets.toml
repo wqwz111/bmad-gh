@@ -62,3 +62,11 @@ description = "以可验证的维护者显式接纳动作事务性创建 refined
 covers = ["CAP-8"]
 okrs = ["OKR-8"]
 after = [{ epic = 7, needs = "模型驱动提案、去重与未接纳隔离契约" }]
+
+[[epic]]
+id = 9
+slug = "epic-cross-repo-issues"
+title = "独立仓库 Issue 源支持"
+description = "以统一配置解析、代码/issue 仓库边界、跨仓 PR 关闭与合并证明、Story Sync workflow/事件桥、Autopilot 生命周期与外部反馈复用，让 issue 可托管在独立 GitHub 仓库而代码、worktree、PR 与 CI 留在当前项目仓库。"
+covers = ["CAP-9"]
+okrs = ["OKR-9"]

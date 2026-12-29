@@ -1,0 +1,59 @@
+[[entry]]
+id = 1
+type = "story"
+title = "跨仓 Issue 源抽象与手工交付闭环"
+description = "建立统一的 issue 源配置与代码/issue 仓库边界，完成 Story Init、Story Build/Open PR、GitHub Ops、Story PR Check、手工 Story Sync 与内容同步的跨仓闭环，并保持默认本仓行为兼容。"
+verify = "用 fake gh/uv 与真实临时 Git 仓库/工单树验证同仓、显式跨仓、GHE 主机、remote 不匹配、错误仓库关闭引用、合并证明与默认本仓回归。"
+covers = ["E09-REQ-01", "E09-REQ-02", "E09-REQ-03", "E09-REQ-04", "E09-REQ-05", "E09-REQ-06", "E09-REQ-07", "E09-REQ-08", "E09-REQ-09", "E09-REQ-16"]
+okrs = ["OKR-9"]
+invariants = ["INV-2", "INV-5", "INV-7", "INV-10", "INV-11"]
+context = ["_bmad/custom/ticketing-store-config.toml", "skills/bmad-gh-story-context/SKILL.md", "skills/bmad-gh-github-ops/scripts/github-core.mjs", "skills/bmad-gh-github-ops/scripts/github-ops.mjs", "skills/bmad-gh-story-init/SKILL.md", "skills/bmad-gh-story-build/SKILL.md", "skills/bmad-gh-story-open-pr/SKILL.md", "skills/bmad-gh-story-sync/SKILL.md", "skills/bmad-gh-story-sync/scripts/sync-github-status.mjs", "skills/bmad-gh-story-sync-content/SKILL.md", "skills/bmad-gh-story-sync-content/scripts/sync-issue-content.mjs", "skills/bmad-gh-story-pr-check/SKILL.md", "skills/bmad-gh-story-pr-check/scripts/pr-check.mjs", "docs/architecture.md", "docs/reference/configuration.md", "docs/guides/ticket-tree.md", "docs/development/testing.md", "tests/bmad-gh/github-ops.test.mjs", "tests/bmad-gh/sync-github-status.test.mjs", "tests/bmad-gh/sync-issue-content.test.mjs", "tests/bmad-gh/skills.test.mjs"]
+after = []
+hitl = true
+risk = "high"
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "跨仓 Story Sync workflow 与最小事件桥"
+description = "让独立 issue 仓库的完成关闭可以通过代码仓库的 Story Sync workflow 可靠同步，同仓默认路径不变，跨仓路径使用显式令牌与最小事件桥。"
+verify = "用 fake gh 与 workflow 契约测试验证同仓 issues.closed、跨仓 workflow_dispatch/schedule、repository_dispatch 来源校验、最小事件载荷、issue/code token 路由与失败零写入。"
+covers = ["E09-REQ-10", "E09-REQ-14"]
+okrs = ["OKR-9"]
+invariants = ["INV-2", "INV-5", "INV-7", "INV-10", "INV-11", "INV-12"]
+context = ["skills/bmad-gh-story-sync/assets/bmad-story-sync.yml", ".github/workflows/bmad-story-sync.yml", ".github/scripts/bmad-story-sync.mjs", ".github/scripts/github-core.mjs", "skills/bmad-gh-story-sync/scripts/sync-github-status.mjs", "skills/bmad-gh-story-sync/SKILL.md", "skills/bmad-gh-story-setup-ci/SKILL.md", "skills/bmad-gh-github-ops/scripts/github-core.mjs", "docs/architecture.md", "docs/reference/configuration.md", "docs/guides/getting-started.md", "docs/development/testing.md", "tests/bmad-gh/skills.test.mjs", "tests/bmad-gh/sync-github-status.test.mjs", "tests/packaging.test.mjs"]
+after = [1]
+hitl = true
+risk = "high"
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "跨仓 Autopilot 生命周期与授权隔离"
+description = "让 Autopilot 在 issue 位于独立仓库时仍以当前代码仓库执行 worktree、PR、CI 与合并，并用 issue 仓库承载 intake、标签、评论、租约、命令、关闭与回写。"
+verify = "用 fake gh/uv/codex 与临时 Git/工单树验证跨仓 plan、claim、consume、auto-merge 关闭、外部事件桥、双仓授权、错误仓库/PR 拒绝及 token 不泄露。"
+covers = ["E09-REQ-11", "E09-REQ-12", "E09-REQ-13"]
+okrs = ["OKR-9"]
+invariants = ["INV-2", "INV-5", "INV-7", "INV-10", "INV-11", "INV-12"]
+context = ["skills/bmad-gh-autopilot/scripts/autopilot.mjs", ".github/scripts/bmad-gh-autopilot.mjs", "skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml", ".github/workflows/bmad-gh-autopilot.yml", "skills/bmad-gh-autopilot/assets/gh-autopilot.toml", "skills/bmad-gh-autopilot/SKILL.md", "skills/bmad-gh-story-setup-autopilot/SKILL.md", "skills/bmad-gh-story-context/SKILL.md", "skills/bmad-gh-github-ops/scripts/github-core.mjs", ".github/scripts/github-core.mjs", "docs/architecture.md", "docs/reference/configuration.md", "docs/reference/autopilot.md", "docs/guides/getting-started.md", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/skills.test.mjs"]
+after = [2]
+hitl = true
+risk = "high"
+refine = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "跨仓外部反馈与显式接纳闭环"
+description = "让既有外部反馈 Issue Forms、隔离模型分析、写回与显式接纳在独立 issue 仓库中复用同一契约，并在来源仓库与代码仓库之间保持状态、来源身份和 token 隔离。"
+verify = "用 fake gh、隔离模型与真实临时工单树验证跨仓外部反馈收集、分析、写回、/bmad accept-feedback、Story Init 不重复建 issue、旧 marker 兼容与无 GitHub token 进入分析上下文。"
+covers = ["E09-REQ-15", "E09-REQ-17"]
+okrs = ["OKR-9"]
+invariants = ["INV-2", "INV-5", "INV-7", "INV-8", "INV-9", "INV-10", "INV-11", "INV-12"]
+context = ["skills/bmad-gh-feedback-intake/SKILL.md", "skills/bmad-gh-feedback-intake/scripts/feedback-core.mjs", "skills/bmad-gh-feedback-intake/scripts/feedback-proposal.mjs", "skills/bmad-gh-feedback-intake/scripts/feedback-analysis.mjs", "skills/bmad-gh-feedback-intake/scripts/feedback-pipeline.mjs", "skills/bmad-gh-feedback-intake/scripts/feedback-acceptance.mjs", ".github/scripts/feedback-core.mjs", ".github/scripts/feedback-proposal.mjs", ".github/scripts/feedback-analysis.mjs", ".github/scripts/feedback-pipeline.mjs", ".github/scripts/feedback-acceptance.mjs", "skills/bmad-gh-autopilot/scripts/autopilot.mjs", ".github/scripts/bmad-gh-autopilot.mjs", "skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml", ".github/workflows/bmad-gh-autopilot.yml", "skills/bmad-gh-story-build/scripts/feedback-guard.mjs", "skills/bmad-gh-story-init/SKILL.md", "skills/bmad-gh-story-sync-content/scripts/sync-issue-content.mjs", "skills/bmad-gh-story-context/SKILL.md", "docs/architecture.md", "docs/reference/configuration.md", "docs/reference/autopilot.md", "docs/guides/ticket-tree.md", "docs/guides/getting-started.md", "docs/development/testing.md", "docs/development/review.md", "tests/bmad-gh/feedback-intake.test.mjs", "tests/bmad-gh/feedback-proposal.test.mjs", "tests/bmad-gh/feedback-pipeline.test.mjs", "tests/bmad-gh/feedback-acceptance.test.mjs", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/skills.test.mjs"]
+after = [3]
+hitl = true
+risk = "high"
+refine = true

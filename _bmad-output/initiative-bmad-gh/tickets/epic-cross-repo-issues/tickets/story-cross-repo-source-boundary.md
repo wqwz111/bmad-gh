@@ -1,10 +1,16 @@
 ---
-id: 4
+id: 1
 type: story
 title: "跨仓 Issue 源抽象与手工交付闭环"
-parent: epic-autopilot-intake
+parent: epic-cross-repo-issues
+covers: ["E09-REQ-01", "E09-REQ-02", "E09-REQ-03", "E09-REQ-04", "E09-REQ-05", "E09-REQ-06", "E09-REQ-07", "E09-REQ-08", "E09-REQ-09", "E09-REQ-16"]
+okrs: ["OKR-9"]
+invariants: ["INV-2", "INV-5", "INV-7", "INV-10", "INV-11"]
+context: ["_bmad/custom/ticketing-store-config.toml", "skills/bmad-gh-story-context/SKILL.md", "skills/bmad-gh-github-ops/scripts/github-core.mjs", "skills/bmad-gh-github-ops/scripts/github-ops.mjs", "skills/bmad-gh-story-init/SKILL.md", "skills/bmad-gh-story-build/SKILL.md", "skills/bmad-gh-story-open-pr/SKILL.md", "skills/bmad-gh-story-sync/SKILL.md", "skills/bmad-gh-story-sync/scripts/sync-github-status.mjs", "skills/bmad-gh-story-sync-content/SKILL.md", "skills/bmad-gh-story-sync-content/scripts/sync-issue-content.mjs", "skills/bmad-gh-story-pr-check/SKILL.md", "skills/bmad-gh-story-pr-check/scripts/pr-check.mjs", "docs/architecture.md", "docs/reference/configuration.md", "docs/guides/ticket-tree.md", "docs/development/testing.md", "tests/bmad-gh/github-ops.test.mjs", "tests/bmad-gh/sync-github-status.test.mjs", "tests/bmad-gh/sync-issue-content.test.mjs", "tests/bmad-gh/skills.test.mjs"]
 after: []
-hitl: false
+refined: true
+hitl: true
+risk: high
 tracker_id: "62"
 remote: "https://github.com/wqwz111/bmad-gh/issues/62"
 tracker_status: backlog
@@ -57,16 +63,6 @@ Verify: 运行 `npm run check`、`npm test`、`uv run _bmad/method/scripts/ticke
 - guide — docs/guides/ticket-tree.md, 事实源与镜像的职责
 - testing — docs/development/testing.md, 自动化测试与真实边界
 - review — docs/development/review.md, 共享契约与安全改动
-- covers — **E09-REQ-01 — 配置默认与显式源：** WHEN `[tickets] repo` 为空，系统 shall 将 issue 源解析为当前代码仓库；WHEN 配置 `OWNER/REPO` 或 `HOST/OWNER/REPO`，系统 shall 使用规范化配置并让项目层覆盖 workspace 继承值；IF 配置非法或无法解析，THEN 系统 shall 在写入前 fail-closed。
-- covers — **E09-REQ-02 — 单源粒度：** 同一 BMAD 项目 shall 绑定一个 issue 源仓库；同一 initiative、epic 与工单树 shall 不混用多个 issue 仓库；不同 BMAD 项目或 workspace 子项目 shall 可以分别配置不同 issue 仓库。
-- covers — **E09-REQ-03 — 仓库职责路由：** WHEN 系统读取或写入 issue 标签、里程碑、评论、关系或 assignee，系统 shall 使用 `issueRepo`；WHEN 系统操作分支、worktree、PR、PR 标签、PR 评论、CI 或合并，系统 shall 使用 `codeRepo`；IF `--repo` 断言不匹配解析结果，THEN 系统 shall 拒绝操作。
-- covers — **E09-REQ-04 — Issue 身份与关系：** WHEN 系统解析工单或 issue 引用，系统 shall 以规范化仓库身份、`tracker_id` 与 `remote` 校验目标 issue；父子、blocked-by、milestone、assignee、类型/状态标签和 issue 评论 shall 只在 `issueRepo` 内建立；IF `remote` 或关系指向其他仓库，THEN 系统 shall fail-closed。
-- covers — **E09-REQ-05 — PR 关闭引用规则：** WHEN `issueRepo` 与 `codeRepo` 不同，Story Open PR 与 Autopilot shall 在 PR 正文写入带 `OWNER/REPO`（或主机限定）的关闭引用；WHEN 两者相同，系统 shall 继续使用 `Closes #N`；IF 关闭引用指向其他仓库或 PR 非同一代码仓库，THEN 系统 shall 忽略并报告。
-- covers — **E09-REQ-06 — 合并证明：** WHEN Story Sync 或 Autopilot 准备把工单写为 `done` 或关闭 issue，系统 shall 同时验证 `codeRepo` 中目标默认分支 PR 已合并、PR 属于可信任代码仓库且 `issueRepo` 中 issue 与关闭引用匹配；IF 只有手工关闭、无已合并 PR、PR 属于其他仓库或 head/分支不匹配，THEN 系统 shall 不写 `done` 并进入需要决定/失败状态。
-- covers — **E09-REQ-07 — 手工发布与内容闭环：** WHEN 用户执行 Story Init、Story Build、Story Open PR、GitHub Ops 或内容同步，各入口 shall 在 `issueRepo` 操作 issue 数据、在 `codeRepo` 操作 PR 与代码数据；IF 目标是已接纳外部反馈工单或已有 `tracker_id`，Story Init shall 不创建重复 issue，内容同步 shall 保留来源隔离和 `remote` 校验。
-- covers — **E09-REQ-08 — 手工/全量 Story Sync：** WHEN 用户运行全量或单 issue Story Sync，脚本 shall 从 `issueRepo` 读取状态和标签，从 `codeRepo` 获取 PR 合并证据并只更新本地镜像字段；WHEN `--event-repo` 不匹配 `issueRepo`，脚本 shall 跳过或返回明确错误；dry-run 与真实写回 shall 使用同一计划。
-- covers — **E09-REQ-09 — Story PR Check：** WHEN 用户在 story worktree 运行 PR Check，入口 shall 只查询 `codeRepo` 当前分支对应 PR、校验完整 head 并保留五态 CI 结果；IF PR 属于其他仓库、跨仓库、关闭或 head 不匹配，THEN 入口 shall 返回非零错误；输出 issue 引用 shall 带源仓库前缀。
-- covers — **E09-REQ-16 — 向后兼容与迁移：** WHEN 默认 `repo` 为空或显式等于代码仓库，既有发布、同步、Autopilot、反馈与 workflow 行为 shall 不变；WHEN 维护者修改 issue 源仓库，系统 shall 不自动迁移或重映射旧 issue，并在发现 `remote` 不匹配时 fail-closed；旧数值外部反馈 marker 仅在 `remote` 匹配时继续有效。
 
 ## Notes
 
@@ -75,16 +71,3 @@ Verify: 运行 `npm run check`、`npm test`、`uv run _bmad/method/scripts/ticke
 - Decision (2026-12-29): 跨仓 PR 使用仓库限定关闭引用；合并证明同时绑定 `codeRepo` PR 与 `issueRepo` issue，避免相同编号误判。
 - Hitl: 维护者负责选择并确认外部 issue 仓库、检查 `gh` 双仓访问，并在存在旧工单时决定迁移范围。
 - Risk check (high): 评审必须额外验证仓库身份/remote 不匹配时的零写入、跨仓关闭引用与合并 PR 证据不会被同号 PR/issue 绕过。
-
-
-## Requirements
-
-Verify: 
-
-## References
-
-- parent — _bmad-output/initiative-bmad-gh/tickets/epic-autopilot-intake/epic-autopilot-intake.md
-
-## Notes
-
-- GitHub issue: https://github.com/wqwz111/bmad-gh/issues/62

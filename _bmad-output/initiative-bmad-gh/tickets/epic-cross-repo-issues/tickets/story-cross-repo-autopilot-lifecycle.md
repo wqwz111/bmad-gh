@@ -1,10 +1,16 @@
 ---
-id: 6
+id: 3
 type: story
 title: "跨仓 Autopilot 生命周期与授权隔离"
-parent: epic-autopilot-intake
-after: ["63"]
-hitl: false
+parent: epic-cross-repo-issues
+covers: ["E09-REQ-11", "E09-REQ-12", "E09-REQ-13"]
+okrs: ["OKR-9"]
+invariants: ["INV-2", "INV-5", "INV-7", "INV-10", "INV-11", "INV-12"]
+context: ["skills/bmad-gh-autopilot/scripts/autopilot.mjs", ".github/scripts/bmad-gh-autopilot.mjs", "skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml", ".github/workflows/bmad-gh-autopilot.yml", "skills/bmad-gh-autopilot/assets/gh-autopilot.toml", "skills/bmad-gh-autopilot/SKILL.md", "skills/bmad-gh-story-setup-autopilot/SKILL.md", "skills/bmad-gh-story-context/SKILL.md", "skills/bmad-gh-github-ops/scripts/github-core.mjs", ".github/scripts/github-core.mjs", "docs/architecture.md", "docs/reference/configuration.md", "docs/reference/autopilot.md", "docs/guides/getting-started.md", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/skills.test.mjs"]
+after: [2]
+refined: true
+hitl: true
+risk: high
 tracker_id: "64"
 remote: "https://github.com/wqwz111/bmad-gh/issues/64"
 tracker_status: backlog
@@ -48,9 +54,6 @@ Verify: 运行 `npm run check`、`npm test`、`node .github/scripts/bmad-gh-auto
 - reference — docs/reference/configuration.md, Autopilot intake 与 token 说明
 - architecture — docs/architecture.md, GitHub Actions 分工
 - guide — docs/guides/getting-started.md, 安装 Autopilot
-- covers — **E09-REQ-11 — Autopilot intake/plan：** WHEN Autopilot plan 选择或同步 issue，系统 shall 在 `issueRepo` 读取 issue、标签、评论、来源权限与租约，并在 `codeRepo` 评估 PR、CI、所有权与合并状态；策略文件 shall 不重复配置仓库；IF 事件仓库、配置仓库或 token 身份不匹配，THEN plan shall 零写入并记录结构化原因。
-- covers — **E09-REQ-12 — Autopilot consume/自动合并：** WHEN Autopilot consume 执行实现与交付，系统 shall 在 `codeRepo` 创建 worktree/分支/PR、运行 Codex 与合并，并在 `issueRepo` 更新标签、评论、租约、失败/成功 marker 与最终关闭；自动合并成功后同一 plan shall 显式关闭匹配 issue 并回写 `done`；跨仓库 PR shall 不进入所有权、重试或合并路径。
-- covers — **E09-REQ-13 — 双仓授权与权限：** WHEN issue 位于独立仓库，issue 作者关联与 collaborator 权限 shall 在 `issueRepo` 评估；任何触发代码执行、写本地工单、合并 PR 或接纳反馈的 `/bmad` 命令 shall 同时要求执行者在 `codeRepo` 具备 `write`、`maintain` 或 `admin` 权限；IF 任一权限无法验证，THEN 系统 shall fail-closed。
 
 ## Notes
 
@@ -59,16 +62,3 @@ Verify: 运行 `npm run check`、`npm test`、`node .github/scripts/bmad-gh-auto
 - Decision (2026-12-29): 代码执行与本地工单写入属于代码仓库高权限动作；actor 必须在 `issueRepo` 满足命令策略且在 `codeRepo` 具备 `write`、`maintain` 或 `admin`，任一不可验证即 fail-closed。
 - Hitl: 维护者配置 issue/code/Deploy/模型密钥、确认外部事件桥、为 actor 配置双仓权限并审阅 `observe` dry-run 后才切换自动模式。
 - Risk check (high): 评审必须额外验证跨仓 PR/同号 issue 不可混淆、双仓权限不能互相替代、issue token 不进入 Codex/model/artifact。
-
-
-## Requirements
-
-Verify: 
-
-## References
-
-- parent — _bmad-output/initiative-bmad-gh/tickets/epic-autopilot-intake/epic-autopilot-intake.md
-
-## Notes
-
-- GitHub issue: https://github.com/wqwz111/bmad-gh/issues/64
