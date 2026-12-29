@@ -13,7 +13,8 @@ hitl: true
 risk: high
 tracker_id: "63"
 remote: "https://github.com/wqwz111/bmad-gh/issues/63"
-tracker_status: backlog
+tracker_status: in-progress
+assignee: "wqwz111"
 ---
 
 # 跨仓 Story Sync workflow 与最小事件桥
