@@ -10,6 +10,7 @@ invariants: ["INV-2", "INV-5", "INV-7", "INV-8", "INV-9", "INV-10", "INV-11", "I
 sources: []
 companions: []
 after: []
+status: done
 refined: true
 risk: high
 ---
@@ -111,3 +112,7 @@ risk: high
 - Decision (2026-12-29): 跨仓权限按仓库拆分：issue 读写在 `issueRepo` 评估，任何会触发代码执行、写工单、合并 PR 或接纳反馈的命令还必须在 `codeRepo` 具备 `write`、`maintain` 或 `admin` 权限；无法验证时 fail-closed。
 - Decision (2026-12-29): 四个 story 按 S1 → S2 → S3 → S4 顺序交付并全部设 `hitl=true`，先完成共享解析、token 与测试夹具，再扩展 workflow、Autopilot 和外部反馈，避免同文件冲突与在维护者配置令牌前被自动消费。
 - Risk check (high): 实现评审必须额外核对 token 哨兵（`TICKET_ISSUE_TOKEN`/`TICKET_BRIDGE_TOKEN`/`TICKET_SYNC_DEPLOY_KEY`/`AUTOPILOT_GITHUB_TOKEN`/`GITHUB_TOKEN`/`EXTERNAL_FEEDBACK_API_KEY`）和跨仓库 `remote`/事件/关闭引用不匹配时的零写入行为。
+
+## Retrospective
+
+- 2026-12-29：Epic 收尾回顾见 [epic-cross-repo-issues-retro.md](epic-cross-repo-issues-retro.md)，判定 `accepted`；四个 story（#62–#65，PR #68–#71）已合并并完成。
