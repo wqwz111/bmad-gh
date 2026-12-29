@@ -18,28 +18,33 @@ import {
   evaluateCheckRollup,
   failedCiChecks,
   findProjectRoot,
+  formatIssueReference,
   frontmatterStringField,
   normalizeText,
   parseJson,
+  parsePullRequestUrl,
   parseRepo,
   readStoreConfig,
   remoteMatchesRepo,
+  repoReference,
   resolveCheckoutRepo,
-  resolveIssueRepo,
+  resolveRepositoryBoundary,
   runGh,
   runGit,
   runTickets,
+  sameResolvedRepo,
   sanitizeCiLink,
   sanitizeCommentBody,
   sha256Text,
   statusLabelsOn,
+  ticketRefCandidates,
   trackerStatusForIssue,
   validateRequestedRepo,
 } from './github-core.mjs';
 
 const ISSUE_FIELDS = 'number,title,state,stateReason,labels,assignees,url,updatedAt';
 const PR_FIELDS =
-  'number,url,state,isCrossRepository,headRepositoryOwner,headRefName,headRefOid,baseRefName,statusCheckRollup,title,updatedAt,isDraft';
+  'number,url,state,isCrossRepository,headRepository,headRepositoryOwner,headRefName,headRefOid,baseRefName,statusCheckRollup,title,updatedAt,isDraft';
 const ISSUE_NOT_FOUND =
   /could not resolve to an issue|issue (?:#?\d+ )?(?:not found|could not be found)|no issues? match/i;
 const PR_NOT_FOUND =
@@ -200,12 +205,28 @@ function issueSnapshot(issue) {
 function issueContext({ projectRootOption, cwd, requestedRepo }) {
   const projectRoot = projectRootOption ? resolve(projectRootOption) : findProjectRoot(cwd);
   const config = readStoreConfig(projectRoot);
-  const resolvedRepo = resolveIssueRepo(projectRoot, config, { cwd: projectRoot });
-  const repo = validateRequestedRepo(requestedRepo, resolvedRepo);
-  return { projectRoot, config, issueRepo: repo };
+  const boundary = resolveRepositoryBoundary(projectRoot, config, {
+    cwd: projectRoot,
+  });
+  const issueRepo = validateRequestedRepo(requestedRepo, boundary.issueRepo);
+  return {
+    projectRoot,
+    config,
+    boundary: { ...boundary, issueRepo },
+    issueRepo,
+    codeRepo: boundary.codeRepo,
+    sameRepo: boundary.sameRepo,
+  };
 }
 
-function ticketOrIssueNumber({ options, projectRoot, issueRepo, requireRemote = false }) {
+function ticketOrIssueNumber({
+  options,
+  projectRoot,
+  issueRepo,
+  codeRepo,
+  sameRepo: sameRepository = issueRepo === codeRepo,
+  requireRemote = false,
+}) {
   const ticket = options['--ticket'];
   const rawIssue = options['--issue'];
   if ((ticket && rawIssue) || (!ticket && !rawIssue)) {
@@ -231,7 +252,7 @@ function ticketOrIssueNumber({ options, projectRoot, issueRepo, requireRemote = 
       );
     }
   }
-  if (requireRemote && !remote) {
+  if ((requireRemote || !sameRepository) && !remote) {
     throw new CliError(
       'remote_missing',
       `Ticket ${ticket} has no local remote field; cannot verify the GitHub issue reference.`,
@@ -282,6 +303,8 @@ async function actionFindIssue(argv, state) {
     options,
     projectRoot: ctx.projectRoot,
     issueRepo: ctx.issueRepo,
+    codeRepo: ctx.codeRepo,
+    sameRepo: ctx.sameRepo,
   });
   const issue = fetchIssue(ctx.issueRepo, resolved.number, { cwd: state.cwd });
   return {
@@ -292,6 +315,9 @@ async function actionFindIssue(argv, state) {
       action: 'find-issue',
       dry_run: false,
       repo: ctx.issueRepo,
+      issue_repo: ctx.issueRepo,
+      code_repo: ctx.codeRepo,
+      same_repo: ctx.sameRepo,
       found: Boolean(issue),
       issue_number: resolved.number,
       ...(resolved.ticket ? { ticket: resolved.ticket } : {}),
@@ -314,6 +340,8 @@ async function actionEnsureIssueRef(argv, state) {
     options,
     projectRoot: ctx.projectRoot,
     issueRepo: ctx.issueRepo,
+    codeRepo: ctx.codeRepo,
+    sameRepo: ctx.sameRepo,
     requireRemote: true,
   });
   const issue = fetchIssue(ctx.issueRepo, resolved.number, { cwd: state.cwd });
@@ -334,6 +362,9 @@ async function actionEnsureIssueRef(argv, state) {
       action: 'ensure-issue-ref',
       dry_run: false,
       repo: ctx.issueRepo,
+      issue_repo: ctx.issueRepo,
+      code_repo: ctx.codeRepo,
+      same_repo: ctx.sameRepo,
       issue_number: resolved.number,
       ticket: resolved.ticket,
       issue: {
@@ -386,6 +417,8 @@ async function actionUpdateStatus(argv, state) {
     options,
     projectRoot: ctx.projectRoot,
     issueRepo: ctx.issueRepo,
+    codeRepo: ctx.codeRepo,
+    sameRepo: ctx.sameRepo,
   });
   const issue = fetchIssue(ctx.issueRepo, resolved.number, { cwd: state.cwd });
   if (!issue) {
@@ -455,6 +488,9 @@ async function actionUpdateStatus(argv, state) {
     executed: false,
     changed,
     repo: ctx.issueRepo,
+    issue_repo: ctx.issueRepo,
+    code_repo: ctx.codeRepo,
+    same_repo: ctx.sameRepo,
     issue: {
       number: Number(issue.number),
       url: sanitizeCiLink(issue.url),
@@ -495,10 +531,36 @@ function validatePr({ pr, checkout, branch, expectedHead }) {
     throw new CliError('pr_not_open', `PR #${pr?.number} is ${pr?.state ?? 'not open'}.`);
   }
   const headOwner = pr?.headRepositoryOwner?.login ?? pr?.headRepositoryOwner?.name ?? '';
-  if (
-    pr?.isCrossRepository !== false ||
-    String(headOwner).toLowerCase() !== checkout.owner.toLowerCase()
-  ) {
+  if (pr?.isCrossRepository !== false) {
+    throw new CliError(
+      'pr_repo_mismatch',
+      `PR #${pr?.number} does not belong to ${checkout.repo}.`,
+    );
+  }
+  const checkoutHost = checkout.host || 'github.com';
+  if (pr?.url) {
+    const parsedUrl = parsePullRequestUrl(pr.url);
+    if (
+      !parsedUrl ||
+      parsedUrl.host.toLowerCase() !== checkoutHost.toLowerCase() ||
+      parsedUrl.owner.toLowerCase() !== checkout.owner.toLowerCase() ||
+      parsedUrl.name.toLowerCase() !== checkout.name.toLowerCase()
+    ) {
+      throw new CliError(
+        'pr_repo_mismatch',
+        `PR #${pr?.number} URL ${pr.url} does not belong to ${checkout.repo}.`,
+      );
+    }
+  }
+  const headRepository = pr?.headRepository?.nameWithOwner;
+  if (headRepository) {
+    if (!sameResolvedRepo(headRepository, checkout.repo, { defaultHost: checkoutHost })) {
+      throw new CliError(
+        'pr_repo_mismatch',
+        `PR #${pr?.number} head repository ${headRepository} does not match ${checkout.repo}.`,
+      );
+    }
+  } else if (String(headOwner).toLowerCase() !== checkout.owner.toLowerCase()) {
     throw new CliError(
       'pr_repo_mismatch',
       `PR #${pr?.number} does not belong to ${checkout.repo}.`,
@@ -528,6 +590,84 @@ function gitContext(cwd) {
   } catch {
     throw new CliError('not_git_repo', `No Git checkout found at ${resolve(cwd)}.`);
   }
+}
+
+function prRepositoryBoundary({ gitCwd, checkout, projectRootOption }) {
+  let projectRoot = projectRootOption ? resolve(projectRootOption) : null;
+  if (!projectRoot) {
+    try {
+      projectRoot = findProjectRoot(gitCwd);
+    } catch {
+      projectRoot = null;
+    }
+  }
+  if (projectRoot) {
+    const config = readStoreConfig(projectRoot);
+    if (config.store === 'github') {
+      const boundary = resolveRepositoryBoundary(projectRoot, config, {
+        checkout,
+        cwd: gitCwd,
+      });
+      return { projectRoot, config, ...boundary };
+    }
+  }
+  const codeRepo = repoReference(checkout.repo);
+  return {
+    projectRoot,
+    config: null,
+    codeRepo,
+    issueRepo: codeRepo,
+    issueRepoQualified: codeRepo,
+    sameRepo: true,
+    issuePrefix: '',
+    defaultBranch: checkout.defaultBranch || 'main',
+  };
+}
+
+function resolveBranchIssueReference({ projectRoot, branch, boundary, cwd }) {
+  if (!projectRoot || !boundary || !branch?.startsWith('story/')) return null;
+  for (const candidate of ticketRefCandidates(branch)) {
+    let row;
+    try {
+      row = runTickets(projectRoot, ['find', candidate], { cwd });
+    } catch {
+      continue;
+    }
+    if (!row?.tracker_id) continue;
+    const fileStem = String(row.file ?? '').replace(/\.md$/i, '');
+    if (row.ref !== candidate && fileStem !== candidate) continue;
+    const number = positiveInt(row.tracker_id, 'tracker_id');
+    let remote = '';
+    if (row.story_file) {
+      try {
+        remote = frontmatterStringField(readFileSync(row.story_file, 'utf-8'), 'remote');
+      } catch (error) {
+        throw new CliError(
+          'ticket_file_unreadable',
+          `Could not read ticket file ${row.story_file}: ${error.message}`,
+        );
+      }
+    }
+    if (remote && !remoteMatchesRepo(remote, boundary.issueRepo, number)) {
+      throw new CliError(
+        'remote_repo_mismatch',
+        `Ticket ${row.ref ?? candidate} remote ${remote} does not match the configured issue repo ${boundary.issueRepo}.`,
+        { details: { ticket: row.ref ?? candidate, remote, repo: boundary.issueRepo } },
+      );
+    }
+    if (!remote && !boundary.sameRepo) {
+      throw new CliError(
+        'remote_missing',
+        `Ticket ${row.ref ?? candidate} has no local remote field; cannot verify the GitHub issue reference.`,
+      );
+    }
+    return {
+      ref: row.ref ?? candidate,
+      number,
+      issue_ref: formatIssueReference(number, { issueRepo: boundary.issueRepo }),
+    };
+  }
+  return null;
 }
 
 async function actionPrChecks(argv, state) {
@@ -564,7 +704,13 @@ async function actionPrChecks(argv, state) {
   }
   const gitCwd = options['--project-root'] ? resolve(options['--project-root']) : state.cwd;
   const checkout = resolveCheckoutRepo({ cwd: gitCwd, timeoutMs: 15_000 });
-  const repo = validateRequestedRepo(options['--repo'], checkout.repo);
+  const boundary = prRepositoryBoundary({
+    gitCwd,
+    checkout,
+    projectRootOption: options['--project-root'],
+  });
+  const repo = validateRequestedRepo(options['--repo'], boundary.codeRepo);
+  const prCheckout = { ...checkout, repo };
   const local = gitContext(gitCwd);
   let expectedHead;
   if (options['--expected-head'] !== undefined) {
@@ -582,7 +728,7 @@ async function actionPrChecks(argv, state) {
   const fetchCurrent = () => {
     const pr = fetchPr(repo, target, { cwd: local.root, timeoutMs: 15_000 });
     if (!pr) throw new CliError('pr_not_found', `PR ${target} was not found in ${repo}.`);
-    validatePr({ pr, checkout, branch, expectedHead });
+    validatePr({ pr, checkout: prCheckout, branch, expectedHead });
     return pr;
   };
   let pr = fetchCurrent();
@@ -611,7 +757,28 @@ async function actionPrChecks(argv, state) {
     waitedSeconds,
     checkContexts,
   });
-  return { exitCode: 0, report };
+  const issueReference = resolveBranchIssueReference({
+    projectRoot: boundary.projectRoot,
+    branch: branch ?? report.branch,
+    boundary,
+    cwd: local.root,
+  });
+  return {
+    exitCode: 0,
+    report: {
+      ...report,
+      code_repo: boundary.codeRepo,
+      issue_repo: boundary.issueRepo,
+      same_repo: boundary.sameRepo,
+      ...(issueReference
+        ? {
+            issue_ref: issueReference.issue_ref,
+            ticket_ref: issueReference.ref,
+            issue_number: issueReference.number,
+          }
+        : {}),
+    },
+  };
 }
 
 function readCommentBody(options, state) {
@@ -667,6 +834,9 @@ async function actionComment(argv, state) {
     const plan = {
       target_type: 'issue',
       repo: ctx.issueRepo,
+      issue_repo: ctx.issueRepo,
+      code_repo: ctx.codeRepo,
+      same_repo: ctx.sameRepo,
       number,
       target_url: sanitizeCiLink(issue.url),
       expected_head: null,
@@ -681,6 +851,10 @@ async function actionComment(argv, state) {
       dry_run: dryRun,
       executed: false,
       plan,
+      repo: ctx.issueRepo,
+      issue_repo: ctx.issueRepo,
+      code_repo: ctx.codeRepo,
+      same_repo: ctx.sameRepo,
     };
     if (dryRun) return { exitCode: 0, report };
     const fresh = fetchIssue(ctx.issueRepo, number, { cwd: state.cwd });
@@ -706,18 +880,27 @@ async function actionComment(argv, state) {
   const number = positiveInt(prRaw, '--pr');
   const gitCwd = options['--project-root'] ? resolve(options['--project-root']) : state.cwd;
   const checkout = resolveCheckoutRepo({ cwd: gitCwd });
-  const repo = validateRequestedRepo(options['--repo'], checkout.repo);
+  const boundary = prRepositoryBoundary({
+    gitCwd,
+    checkout,
+    projectRootOption: options['--project-root'],
+  });
+  const repo = validateRequestedRepo(options['--repo'], boundary.codeRepo);
+  const prCheckout = { ...checkout, repo };
   const local = gitContext(gitCwd);
   const fetchCurrent = () => {
     const pr = fetchPr(repo, number, { cwd: local.root });
     if (!pr) throw new CliError('pr_not_found', `PR #${number} was not found in ${repo}.`);
-    validatePr({ pr, checkout, branch: null, expectedHead });
+    validatePr({ pr, checkout: prCheckout, branch: null, expectedHead });
     return pr;
   };
   const pr = fetchCurrent();
   const plan = {
     target_type: 'pr',
     repo,
+    code_repo: boundary.codeRepo,
+    issue_repo: boundary.issueRepo,
+    same_repo: boundary.sameRepo,
     number,
     target_url: sanitizeCiLink(pr.url),
     expected_head: expectedHead,
@@ -732,6 +915,10 @@ async function actionComment(argv, state) {
     dry_run: dryRun,
     executed: false,
     plan,
+    repo,
+    code_repo: boundary.codeRepo,
+    issue_repo: boundary.issueRepo,
+    same_repo: boundary.sameRepo,
   };
   if (dryRun) return { exitCode: 0, report };
   fetchCurrent();

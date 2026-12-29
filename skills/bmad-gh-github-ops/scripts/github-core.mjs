@@ -149,13 +149,46 @@ export function storeConfigFrom(toml) {
   };
 }
 
+function mergeConfigObjects(base, over) {
+  const out = { ...base };
+  for (const [key, value] of Object.entries(over ?? {})) {
+    const both =
+      value &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      out[key] &&
+      typeof out[key] === 'object' &&
+      !Array.isArray(out[key]);
+    out[key] = both ? mergeConfigObjects(out[key], value) : value;
+  }
+  return out;
+}
+
+export function mergeStoreConfigLayers(layers = []) {
+  let tickets = {};
+  for (const layer of layers ?? []) {
+    const table = layer?.tickets;
+    if (table && typeof table === 'object' && !Array.isArray(table)) {
+      tickets = mergeConfigObjects(tickets, table);
+    }
+  }
+  return storeConfigFrom({ tickets });
+}
+
 export function parseRepo(repo) {
-  const parts = String(repo ?? '')
-    .trim()
-    .split('/');
+  const text = String(repo ?? '').trim();
+  if (!text || /[\s@]/.test(text) || text.includes('://')) return null;
+  const parts = text.split('/');
   if (parts.length < 2 || parts.length > 3 || parts.some((part) => !part)) return null;
   const [name, owner, host = ''] = parts.reverse();
+  const safeSegment = (value) => /^[A-Za-z0-9._-]+$/.test(value) && value !== '.' && value !== '..';
+  if (!safeSegment(owner) || !safeSegment(name)) return null;
+  if (host && (!/^[A-Za-z0-9.-]+$/.test(host) || host === '.' || host === '..')) return null;
   return { host, owner, name };
+}
+
+function effectiveHost(host, defaultHost = 'github.com') {
+  return String(host || defaultHost).toLowerCase();
 }
 
 export function sameRepo(a, b) {
@@ -169,11 +202,24 @@ export function sameRepo(a, b) {
   );
 }
 
-export function repoMatchesResolved(requested, resolved) {
+export function sameResolvedRepo(a, b, { defaultHost = 'github.com' } = {}) {
+  const [x, y] = [parseRepo(a), parseRepo(b)];
+  if (!x || !y) return false;
+  const sameHost = effectiveHost(x.host, defaultHost) === effectiveHost(y.host, defaultHost);
+  return (
+    sameHost &&
+    x.owner.toLowerCase() === y.owner.toLowerCase() &&
+    x.name.toLowerCase() === y.name.toLowerCase()
+  );
+}
+
+export function repoMatchesResolved(requested, resolved, { defaultHost = 'github.com' } = {}) {
   const [requestedRepo, resolvedRepo] = [parseRepo(requested), parseRepo(resolved)];
   if (!requestedRepo || !resolvedRepo || !sameRepo(requested, resolved)) return false;
   if (!requestedRepo.host) return true;
-  if (!resolvedRepo.host) return requestedRepo.host.toLowerCase() === 'github.com';
+  if (!resolvedRepo.host) {
+    return requestedRepo.host.toLowerCase() === effectiveHost(defaultHost);
+  }
   return requestedRepo.host.toLowerCase() === resolvedRepo.host.toLowerCase();
 }
 
@@ -181,6 +227,25 @@ export function canonicalRepo(repo) {
   const parsed = parseRepo(repo);
   if (!parsed) return String(repo ?? '').trim();
   return `${parsed.host ? `${parsed.host}/` : ''}${parsed.owner}/${parsed.name}`;
+}
+
+export function repoReference(repo, { defaultHost = 'github.com' } = {}) {
+  const parsed = parseRepo(repo);
+  if (!parsed) return String(repo ?? '').trim();
+  const host = effectiveHost(parsed.host, defaultHost);
+  const keepHost = parsed.host && host !== effectiveHost(defaultHost, 'github.com');
+  return `${keepHost ? `${host}/` : ''}${parsed.owner}/${parsed.name}`;
+}
+
+function repoDisplayReference(repo, codeRepo = '') {
+  const parsed = parseRepo(repo);
+  if (!parsed) return String(repo ?? '').trim();
+  const codeHost = effectiveHost(parseRepo(codeRepo)?.host);
+  const host = parsed.host ? parsed.host.toLowerCase() : '';
+  if (!host || (host === 'github.com' && codeHost === 'github.com')) {
+    return `${parsed.owner}/${parsed.name}`;
+  }
+  return `${host}/${parsed.owner}/${parsed.name}`;
 }
 
 export function repoKey(repo) {
@@ -195,6 +260,20 @@ export function parseIssueUrl(value) {
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
     const parts = url.pathname.split('/').filter(Boolean);
     if (parts.length < 4 || parts[2] !== 'issues') return null;
+    const number = Number(parts[3]);
+    if (!Number.isInteger(number) || number <= 0) return null;
+    return { host: url.hostname, owner: parts[0], name: parts[1], number, url: url.href };
+  } catch {
+    return null;
+  }
+}
+
+export function parsePullRequestUrl(value) {
+  try {
+    const url = new URL(String(value ?? '').trim());
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
+    const parts = url.pathname.split('/').filter(Boolean);
+    if (parts.length < 4 || parts[2] !== 'pull') return null;
     const number = Number(parts[3]);
     if (!Number.isInteger(number) || number <= 0) return null;
     return { host: url.hostname, owner: parts[0], name: parts[1], number, url: url.href };
@@ -581,22 +660,14 @@ sys.path.insert(0, str(root / "_bmad" / "scripts"))
 from config_utils import find_bmad_roots
 
 
-def merge(base, over):
-    out = dict(base)
-    for key, value in over.items():
-        both = isinstance(value, dict) and isinstance(out.get(key), dict)
-        out[key] = merge(out[key], value) if both else value
-    return out
-
-
-tickets = {}
+layers = []
 for folder in find_bmad_roots(root) or (root,):
     path = folder / "_bmad" / "custom" / "ticketing-store-config.toml"
     if path.is_file():
         table = tomllib.loads(path.read_text(encoding="utf-8-sig")).get("tickets", {})
         if isinstance(table, dict):
-            tickets = merge(tickets, table)
-print(json.dumps({"tickets": tickets}, default=str))
+            layers.append({"tickets": table})
+print(json.dumps({"layers": layers}, default=str))
 `;
 
 export function readStoreConfig(projectRoot, options = {}) {
@@ -605,7 +676,9 @@ export function readStoreConfig(projectRoot, options = {}) {
     cwd: projectRoot,
     ...options,
   });
-  return storeConfigFrom(parseJson(out, 'ticketing-store-config.toml'));
+  const parsed = parseJson(out, 'ticketing-store-config.toml');
+  if (Array.isArray(parsed?.layers)) return mergeStoreConfigLayers(parsed.layers);
+  return storeConfigFrom(parsed);
 }
 
 export function resolveOutputFolder(projectRoot, options = {}) {
@@ -663,15 +736,30 @@ export function resolveCheckoutRepo(options = {}) {
     const remote = runGit(['remote', 'get-url', 'origin'], { cwd }).trim();
     const parsed = parseGitRemoteUrl(remote);
     if (parsed) {
-      let defaultBranch = 'main';
+      let defaultBranch = '';
       try {
-        defaultBranch =
-          runGit(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { cwd })
-            .trim()
-            .replace(/^origin\//, '') || 'main';
+        defaultBranch = runGit(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { cwd })
+          .trim()
+          .replace(/^origin\//, '');
       } catch {
-        defaultBranch = 'main';
+        defaultBranch = '';
       }
+      if (!defaultBranch) {
+        try {
+          const data = parseJson(
+            runGh(['repo', 'view', '--json', 'defaultBranchRef'], {
+              ...options,
+              cwd,
+              timeoutMs: options.timeoutMs ?? 5000,
+            }),
+            'gh repo view',
+          );
+          defaultBranch = data.defaultBranchRef?.name || '';
+        } catch {
+          defaultBranch = '';
+        }
+      }
+      defaultBranch ||= 'main';
       return {
         repo: `${parsed.host ? `${parsed.host}/` : ''}${parsed.owner}/${parsed.name}`,
         host: parsed.host,
@@ -707,6 +795,20 @@ export function resolveCheckoutRepo(options = {}) {
   };
 }
 
+function normalizeConfiguredRepo(repo, checkoutHost = '') {
+  const parsed = parseRepo(repo);
+  if (!parsed) return null;
+  const codeHost = String(checkoutHost || '').toLowerCase();
+  if (parsed.host) {
+    const host = parsed.host.toLowerCase();
+    return `${host}/${parsed.owner}/${parsed.name}`;
+  }
+  if (codeHost && codeHost !== 'github.com') {
+    return `${codeHost}/${parsed.owner}/${parsed.name}`;
+  }
+  return `${parsed.owner}/${parsed.name}`;
+}
+
 export function resolveIssueRepo(projectRoot, config, options = {}) {
   if (config?.store !== 'github') {
     throw new CliError(
@@ -719,19 +821,72 @@ export function resolveIssueRepo(projectRoot, config, options = {}) {
     if (!parsed) {
       throw new CliError('invalid_repo', `Configured issue store repo ${config.repo} is invalid.`);
     }
-    if (!parsed.host) {
-      try {
-        const checkout = resolveCheckoutRepo({ ...options, cwd: projectRoot });
-        if (checkout.host) {
-          return canonicalRepo(`${checkout.host}/${parsed.owner}/${parsed.name}`);
-        }
-      } catch {
-        // An explicit hostless store repo remains usable when checkout discovery is unavailable.
-      }
+    if (parsed.host) {
+      return canonicalRepo(config.repo);
     }
-    return canonicalRepo(config.repo);
+    const checkout = resolveCheckoutRepo({
+      ...options,
+      cwd: options.cwd ?? projectRoot,
+    });
+    return normalizeConfiguredRepo(config.repo, checkout.host);
   }
-  return resolveCheckoutRepo({ ...options, cwd: projectRoot }).repo;
+  return resolveCheckoutRepo({ ...options, cwd: options.cwd ?? projectRoot }).repo;
+}
+
+export function resolveRepositoryBoundary(projectRoot, config, options = {}) {
+  const storeSupported = config?.store === 'github';
+  if (!storeSupported && !options.allowUnconfiguredStore) {
+    throw new CliError(
+      'unsupported_store',
+      `BMad ticketing store is ${JSON.stringify(config?.store ?? 'repo')}, expected "github".`,
+    );
+  }
+  let configured = null;
+  if (storeSupported && config.repo) {
+    configured = parseRepo(config.repo);
+    if (!configured) {
+      throw new CliError('invalid_repo', `Configured issue store repo ${config.repo} is invalid.`);
+    }
+  }
+  const checkout =
+    options.checkout ??
+    resolveCheckoutRepo({
+      ...options,
+      cwd: options.cwd ?? projectRoot,
+    });
+  const codeRepo = repoReference(checkout.repo);
+  if (!parseRepo(codeRepo)) {
+    throw new CliError(
+      'checkout_repo_unavailable',
+      `Could not resolve the checkout repository from ${checkout.repo}.`,
+    );
+  }
+  let issueRepo = codeRepo;
+  if (configured) {
+    issueRepo = normalizeConfiguredRepo(config.repo, checkout.host);
+  }
+  const issueParsed = parseRepo(issueRepo);
+  if (!issueParsed) {
+    throw new CliError('invalid_repo', `Resolved issue repository ${issueRepo} is invalid.`);
+  }
+  const same = sameResolvedRepo(codeRepo, issueRepo);
+  const sameHost = effectiveHost(parseRepo(codeRepo)?.host) === effectiveHost(issueParsed.host);
+  const issueRepoQualified = repoDisplayReference(issueRepo, codeRepo);
+  const issuePrefix = sameHost && !same ? `${issueParsed.owner}/${issueParsed.name}` : '';
+  const defaultBranch = checkout.defaultBranch || 'main';
+  return {
+    storeConfigured: storeSupported,
+    codeRepo,
+    issueRepo,
+    issueRepoQualified,
+    sameRepo: same,
+    issuePrefix,
+    closingReferenceSupported: sameHost,
+    repoFlag: `-R ${issueRepo}`,
+    defaultBranch,
+    code: parseRepo(codeRepo),
+    issue: issueParsed,
+  };
 }
 
 export function validateRequestedRepo(requested, resolved) {
@@ -745,6 +900,265 @@ export function validateRequestedRepo(requested, resolved) {
     });
   }
   return canonicalRepo(resolved);
+}
+
+export function ticketRefCandidates(branch) {
+  const value = String(branch ?? '').trim();
+  if (!value.startsWith('story/')) return [];
+  const key = value.slice('story/'.length);
+  if (!key) return [];
+  if (/^(?:story|spike|bug)-/.test(key)) return [key];
+  const dotted = /^(\d+)\.(\d+[a-z]?)(?:-|$)/i.exec(key);
+  if (dotted) return [`${dotted[1]}.${dotted[2]}`];
+  const legacy = /^(\d+)-(\d+[a-z]?)(?:-|$)/i.exec(key);
+  if (legacy) return [`${legacy[1]}.${legacy[2]}`, legacy[1]];
+  const bare = /^(\d+)(?:-|$)/.exec(key);
+  if (bare) return [bare[1]];
+  return [key];
+}
+
+export function formatIssueReference(issueNumber, { issueRepo } = {}) {
+  const number = Number(issueNumber);
+  if (!Number.isInteger(number) || number <= 0) {
+    throw new CliError(
+      'invalid_issue_number',
+      `Invalid issue number ${JSON.stringify(issueNumber)}.`,
+    );
+  }
+  const repo = repoReference(issueRepo);
+  if (!parseRepo(issueRepo)) {
+    throw new CliError('invalid_repo', `Invalid issue repository ${JSON.stringify(issueRepo)}.`);
+  }
+  return `${repo}#${number}`;
+}
+
+export function closingReferencePrefix({ issueRepo, codeRepo = issueRepo } = {}) {
+  const issueParsed = parseRepo(issueRepo);
+  const codeParsed = parseRepo(codeRepo);
+  if (!issueParsed || !codeParsed) {
+    throw new CliError(
+      'invalid_repo',
+      'A closing reference requires valid issueRepo and codeRepo values.',
+    );
+  }
+  const codeHost = effectiveHost(codeParsed.host);
+  const issueHost = issueParsed.host ? effectiveHost(issueParsed.host) : codeHost;
+  if (issueHost !== codeHost) {
+    throw new CliError(
+      'cross_host_closing_unsupported',
+      `GitHub closing keywords cannot close ${issueRepo} from ${codeRepo} across hosts.`,
+      { details: { issueRepo, codeRepo } },
+    );
+  }
+  if (
+    issueParsed.owner.toLowerCase() === codeParsed.owner.toLowerCase() &&
+    issueParsed.name.toLowerCase() === codeParsed.name.toLowerCase()
+  ) {
+    return '#';
+  }
+  return `${issueParsed.owner}/${issueParsed.name}#`;
+}
+
+export function formatClosingReference(issueNumber, { issueRepo, codeRepo = issueRepo } = {}) {
+  const number = Number(issueNumber);
+  if (!Number.isInteger(number) || number <= 0) {
+    throw new CliError(
+      'invalid_issue_number',
+      `Invalid issue number ${JSON.stringify(issueNumber)}.`,
+    );
+  }
+  const prefix = closingReferencePrefix({ issueRepo, codeRepo });
+  return `Closes ${prefix}${number}`;
+}
+
+export function parseClosingReferences(body, { issueRepo, codeRepo = issueRepo } = {}) {
+  const issueParsed = parseRepo(issueRepo);
+  const codeParsed = parseRepo(codeRepo);
+  if (!issueParsed || !codeParsed) {
+    throw new CliError(
+      'invalid_repo',
+      'Parsing closing references requires valid issueRepo and codeRepo values.',
+    );
+  }
+  const codeHost = effectiveHost(codeParsed.host);
+  const issueHost = issueParsed.host ? effectiveHost(issueParsed.host) : codeHost;
+  const same = sameResolvedRepo(issueRepo, codeRepo, { defaultHost: codeHost });
+  const targets = [];
+  const matches = new Set();
+  const mismatches = [];
+  const pattern =
+    /\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?:\s*:\s*|\s+)((?:[A-Za-z0-9._-]+\/){1,2}[A-Za-z0-9._-]+)?#(\d+)\b/gi;
+  for (const match of String(body ?? '').matchAll(pattern)) {
+    const reference = match[0].trim();
+    const qualifier = match[2] ?? '';
+    const number = Number(match[3]);
+    if (!Number.isInteger(number) || number <= 0) continue;
+    let repo = '';
+    let reason = '';
+    let matched = false;
+    if (!qualifier) {
+      repo = repoReference(codeRepo);
+      if (same) matched = true;
+      else reason = 'unqualified_reference_in_cross_repo_pr';
+    } else {
+      const parsedQualifier = parseRepo(qualifier);
+      if (!parsedQualifier) {
+        repo = qualifier;
+        reason = 'invalid_repository';
+      } else if (parsedQualifier.host) {
+        repo = `${parsedQualifier.host.toLowerCase()}/${parsedQualifier.owner}/${parsedQualifier.name}`;
+        reason = 'host_qualified_reference_unsupported';
+      } else {
+        repo = `${parsedQualifier.owner}/${parsedQualifier.name}`;
+        matched =
+          codeHost === issueHost &&
+          parsedQualifier.owner.toLowerCase() === issueParsed.owner.toLowerCase() &&
+          parsedQualifier.name.toLowerCase() === issueParsed.name.toLowerCase();
+        if (!matched) reason = 'closing_reference_repo_mismatch';
+      }
+    }
+    const target = {
+      number,
+      repo,
+      reference,
+      matched,
+      ...(reason ? { reason } : {}),
+    };
+    targets.push(target);
+    if (matched) matches.add(number);
+    else mismatches.push(target);
+  }
+  return { targets, matches: [...matches], mismatches };
+}
+
+function closingIssueRefs(pullRequest) {
+  const raw = pullRequest?.closingIssuesReferences;
+  if (Array.isArray(raw)) return raw;
+  if (Array.isArray(raw?.nodes)) return raw.nodes;
+  return null;
+}
+
+function closingIssueRefRepo(ref) {
+  const repository = ref?.repository;
+  if (repository?.nameWithOwner) return repository.nameWithOwner;
+  if (repository?.owner?.login && repository?.name) {
+    return `${repository.owner.login}/${repository.name}`;
+  }
+  if (ref?.url) {
+    const parsed = parseIssueUrl(ref.url);
+    if (parsed) {
+      return `${parsed.host === 'github.com' ? '' : `${parsed.host}/`}${parsed.owner}/${parsed.name}`;
+    }
+  }
+  return '';
+}
+
+export function verifyMergedPrProof({
+  issueNumber,
+  issueRepo,
+  codeRepo,
+  defaultBranch = 'main',
+  issueClose,
+  pullRequest,
+} = {}) {
+  const fail = (reason, details = {}) => ({ ok: false, reason, details });
+  const targetIssue = Number(issueNumber);
+  if (!Number.isInteger(targetIssue) || targetIssue <= 0) {
+    return fail('invalid_issue_number');
+  }
+  const codeParsed = parseRepo(codeRepo);
+  const issueParsed = parseRepo(issueRepo);
+  if (!codeParsed || !issueParsed) return fail('invalid_repo');
+  const codeHost = effectiveHost(codeParsed.host);
+  const issueHost = issueParsed.host ? effectiveHost(issueParsed.host) : codeHost;
+  if (codeHost !== issueHost) return fail('cross_host_closing_unsupported');
+  if (!issueClose || typeof issueClose !== 'object') return fail('no_merged_pr_closer');
+  if (
+    String(issueClose.state ?? '').toUpperCase() !== 'MERGED' ||
+    (issueClose.merged !== undefined && issueClose.merged !== true)
+  ) {
+    return fail('closer_not_merged');
+  }
+  if (!pullRequest || typeof pullRequest !== 'object') return fail('pr_not_found');
+  if (Number(issueClose.number) !== Number(pullRequest.number)) {
+    return fail('pr_number_mismatch');
+  }
+  if (
+    String(pullRequest.state ?? '').toUpperCase() !== 'MERGED' ||
+    !String(pullRequest.mergedAt ?? '').trim()
+  ) {
+    return fail('pr_not_merged');
+  }
+  if (pullRequest.isCrossRepository !== false) return fail('pr_cross_repository');
+  if (pullRequest.url) {
+    const parsedUrl = parsePullRequestUrl(pullRequest.url);
+    if (
+      !parsedUrl ||
+      effectiveHost(parsedUrl.host) !== codeHost ||
+      parsedUrl.owner.toLowerCase() !== codeParsed.owner.toLowerCase() ||
+      parsedUrl.name.toLowerCase() !== codeParsed.name.toLowerCase()
+    ) {
+      return fail('pr_repo_mismatch', { url: pullRequest.url });
+    }
+  }
+  const headRepoName = pullRequest.headRepository?.nameWithOwner;
+  const headOwner = pullRequest.headRepositoryOwner?.login ?? pullRequest.headRepositoryOwner?.name;
+  if (headRepoName) {
+    if (!sameResolvedRepo(headRepoName, codeRepo, { defaultHost: codeHost })) {
+      return fail('pr_repo_mismatch', { head_repository: headRepoName });
+    }
+  } else if (!headOwner || String(headOwner).toLowerCase() !== codeParsed.owner.toLowerCase()) {
+    return fail('pr_repo_mismatch');
+  }
+  const expectedBase = String(defaultBranch || '').trim();
+  if (!expectedBase || String(pullRequest.baseRefName ?? '') !== expectedBase) {
+    return fail('pr_base_branch_mismatch');
+  }
+  if (issueClose.baseRefName && String(issueClose.baseRefName) !== expectedBase) {
+    return fail('pr_base_branch_mismatch');
+  }
+  const headRefName = String(pullRequest.headRefName ?? '').trim();
+  if (!headRefName) return fail('pr_head_branch_mismatch');
+  if (issueClose.headRefName && String(issueClose.headRefName) !== headRefName) {
+    return fail('pr_head_branch_mismatch');
+  }
+  const headRefOid = String(pullRequest.headRefOid ?? '').toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(headRefOid)) return fail('pr_head_commit_mismatch');
+  if (issueClose.headRefOid && String(issueClose.headRefOid).toLowerCase() !== headRefOid) {
+    return fail('pr_head_commit_mismatch');
+  }
+
+  const parsedBody = parseClosingReferences(pullRequest.body, { issueRepo, codeRepo });
+  if (parsedBody.mismatches.some((item) => Number(item.number) === targetIssue)) {
+    return fail('closing_reference_repo_mismatch');
+  }
+  if (!parsedBody.matches.includes(targetIssue)) {
+    return fail('closing_reference_missing');
+  }
+
+  const statementRefs = closingIssueRefs(pullRequest);
+  if (statementRefs) {
+    const sameRepoClose = sameResolvedRepo(issueRepo, codeRepo, { defaultHost: codeHost });
+    let matched = false;
+    for (const ref of statementRefs) {
+      if (Number(ref?.number) !== targetIssue) continue;
+      const refRepo = closingIssueRefRepo(ref);
+      if (refRepo) {
+        if (
+          !sameResolvedRepo(refRepo, issueRepo, {
+            defaultHost: issueHost,
+          })
+        ) {
+          return fail('closing_reference_repo_mismatch', { closing_reference: refRepo });
+        }
+        matched = true;
+      } else if (sameRepoClose) {
+        matched = true;
+      }
+    }
+    if (!matched) return fail('closing_reference_missing');
+  }
+  return { ok: true, pr: String(pullRequest.number) };
 }
 
 export function readFileIfExists(path) {

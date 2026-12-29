@@ -26,8 +26,10 @@ When invoked directly, the ticket comes from the branch name.
 
 In Codex or OpenCode, invoke this skill by name: `bmad-gh-story-open-pr`.
 
-Invoke the `bmad-gh-story-context` skill. It resolves `{project-root}`, `{output_folder}`, the store's `{repo}`,
-`{repo-flag}`, `{issue-prefix}` and status labels, and `{context}`. If a calling skill passed the ticket (see Inputs),
+Invoke the `bmad-gh-story-context` skill. It resolves `{project-root}`, `{output_folder}`,
+`{repo-flag}`, `{issue-prefix}`, `{code_repo}`, `{issue_repo}`, `{same_repo}`,
+`{closing_reference_supported}` and status labels, and `{context}`.
+If a calling skill passed the ticket (see Inputs),
 tell the context skill the ticket is already known; otherwise it resolves the ticket from the branch name.
 
 ---
@@ -61,6 +63,13 @@ tell the context skill the ticket is already known; otherwise it resolves the ti
      [--allow-manual-waiver]
    ```
    仅当维护者在当前人工会话中明确批准 waiver、且 plan 已写入结构化原因/批准人/日期/范围时才传 `--allow-manual-waiver`。命令必须退出 0 且返回 `status=pass` 或 `status=waived`；否则 HALT，不得 push 或创建 PR。
+6. **双仓边界：** `codeRepo` 承载分支、PR、PR 标签、PR 评论与 CI；`issueRepo` 承载 issue、issue 标签、状态、
+   assignee、评论与关系。所有 `gh pr` 命令和 PR label 命令只使用 `codeRepo`，绝不传 issue 仓库；所有 issue
+   命令与 issue label 命令使用 `{repo-flag}`（解析后的 `issueRepo`）。PR 正文的关闭引用必须使用下面的
+   `{issue-prefix}` 规则，禁止把同号 issue 解释到另一个仓库。
+7. **关闭引用能力：** If `{closing_reference_supported}` is false, HALT before pushing or opening the PR:
+   GitHub closing keywords cannot close an issue on another host. Report both repositories and require an explicit
+   manual-close decision (`--accept-closed`) after merge.
 
 ---
 
@@ -101,9 +110,10 @@ The PR and the issue get the **same labels**, except status labels, which live o
    - `*.test.ts`, `*.test.js`, `__tests__/**` → `qa`
 3. Merge both into one unique set: the **shared label set**.
 4. Create any label of the set the repository lacks (`gh label list --limit 1000 --json name`, compared ignoring case):
-   `gh label create <name>`. Never `--force`: it recolours a label the repository already has. When `{repo}` is set,
-   the PR and the issue are in two repositories: do this once for the checkout's repository and once with
-   `{repo-flag}`.
+   `gh label create <name>`. Never `--force`: it recolours a label the repository already has. When `{same_repo}`
+   is false, the PR and the issue are in two repositories: do this once for `{code_repo}` (PR labels, without
+   `{repo-flag}`) and once with `{repo-flag}` for `{issue_repo}` (issue labels). Never copy issue status labels
+   onto the PR.
 
 ## Phase 5: Create or Update the PR
 
@@ -144,12 +154,20 @@ _Built with BMad via bmad-gh_"
 repository) makes the merge close the issue, which lets Story Sync (`bmad-gh-story-sync`), or the `bmad-story-sync` CI workflow if
 installed, mark the ticket `done`.
 
+When `{same_repo}` is true, `{issue-prefix}` stays empty and the body uses `Closes #{issue_number}`. When
+`{same_repo}` is false, `{issue-prefix}` is `OWNER/REPO` (no hostname) because GitHub's closing-keyword syntax
+uses `Owner/Repository#N` within one GitHub host; the host identity remains in `{issue_repo}`, `{remote}` and
+source-qualified display output. PR 与 issue 的共享标签按名称分别应用到两个仓库，状态标签只留在 issue 上。
+
 ### Apply the shared labels to the issue
 
 For both a newly created PR and an existing PR, add the shared label set to the issue when non-empty:
 ```
 gh issue edit {issue_number} {repo-flag} --add-label "<comma-separated shared label set>"
 ```
+
+When `{same_repo}` is false, run the PR label command without `{repo-flag}` and the issue label command with it;
+do not use one ambiguous `repo` argument for both.
 
 ## Phase 6: Move the Issue to Review
 

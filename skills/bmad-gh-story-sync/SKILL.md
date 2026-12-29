@@ -29,8 +29,9 @@ writes. Both are idempotent, so running both is fine.
 
 In Codex or OpenCode, invoke this skill by name: `bmad-gh-story-sync`.
 
-Invoke the `bmad-gh-story-context` skill. It resolves `{project-root}`, `{repo}` and `{repo-flag}`, and HALTs when
-BMad v7 or Sofia's GitHub store is missing.
+Invoke the `bmad-gh-story-context` skill. It resolves `{project-root}`, `{repo-flag}` and `{same_repo}`, and HALTs
+when BMad v7 or Sofia's GitHub store is missing. It also resolves `{code_repo}` and `{issue_repo}`; issue status,
+labels and assignees come from `issue_repo`, while PR and CI evidence always comes from `code_repo`.
 
 When the calling skill asked to **install the CI workflow**, do only [Install the CI Workflow](#install-the-ci-workflow)
 at the end of this file, then return to it.
@@ -56,6 +57,20 @@ From `{project-root}`, run:
 node "{skill-root}/scripts/sync-github-status.mjs"
 ```
 
+The script resolves the same normalized repository boundary as Story Context. It reads issue state and labels from
+`issueRepo`, and obtains **合并证明** only from a merged PR in `codeRepo`: the PR must target the code repository's
+default branch, remain in the same code repository (not a fork or cross-repository PR), match the closing event's
+head branch and commit, and contain a closing reference bound to `issueRepo#<number>`.
+
+For a cross-repo store on the same GitHub host, the PR body must use `Closes owner/repo#N` (GitHub's closing
+keywords do not accept a hostname prefix; the host is bound by `issue_repo` and `remote`). Unqualified
+`Closes #N` is interpreted in `codeRepo` and does not prove completion of an `issueRepo` ticket. Every published
+ticket's `remote` must match `issueRepo`; a mismatched or missing cross-repo `remote` fails the run before any local
+or remote write. Dry-run and write-back calculate the same plan and merge proof.
+
+When `--event-repo` is supplied, compare it with `issueRepo` before reading an issue. If it does not match, skip with
+an explicit `skipped` reason and no issue reads or writes.
+
 `{skill-root}` is this skill's own directory. When a calling skill asked to **adopt legacy v2 issues** from a
 `github-issue-map.json` file, add `--adopt-v2 "<map path>"`, and run it with `--dry-run` first: show the user the `adopted` section (issues
 linked by ref, unmatched refs, invalid keys, label moves) and the `synced` list, and ask for approval. HALT and wait for
@@ -68,7 +83,7 @@ It prints one JSON report:
 | Key | Meaning |
 |---|---|
 | `synced` | Tickets whose `tracker_status` changed: `ref`, `title`, `tracker_id`, `from`, `to`, and `pr` when it became `done` |
-| `needs_decision` | Issues closed as completed with no merged PR as the closer，以及已接纳外部反馈遇到 not planned 关闭、未通过 merged PR 的 completed 关闭或重开冲突；这些项均不写入本地状态 |
+| `needs_decision` | Issues closed as completed without a valid merged-PR proof (manual close, wrong repository, non-default base, fork/cross-repo PR, head mismatch, or wrong closing reference)，以及已接纳外部反馈遇到 not planned 关闭、未通过 merged PR 的 completed 关闭或重开冲突；这些项均不写入本地状态 |
 | `missing_issues` | Tickets whose `tracker_id` names no issue |
 | `labels_cleaned` | Closed issues whose leftover status labels were removed: tickets' issues, and closed issues that are not tickets |
 | `epics_complete` | Epics this run finished: every ticket done or dropped |
@@ -206,10 +221,9 @@ Only when a calling skill asked for it (Story Setup CI does). Skip the pre-fligh
 The workflow, `./assets/bmad-story-sync.yml`, triggers when an issue is closed as completed and runs a copy of
 `./scripts/sync-github-status.mjs` with `--issue <n>`. So the script goes into the repository with it.
 
-1. **Issues in another repository:** if `{repo}` is set and is not the checkout's repository
-   (`gh repo view --json nameWithOwner --jq .nameWithOwner`), STOP and tell the user:
+1. **Issues in another repository:** if `{same_repo}` is false, STOP and tell the user:
    ```
-   The ticket store keeps its issues in {repo}. A workflow in this repository never sees those issues close, so it
+   The ticket store keeps its issues in {issue_repo}, while this code repository is {code_repo}. A workflow here never sees those issues close, so it
    cannot mark tickets done. Run Story Sync (`bmad-gh-story-sync`) after merging instead.
    ```
 2. **Existing workflow:** if `.github/workflows/bmad-story-sync.yml` exists:

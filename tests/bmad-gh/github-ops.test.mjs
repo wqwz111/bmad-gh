@@ -17,6 +17,7 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const CORE_PATH = join(REPO_ROOT, 'skills/bmad-gh-github-ops/scripts/github-core.mjs');
 const OPS_PATH = join(REPO_ROOT, 'skills/bmad-gh-github-ops/scripts/github-ops.mjs');
 const PR_CHECK_PATH = join(REPO_ROOT, 'skills/bmad-gh-story-pr-check/scripts/pr-check.mjs');
+const RESOLVE_REPO_PATH = join(REPO_ROOT, 'skills/bmad-gh-story-context/scripts/resolve-repo.mjs');
 
 const core = await import(CORE_PATH);
 
@@ -97,12 +98,24 @@ const options = (name) => {
 const labelsOf = (issue) => (issue.labels ?? []).map((label) => (typeof label === 'string' ? { name: label } : label));
 const assigneesOf = (issue) => (issue.assignees ?? []).map((login) => (typeof login === 'string' ? { login } : login));
 const exportIssue = (issue) => ({ ...issue, labels: labelsOf(issue), assignees: assigneesOf(issue) });
-const exportPr = (pr) => ({ ...pr, isCrossRepository: pr.isCrossRepository ?? false, headRepositoryOwner: pr.headRepositoryOwner ?? { login: config.owner || 'acme' } });
+const exportPr = (pr) => ({
+  ...pr,
+  isCrossRepository: pr.isCrossRepository ?? false,
+  headRepositoryOwner: pr.headRepositoryOwner ?? { login: config.owner || 'acme' },
+  headRepository: pr.headRepository ?? {
+    nameWithOwner: (config.owner || 'acme') + '/' + (config.repoName || 'demo'),
+  },
+});
 const bodyInput = () => (option('--body-file') === '-' ? fs.readFileSync(0, 'utf8') : option('--body') || '');
 
 if (args[0] === 'repo' && args[1] === 'view') {
   if (config.cwdLog) fs.appendFileSync(config.cwdLog, process.cwd() + '\n');
-  out({ owner: { login: config.owner || 'acme' }, name: config.repoName || 'demo', defaultBranchRef: { name: 'main' }, url: config.checkoutUrl || 'https://github.com/acme/demo' });
+  out({
+    owner: { login: config.owner || 'acme' },
+    name: config.repoName || 'demo',
+    defaultBranchRef: { name: config.defaultBranch || 'main' },
+    url: config.checkoutUrl || 'https://github.com/acme/demo',
+  });
   process.exit(0);
 }
 if (args[0] === 'api' && args[1] === 'user') {
@@ -286,7 +299,7 @@ function fixture({
             conclusion: 'SUCCESS',
           },
         ],
-        url: 'https://github.com/acme/demo/pull/38',
+        url: `${checkoutUrl.replace(/\/$/, '')}/pull/38`,
         updatedAt: '2026-12-27T00:00:00Z',
         ...prOverrides,
       },
@@ -316,6 +329,26 @@ function runCli(fx, args, { input, cwd = fx.root, env = {} } = {}) {
     env: {
       ...process.env,
       ...env,
+      PATH: [join(fx.root, 'bin'), process.env.PATH].join(delimiter),
+      FAKE_UV_CONFIG: fx.uvConfigPath,
+      FAKE_GH_CONFIG: fx.ghConfigPath,
+    },
+  });
+  let json = null;
+  try {
+    json = JSON.parse(result.stdout);
+  } catch {
+    json = null;
+  }
+  return { ...result, json };
+}
+
+function runNode(fx, script, args, { cwd = fx.root } = {}) {
+  const result = spawnSync(process.execPath, [script, ...args], {
+    cwd,
+    encoding: 'utf-8',
+    env: {
+      ...process.env,
       PATH: [join(fx.root, 'bin'), process.env.PATH].join(delimiter),
       FAKE_UV_CONFIG: fx.uvConfigPath,
       FAKE_GH_CONFIG: fx.ghConfigPath,
@@ -364,14 +397,285 @@ describe('shared github core', () => {
     ).toBe(true);
   });
 
-  it('derives a GitHub Enterprise checkout repository from its origin remote', () => {
-    const fx = fixture({ storeRepo: '' });
-    git(fx.root, ['remote', 'add', 'origin', 'git@ghe.example:acme/demo.git']);
-    expect(core.resolveCheckoutRepo({ cwd: fx.root })).toMatchObject({
+  it('rejects ambiguous repository syntax and compares hosts by canonical identity', () => {
+    expect(core.parseRepo('acme')).toBeNull();
+    expect(core.parseRepo('acme//planning')).toBeNull();
+    expect(core.parseRepo('https://github.com/acme/planning')).toBeNull();
+    expect(core.parseRepo('acme planning')).toBeNull();
+    expect(core.parseRepo('ghe.example/acme/planning')).toEqual({
+      host: 'ghe.example',
+      owner: 'acme',
+      name: 'planning',
+    });
+    expect(core.sameRepo('github.com/acme/planning', 'acme/planning')).toBe(true);
+    expect(core.sameRepo('acme/planning', 'ghe.example/acme/planning')).toBe(true);
+    expect(core.sameResolvedRepo('acme/planning', 'ghe.example/acme/planning')).toBe(false);
+    expect(core.repoMatchesResolved('acme/planning', 'ghe.example/acme/planning')).toBe(true);
+    expect(core.repoReference('github.com/acme/planning')).toBe('acme/planning');
+    expect(core.repoReference('ghe.example/acme/planning')).toBe('ghe.example/acme/planning');
+  });
+
+  it('merges workspace store config layers with project overrides', () => {
+    const merged = core.mergeStoreConfigLayers([
+      {
+        tickets: {
+          store: 'github',
+          repo: 'workspace/planning',
+          status: { review: 'workspace-review' },
+        },
+      },
+      { tickets: { repo: 'project/planning' } },
+    ]);
+    expect(merged).toMatchObject({
+      store: 'github',
+      repo: 'project/planning',
+      statusLabels: { review: 'workspace-review' },
+    });
+    expect(
+      core.mergeStoreConfigLayers([
+        { tickets: { store: 'github', repo: 'workspace/planning' } },
+        { tickets: { repo: '' } },
+      ]).repo,
+    ).toBe('');
+  });
+
+  it('resolves code/issue repository boundaries without conflating equal names on other hosts', () => {
+    const config = (repo) => core.storeConfigFrom({ tickets: { store: 'github', repo } });
+    const checkout = {
+      repo: 'acme/demo',
+      host: '',
+      owner: 'acme',
+      name: 'demo',
+      defaultBranch: 'main',
+    };
+    expect(core.resolveRepositoryBoundary('/project', config(''), { checkout })).toMatchObject({
+      codeRepo: 'acme/demo',
+      issueRepo: 'acme/demo',
+      issueRepoQualified: 'acme/demo',
+      sameRepo: true,
+      issuePrefix: '',
+      defaultBranch: 'main',
+    });
+    expect(
+      core.resolveRepositoryBoundary('/project', config('acme/planning'), { checkout }),
+    ).toMatchObject({
+      codeRepo: 'acme/demo',
+      issueRepo: 'acme/planning',
+      issueRepoQualified: 'acme/planning',
+      sameRepo: false,
+      issuePrefix: 'acme/planning',
+    });
+    expect(
+      core.resolveRepositoryBoundary('/project', config('ghe.example/acme/demo'), { checkout }),
+    ).toMatchObject({
+      codeRepo: 'acme/demo',
+      issueRepo: 'ghe.example/acme/demo',
+      issueRepoQualified: 'ghe.example/acme/demo',
+      sameRepo: false,
+      issuePrefix: '',
+      closingReferenceSupported: false,
+    });
+    expect(
+      core.resolveRepositoryBoundary('/project', config('github.com/acme/demo'), { checkout }),
+    ).toMatchObject({
+      codeRepo: 'acme/demo',
+      issueRepo: 'github.com/acme/demo',
+      issueRepoQualified: 'acme/demo',
+      sameRepo: true,
+      issuePrefix: '',
+      closingReferenceSupported: true,
+    });
+    const gheCheckout = {
       repo: 'ghe.example/acme/demo',
       host: 'ghe.example',
       owner: 'acme',
       name: 'demo',
+      defaultBranch: 'main',
+    };
+    expect(
+      core.resolveRepositoryBoundary('/project', config('acme/planning'), {
+        checkout: gheCheckout,
+      }),
+    ).toMatchObject({
+      codeRepo: 'ghe.example/acme/demo',
+      issueRepo: 'ghe.example/acme/planning',
+      issueRepoQualified: 'ghe.example/acme/planning',
+      sameRepo: false,
+      issuePrefix: 'acme/planning',
+      closingReferenceSupported: true,
+    });
+    expect(
+      core.resolveRepositoryBoundary('/project', config('github.com/acme/planning'), {
+        checkout: gheCheckout,
+      }),
+    ).toMatchObject({
+      codeRepo: 'ghe.example/acme/demo',
+      issueRepo: 'github.com/acme/planning',
+      issueRepoQualified: 'github.com/acme/planning',
+      sameRepo: false,
+      issuePrefix: '',
+      closingReferenceSupported: false,
+    });
+    expect(() =>
+      core.formatClosingReference(62, {
+        issueRepo: 'github.com/acme/planning',
+        codeRepo: 'ghe.example/acme/demo',
+      }),
+    ).toThrow(expect.objectContaining({ code: 'cross_host_closing_unsupported' }));
+    expect(() =>
+      core.resolveRepositoryBoundary('/project', config('not-a-repo'), { checkout }),
+    ).toThrow(expect.objectContaining({ code: 'invalid_repo' }));
+  });
+
+  it('formats and parses close references by repository identity', () => {
+    expect(core.formatClosingReference(62, { issueRepo: 'acme/demo', codeRepo: 'acme/demo' })).toBe(
+      'Closes #62',
+    );
+    expect(
+      core.formatClosingReference(62, { issueRepo: 'acme/planning', codeRepo: 'acme/demo' }),
+    ).toBe('Closes acme/planning#62');
+    expect(
+      core.formatClosingReference(62, {
+        issueRepo: 'ghe.example/acme/planning',
+        codeRepo: 'ghe.example/acme/demo',
+      }),
+    ).toBe('Closes acme/planning#62');
+    expect(
+      core.closingReferencePrefix({
+        issueRepo: 'ghe.example/acme/planning',
+        codeRepo: 'ghe.example/acme/demo',
+      }),
+    ).toBe('acme/planning#');
+    expect(
+      core.closingReferencePrefix({
+        issueRepo: 'ghe.example/acme/demo',
+        codeRepo: 'ghe.example/acme/demo',
+      }),
+    ).toBe('#');
+    expect(() =>
+      core.closingReferencePrefix({
+        issueRepo: 'github.com/acme/planning',
+        codeRepo: 'ghe.example/acme/demo',
+      }),
+    ).toThrow(expect.objectContaining({ code: 'cross_host_closing_unsupported' }));
+    const cross = core.parseClosingReferences('Closes acme/planning#62\nFixes acme/other#62', {
+      issueRepo: 'acme/planning',
+      codeRepo: 'acme/demo',
+    });
+    expect(cross.matches).toEqual([62]);
+    expect(cross.mismatches).toEqual([expect.objectContaining({ number: 62, repo: 'acme/other' })]);
+    const unqualified = core.parseClosingReferences('Closes #62', {
+      issueRepo: 'acme/planning',
+      codeRepo: 'acme/demo',
+    });
+    expect(unqualified.matches).toEqual([]);
+    expect(unqualified.mismatches[0]).toMatchObject({ number: 62, repo: 'acme/demo' });
+    const gheShort = core.parseClosingReferences('Closes acme/planning#62', {
+      issueRepo: 'ghe.example/acme/planning',
+      codeRepo: 'ghe.example/acme/demo',
+    });
+    expect(gheShort.matches).toEqual([62]);
+    const gheHosted = core.parseClosingReferences('Closes ghe.example/acme/planning#62', {
+      issueRepo: 'ghe.example/acme/planning',
+      codeRepo: 'ghe.example/acme/demo',
+    });
+    expect(gheHosted.matches).toEqual([]);
+    expect(gheHosted.mismatches[0]).toMatchObject({
+      number: 62,
+      reason: 'host_qualified_reference_unsupported',
+    });
+  });
+
+  it('verifies merged PR proof across repository, default branch, head and closing evidence', () => {
+    const oid = 'a'.repeat(40);
+    const issueClose = {
+      number: 88,
+      state: 'MERGED',
+      merged: true,
+      baseRefName: 'main',
+      headRefName: 'story/9.1-demo',
+      headRefOid: oid,
+    };
+    const pullRequest = {
+      number: 88,
+      url: 'https://github.com/acme/demo/pull/88',
+      state: 'MERGED',
+      mergedAt: '2026-12-29T00:00:00Z',
+      isCrossRepository: false,
+      headRepository: { nameWithOwner: 'acme/demo' },
+      headRepositoryOwner: { login: 'acme' },
+      headRefName: 'story/9.1-demo',
+      headRefOid: oid,
+      baseRefName: 'main',
+      body: 'Closes acme/planning#62',
+      closingIssuesReferences: [{ number: 62, repository: { nameWithOwner: 'acme/planning' } }],
+    };
+    const proof = (over = {}) =>
+      core.verifyMergedPrProof({
+        issueNumber: 62,
+        issueRepo: 'acme/planning',
+        codeRepo: 'acme/demo',
+        defaultBranch: 'main',
+        issueClose,
+        pullRequest,
+        ...over,
+      });
+    expect(proof()).toEqual({ ok: true, pr: '88' });
+    expect(proof({ pullRequest: { ...pullRequest, isCrossRepository: true } })).toMatchObject({
+      ok: false,
+      reason: 'pr_cross_repository',
+    });
+    expect(proof({ pullRequest: { ...pullRequest, baseRefName: 'develop' } })).toMatchObject({
+      ok: false,
+      reason: 'pr_base_branch_mismatch',
+    });
+    expect(proof({ pullRequest: { ...pullRequest, headRefName: 'story/other' } })).toMatchObject({
+      ok: false,
+      reason: 'pr_head_branch_mismatch',
+    });
+    expect(proof({ pullRequest: { ...pullRequest, headRefOid: 'b'.repeat(40) } })).toMatchObject({
+      ok: false,
+      reason: 'pr_head_commit_mismatch',
+    });
+    expect(proof({ pullRequest: { ...pullRequest, body: 'Closes #62' } })).toMatchObject({
+      ok: false,
+      reason: 'closing_reference_repo_mismatch',
+    });
+    expect(
+      proof({
+        pullRequest: {
+          ...pullRequest,
+          body: 'Closes acme/other#62',
+          closingIssuesReferences: [{ number: 62, repository: { nameWithOwner: 'acme/other' } }],
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: 'closing_reference_repo_mismatch' });
+  });
+
+  it('derives ticket ref candidates from story, legacy and backlog branches', () => {
+    expect(core.ticketRefCandidates('story/9.1-cross-repo')).toEqual(['9.1']);
+    expect(core.ticketRefCandidates('story/1-2-legacy')).toEqual(['1.2', '1']);
+    expect(core.ticketRefCandidates('story/bug-login-crash')).toEqual(['bug-login-crash']);
+    expect(core.ticketRefCandidates('feature/other')).toEqual([]);
+  });
+
+  it('derives a GitHub Enterprise checkout repository from its origin remote', () => {
+    const fx = fixture({ storeRepo: '' });
+    git(fx.root, ['remote', 'add', 'origin', 'git@ghe.example:acme/demo.git']);
+    const config = JSON.parse(readFileSync(fx.ghConfigPath, 'utf8'));
+    config.defaultBranch = 'master';
+    writeFileSync(fx.ghConfigPath, JSON.stringify(config));
+    const env = {
+      ...process.env,
+      PATH: [join(fx.root, 'bin'), process.env.PATH].join(delimiter),
+      FAKE_GH_CONFIG: fx.ghConfigPath,
+    };
+    expect(core.resolveCheckoutRepo({ cwd: fx.root, env })).toMatchObject({
+      repo: 'ghe.example/acme/demo',
+      host: 'ghe.example',
+      owner: 'acme',
+      name: 'demo',
+      defaultBranch: 'master',
     });
   });
 
@@ -534,6 +838,204 @@ describe('github-ops atomic CLI', () => {
     expect(mismatch.json.error.code).toBe('repo_mismatch');
   });
 
+  it('routes PR checks to the code repo and reports a source-qualified issue reference', () => {
+    const fx = fixture();
+    const checked = runCli(fx, [
+      'pr-checks',
+      '--branch',
+      'story/6.1-demo',
+      '--expected-head',
+      fx.actualHead,
+    ]);
+    expect(checked.status, checked.stderr).toBe(0);
+    expect(checked.json).toMatchObject({
+      ok: true,
+      repo: 'acme/demo',
+      code_repo: 'acme/demo',
+      issue_repo: 'acme/planning',
+      same_repo: false,
+      issue_ref: 'acme/planning#38',
+      status: 'green',
+    });
+    const calls = logEntries(fx.ghLogPath);
+    expect(calls).toContainEqual(
+      expect.arrayContaining(['pr', 'view', 'story/6.1-demo', '-R', 'acme/demo']),
+    );
+    expect(calls.some((call) => call[0] === 'issue' && call[1] === 'view')).toBe(false);
+
+    const storyCheck = runNode(fx, PR_CHECK_PATH, []);
+    expect(storyCheck.status, storyCheck.stderr).toBe(0);
+    expect(storyCheck.json).toMatchObject({
+      ok: true,
+      repo: 'acme/demo',
+      issue_ref: 'acme/planning#38',
+      code_repo: 'acme/demo',
+      issue_repo: 'acme/planning',
+    });
+  });
+
+  it('rejects PR evidence whose URL or head repository belongs to another repository', () => {
+    const wrongUrl = fixture({
+      prOverrides: { url: 'https://github.com/acme/planning/pull/38' },
+    });
+    const byUrl = runCli(wrongUrl, [
+      'pr-checks',
+      '--branch',
+      'story/6.1-demo',
+      '--expected-head',
+      wrongUrl.actualHead,
+    ]);
+    expect(byUrl.status).toBe(2);
+    expect(byUrl.json.error.code).toBe('pr_repo_mismatch');
+
+    const wrongHead = fixture({
+      prOverrides: { headRepository: { nameWithOwner: 'acme/planning' } },
+    });
+    const byHead = runCli(wrongHead, [
+      'pr-checks',
+      '--branch',
+      'story/6.1-demo',
+      '--expected-head',
+      wrongHead.actualHead,
+    ]);
+    expect(byHead.status).toBe(2);
+    expect(byHead.json.error.code).toBe('pr_repo_mismatch');
+
+    const crossRepo = fixture({ prOverrides: { isCrossRepository: true } });
+    const byCross = runCli(crossRepo, [
+      'pr-checks',
+      '--branch',
+      'story/6.1-demo',
+      '--expected-head',
+      crossRepo.actualHead,
+    ]);
+    expect(byCross.status).toBe(2);
+    expect(byCross.json.error.code).toBe('pr_repo_mismatch');
+  });
+
+  it('uses hostful GHE repositories for issue actions and keeps PR checks on the code repo', () => {
+    const fx = fixture({
+      storeRepo: 'ghe.example/acme/planning',
+      checkoutUrl: 'https://ghe.example/acme/demo',
+      issueRemote: 'https://ghe.example/acme/planning/issues/38',
+    });
+    const found = runCli(fx, ['find-issue', '--ticket', '6.1']);
+    expect(found.status, found.stderr).toBe(0);
+    expect(found.json).toMatchObject({
+      repo: 'ghe.example/acme/planning',
+      issue_repo: 'ghe.example/acme/planning',
+      code_repo: 'ghe.example/acme/demo',
+      same_repo: false,
+    });
+    const checked = runCli(fx, [
+      'pr-checks',
+      '--branch',
+      'story/6.1-demo',
+      '--expected-head',
+      fx.actualHead,
+    ]);
+    expect(checked.status, checked.stderr).toBe(0);
+    expect(checked.json).toMatchObject({
+      repo: 'ghe.example/acme/demo',
+      code_repo: 'ghe.example/acme/demo',
+      issue_repo: 'ghe.example/acme/planning',
+      same_repo: false,
+      issue_ref: 'ghe.example/acme/planning#38',
+      status: 'green',
+    });
+    const calls = logEntries(fx.ghLogPath);
+    expect(calls).toContainEqual(
+      expect.arrayContaining(['issue', 'view', '38', '-R', 'ghe.example/acme/planning']),
+    );
+    expect(calls).toContainEqual(
+      expect.arrayContaining(['pr', 'view', 'story/6.1-demo', '-R', 'ghe.example/acme/demo']),
+    );
+  });
+
+  it('requires remote identity for cross-repo tickets and prevents status writes on mismatch', () => {
+    const missing = fixture();
+    writeFileSync(missing.storyFile, '---\ntracker_id: "38"\n---\n');
+    const missingResult = runCli(missing, ['find-issue', '--ticket', '6.1']);
+    expect(missingResult.status).toBe(2);
+    expect(missingResult.json.error.code).toBe('remote_missing');
+
+    const wrong = fixture({
+      issueRemote: 'https://github.com/acme/old/issues/38',
+    });
+    const mismatch = runCli(wrong, ['update-status', '--ticket', '6.1', '--to', 'in-progress']);
+    expect(mismatch.status).toBe(2);
+    expect(mismatch.json.error.code).toBe('remote_repo_mismatch');
+    expect(logEntries(wrong.ghLogPath).some((call) => call[1] === 'edit')).toBe(false);
+  });
+
+  it('exposes normalized repository context through the story-context helper', () => {
+    const cross = fixture();
+    const resolved = runNode(cross, RESOLVE_REPO_PATH, ['--project-root', cross.root]);
+    expect(resolved.status, resolved.stderr).toBe(0);
+    expect(resolved.json).toMatchObject({
+      ok: true,
+      store: 'github',
+      code_repo: 'acme/demo',
+      issue_repo: 'acme/planning',
+      issue_repo_qualified: 'acme/planning',
+      same_repo: false,
+      issue_prefix: 'acme/planning',
+      closing_reference_supported: true,
+      repo_flag: '-R acme/planning',
+    });
+
+    const ghe = fixture({
+      storeRepo: 'ghe.example/acme/planning',
+      checkoutUrl: 'https://ghe.example/acme/demo',
+      issueRemote: 'https://ghe.example/acme/planning/issues/38',
+    });
+    const gheResolved = runNode(ghe, RESOLVE_REPO_PATH, ['--project-root', ghe.root]);
+    expect(gheResolved.status, gheResolved.stderr).toBe(0);
+    expect(gheResolved.json).toMatchObject({
+      code_repo: 'ghe.example/acme/demo',
+      issue_repo: 'ghe.example/acme/planning',
+      issue_repo_qualified: 'ghe.example/acme/planning',
+      same_repo: false,
+      issue_prefix: 'acme/planning',
+      closing_reference_supported: true,
+      repo_flag: '-R ghe.example/acme/planning',
+    });
+
+    const invalid = fixture({ storeRepo: 'https://github.com/acme/planning' });
+    const invalidResult = runNode(invalid, RESOLVE_REPO_PATH, ['--project-root', invalid.root]);
+    expect(invalidResult.status).not.toBe(0);
+    expect(invalidResult.json).toMatchObject({
+      ok: false,
+      error: { code: 'invalid_repo' },
+    });
+
+    const unconfigured = fixture({ storeRepo: '' });
+    const uvConfig = JSON.parse(readFileSync(unconfigured.uvConfigPath, 'utf8'));
+    uvConfig.store = { store: 'repo' };
+    writeFileSync(unconfigured.uvConfigPath, JSON.stringify(uvConfig, null, 2));
+    const blocked = runNode(unconfigured, RESOLVE_REPO_PATH, ['--project-root', unconfigured.root]);
+    expect(blocked.status).not.toBe(0);
+    expect(blocked.json).toMatchObject({
+      ok: false,
+      error: { code: 'unsupported_store' },
+    });
+    const bootstrap = runNode(unconfigured, RESOLVE_REPO_PATH, [
+      '--project-root',
+      unconfigured.root,
+      '--allow-unconfigured',
+    ]);
+    expect(bootstrap.status, bootstrap.stderr).toBe(0);
+    expect(bootstrap.json).toMatchObject({
+      ok: true,
+      store: 'repo',
+      needs_store_setup: true,
+      code_repo: 'acme/demo',
+      issue_repo: 'acme/demo',
+      same_repo: true,
+      closing_reference_supported: true,
+    });
+  });
+
   it('requires a local remote when ensuring a ticket issue reference', () => {
     const fx = fixture();
     writeFileSync(fx.storyFile, '---\ntracker_id: "38"\n---\n');
@@ -543,7 +1045,10 @@ describe('github-ops atomic CLI', () => {
   });
 
   it('retains repository hosts for assertions and resolves @me on the issue store host', () => {
-    const ghe = fixture({ checkoutUrl: 'https://ghe.example/acme/demo' });
+    const ghe = fixture({
+      checkoutUrl: 'https://ghe.example/acme/demo',
+      issueRemote: 'https://ghe.example/acme/planning/issues/38',
+    });
     const rejected = runCli(ghe, [
       'pr-checks',
       '--branch',

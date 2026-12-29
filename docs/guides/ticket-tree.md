@@ -35,6 +35,14 @@ bmad-gh-story-sync-content：本地 refine 后的 title/body 安全单向同步�
 | `tracker_id`、`remote` | issue 编号与网页地址 |
 | `tracker_status`、`assignee` | issue 状态标签、打开/关闭状态与 assignee |
 
+### 跨仓 Issue 源
+
+`_bmad/custom/ticketing-store-config.toml` 的 `[tickets] repo` 是唯一 issue 源配置；留空时解析为当前代码仓库，也可配置 `owner/repo` 或 GHE 的 `host/owner/repo`。workspace 配置先继承、项目层后覆盖，非法或无法解析的值在写入前失败。
+
+同一项目只绑定一个 issue 源仓库。issue、标签、里程碑、assignee、评论以及父子/blocked-by 关系只写入 `issueRepo`；分支、worktree、PR、PR 标签/评论、CI 与合并只作用于 `codeRepo`。工单已有的 `tracker_id` 与 `remote` 必须匹配规范化 `issueRepo`，不匹配时 Story Init、Story Sync、Content Sync、GitHub Ops 与 PR Check 都 fail-closed，不会按同号猜测另一个仓库的 issue。
+
+PR 的关闭引用按仓库关系生成：同仓使用 `Closes #N`；跨仓同主机使用 GitHub 官方语法 `Closes <owner>/<repo>#N`（GHE 也不在关闭关键字中写主机名，主机身份由 `issueRepo` 与 `remote` 校验）。跨主机的 issue/code 仓库配置不支持自动关闭，Story Open PR 与 Story Sync 会 fail-closed。Story Sync 只有在 `codeRepo` 默认分支上的同仓已合并 PR 同时匹配 issue 关闭事件、head 分支/提交和 `issueRepo` 限定关闭引用时才写 `done`；手工关闭、fork/跨仓 PR、错误 base/head 或指向其他仓库的引用都会进入 `needs_decision`。
+
 ### 标签
 
 状态标签与类型标签沿用 Sofia 的 GitHub Issues store：
@@ -87,7 +95,7 @@ bmad-gh-story-sync-content：本地 refine 后的 title/body 安全单向同步�
 GitHub Issues 是镜像，因为它服务于协作和自动化：
 
 - milestone、父/子 issue、blocked-by、标签和 assignee 是可共享的协作视图。
-- PR 的 `Closes #N` 与合并事件驱动 `done` 状态。
+- PR 的 `Closes #N`（跨仓为仓库限定关闭引用）与合并事件驱动 `done` 状态。
 - 可选 BMAD Autopilot 通过 issue 标签、评论与租约执行受控消费。
 - Story Sync 将远端状态与 assignee 回写到本地工单的镜像字段，并按 Sofia 约定同步/清理 GitHub 状态标签，但不会把 GitHub issue 正文当作规划内容的事实源。
 
@@ -105,7 +113,7 @@ GitHub Issues 是镜像，因为它服务于协作和自动化：
 | 创建或复用 worktree 与分支 |  |  | 负责 |
 | 固定 TEA 测试门禁 |  | 按测试设计实现，使用 `bmad-tea-automate` red/expand 或等价 TDD | Story Build/Review/Open PR 与 Autopilot consume 固定执行 `bmad-tea-test-design`、`bmad-tea-test-review`、`bmad-tea-trace`，写入 `{test_artifacts}` 并 fail-closed |
 | 制定计划、实现、评审、提交 |  | 负责 |  |
-| 推送、创建 PR、写入 `Closes #N` 和标签 |  |  | 负责 |
+| 推送、创建 PR、写入 `Closes #N`（跨仓为 `Closes <owner>/<repo>#N`）和标签 |  |  | 负责 |
 | 手动 PR CI 检查与失败反馈 |  | 可按失败摘要修复 | `bmad-gh-story-pr-check` 只读输出五态 CI 报告 |
 | PR 合并后标记 `done` |  |  | 由 Autopilot 自动合并同运行回写，或由 Story Sync 或 CI 镜像 |
 | epic 完成后的回顾和关闭 | 负责回顾与关闭 |  | Story Sync 报告完成状态 |

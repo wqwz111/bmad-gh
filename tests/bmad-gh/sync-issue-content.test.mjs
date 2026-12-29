@@ -76,7 +76,15 @@ const option = (name) => {
 };
 const save = () => fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
 if (args[0] === 'repo' && args[1] === 'view') {
-  process.stdout.write(JSON.stringify({ owner: { login: 'acme' }, name: 'demo', defaultBranchRef: { name: 'main' } }));
+  const checkoutUrl = config.checkoutUrl || 'https://github.com/acme/demo';
+  process.stdout.write(
+    JSON.stringify({
+      owner: { login: config.checkoutOwner || 'acme' },
+      name: config.checkoutName || 'demo',
+      defaultBranchRef: { name: config.defaultBranch || 'main' },
+      url: checkoutUrl,
+    }),
+  );
   process.exit(0);
 }
 if (args[0] === 'issue' && args[1] === 'view') {
@@ -125,7 +133,13 @@ function writeExecutable(path, content) {
   chmodSync(path, 0o755);
 }
 
-function fixture({ local = {}, remote = {}, storeRepo = 'acme/planning', remoteUrl } = {}) {
+function fixture({
+  local = {},
+  remote = {},
+  storeRepo = 'acme/planning',
+  remoteUrl,
+  checkoutUrl = 'https://github.com/acme/demo',
+} = {}) {
   const root = mkdtempSync(join(tmpdir(), 'bmad-content-sync-'));
   cleanup.push(root);
   const bin = join(root, 'bin');
@@ -136,11 +150,14 @@ function fixture({ local = {}, remote = {}, storeRepo = 'acme/planning', remoteU
   const outputFolder = join(root, '_bmad-output');
   const storyFile = join(root, 'story-content.md');
   const issueNumber = '38';
-  const remoteIssueUrl = remoteUrl ?? `https://github.com/${storeRepo}/issues/${issueNumber}`;
-  writeFileSync(
-    storyFile,
-    `---\ntracker_id: "${issueNumber}"\nremote: "${remoteIssueUrl}"\n---\n# Demo\n`,
-  );
+  const includeRemote = remoteUrl !== null;
+  const remoteIssueUrl = includeRemote
+    ? (remoteUrl ?? `https://github.com/${storeRepo}/issues/${issueNumber}`)
+    : '';
+  const frontmatter = ['---', `tracker_id: "${issueNumber}"`];
+  if (includeRemote) frontmatter.push(`remote: "${remoteIssueUrl}"`);
+  frontmatter.push('---', '# Demo', '');
+  writeFileSync(storyFile, frontmatter.join('\n'));
   const uvConfigPath = join(root, 'uv.json');
   const ghConfigPath = join(root, 'gh.json');
   const uvLogPath = join(root, 'uv.log');
@@ -170,6 +187,7 @@ function fixture({ local = {}, remote = {}, storeRepo = 'acme/planning', remoteU
   };
   const ghConfig = {
     logPath: ghLogPath,
+    checkoutUrl,
     issues: {
       [issueNumber]: {
         number: Number(issueNumber),
@@ -497,6 +515,117 @@ describe('sync-issue-content CLI', () => {
     const result = runCli(mismatch, ['--ticket', '1.1']);
     expect(result.status).toBe(2);
     expect(result.json.error.code).toBe('remote_repo_mismatch');
+  });
+
+  it('reports both repositories and writes only to the configured issue repo', () => {
+    const fx = fixture();
+    expect(runCli(fx, ['--ticket', '1.1']).status).toBe(0);
+    mutateJson(fx.uvConfigPath, (config) => {
+      config.bodies['1.1'].body = 'Cross-repo local body\n';
+    });
+    const result = runCli(fx, ['--ticket', '1.1', '--dry-run']);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json).toMatchObject({
+      ok: true,
+      repo: 'acme/planning',
+      issue_repo: 'acme/planning',
+      code_repo: 'acme/demo',
+      same_repo: false,
+    });
+    expect(result.json.items[0]).toMatchObject({ action: 'update', executed: false });
+    expect(calls(fx.ghLogPath).some((call) => call[0] === 'issue' && call[1] === 'edit')).toBe(
+      false,
+    );
+  });
+
+  it('requires a remote when syncing a published ticket from an external issue repo', () => {
+    const fx = fixture({ remoteUrl: null });
+    const result = runCli(fx, ['--ticket', '1.1']);
+    expect(result.status).toBe(2);
+    expect(result.json.error.code).toBe('remote_missing');
+    expect(calls(fx.ghLogPath).some((call) => call[0] === 'issue' && call[1] === 'edit')).toBe(
+      false,
+    );
+  });
+
+  it('uses host-qualified GHE repositories for issue writes', () => {
+    const fx = fixture({
+      storeRepo: 'ghe.example/acme/planning',
+      checkoutUrl: 'https://ghe.example/acme/demo',
+      remoteUrl: 'https://ghe.example/acme/planning/issues/38',
+    });
+    expect(runCli(fx, ['--ticket', '1.1']).status).toBe(0);
+    mutateJson(fx.uvConfigPath, (config) => {
+      config.bodies['1.1'].body = 'GHE local body\n';
+    });
+    const result = runCli(fx, ['--ticket', '1.1']);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json).toMatchObject({
+      repo: 'ghe.example/acme/planning',
+      issue_repo: 'ghe.example/acme/planning',
+      code_repo: 'ghe.example/acme/demo',
+      same_repo: false,
+    });
+    const edit = calls(fx.ghLogPath).find((call) => call[0] === 'issue' && call[1] === 'edit');
+    expect(edit).toEqual(
+      expect.arrayContaining([
+        'issue',
+        'edit',
+        '38',
+        '-R',
+        'ghe.example/acme/planning',
+        '--body-file',
+        '-',
+      ]),
+    );
+  });
+
+  it('keeps explicit same-repository configuration compatible', () => {
+    const fx = fixture({
+      storeRepo: 'acme/demo',
+      remoteUrl: 'https://github.com/acme/demo/issues/38',
+    });
+    const result = runCli(fx, ['--ticket', '1.1']);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json).toMatchObject({
+      repo: 'acme/demo',
+      issue_repo: 'acme/demo',
+      code_repo: 'acme/demo',
+      same_repo: true,
+    });
+  });
+
+  it('keeps an existing baseline keyed by an explicit github.com repository url', () => {
+    const fx = fixture({
+      storeRepo: 'github.com/acme/demo',
+      remoteUrl: 'https://github.com/acme/demo/issues/38',
+      local: { title: 'Base title', body: 'Base body\n' },
+      remote: { title: 'Base title', body: 'Base body\n' },
+    });
+    const stateFile = join(fx.outputFolder, '.bmad-gh', 'issue-content-state.json');
+    mkdirSync(join(fx.outputFolder, '.bmad-gh'), { recursive: true });
+    writeFileSync(
+      stateFile,
+      JSON.stringify({
+        schema_version: 1,
+        issues: {
+          'github.com/acme/demo#38': {
+            ...MODULE.contentSnapshot('Base title', 'Base body\n'),
+            synced_at: '2026-12-28T00:00:00.000Z',
+          },
+        },
+      }),
+    );
+    mutateJson(fx.uvConfigPath, (config) => {
+      config.bodies['1.1'].body = 'Local updated body\n';
+    });
+
+    const result = runCli(fx, ['--ticket', '1.1']);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.items[0]).toMatchObject({
+      action: 'update',
+      executed: true,
+    });
   });
 
   it('fails for an explicit unpublished ticket while skipping it in container scope', () => {

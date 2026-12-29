@@ -197,7 +197,9 @@ bmad-gh/
 │   ├── bmad-gh-story-setup-ci/
 │   ├── bmad-gh-story-context/
 │   │   ├── references/bmad-scenarios.md         # 可随包分发的共享场景规范
-│   │   └── references/rules-template.toml       # 可选团队场景持久事实模板
+│   │   ├── references/rules-template.toml       # 可选团队场景持久事实模板
+│   │   ├── scripts/resolve-repo.mjs             # codeRepo / issueRepo 共享边界解析
+│   │   └── scripts/validate-tea-gate.mjs        # 手工交付固定 TEA gate 校验
 │   └── bmad-gh-story-sync/
 │       ├── assets/bmad-story-sync.yml            # Story Sync Actions 模板
 │       └── scripts/sync-github-status.mjs        # GitHub → BMAD 工单树同步

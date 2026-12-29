@@ -12,6 +12,7 @@ description: 'Run minimal atomic GitHub issue/PR actions with one JSON contract 
 `./scripts/github-core.mjs` 是所有调用方共用的实现，负责：
 
 - 解析 Sofia GitHub Issues store 与 checkout repo，并拒绝不匹配的 `--repo` 断言；
+- 统一解析 `codeRepo`、`issueRepo`、`issueRepoQualified` 与 `sameRepo`，格式化并校验仓库限定关闭引用与合并证明；
 - 评估 `statusCheckRollup` 为 `green|pending|failed|timeout|no-checks`；
 - 提取并截断/转义失败检查名称、链接与摘要；
 - 清理评论正文，生成稳定的内容哈希。
@@ -37,6 +38,8 @@ node "{skill-root}/scripts/github-ops.mjs" <action> [options]
 | `comment` | 受控写入 | 向 Issue 或 PR 写一条清理并限长后的评论；PR 必须提供完整 `--expected-head`。 |
 
 写动作支持 `--dry-run`，dry-run 与真实执行使用同一 `plan`。`--repo` 只能作为断言，不能越权指向其他仓库：issue 动作要求等于 Sofia store repo，PR 动作要求等于 checkout repo。
+
+跨仓时，issue 动作只写 `issue_repo` 并拒绝与解析结果不一致的 `remote`；`pr-checks` 与 PR `comment` 只查询 `code_repo`。报告除目标 `repo` 外还包含 `issue_repo`、`code_repo` 与 `same_repo`；Story 分支能解析到工单时，`pr-checks` 输出带源仓库前缀的 `issue_ref`（例如 `acme/planning#38`）。跨仓 PR 的 head、URL 或仓库归属指向其他仓库时返回非零错误；PR 正文关闭引用是否绑定 `issueRepo` 由 Story Sync 的合并证明检查，不匹配时记录 `needs_decision` 且不写 `done`。
 
 JSON 顶层固定包含 `schema_version`、`ok`、`action` 与 `dry_run`；成功写动作还包含 `executed` 与 `plan`，失败包含 `error.code`、`error.message` 与 `error.details`。退出码：`0` 表示得到有效报告，`2` 表示参数、仓库、PR head 或前置条件失败，`1` 表示外部命令失败。
 

@@ -42,28 +42,46 @@ consumer repositories.
 
 ---
 
-## Step 2: Sofia's GitHub Store
+## Step 2: Sofia's GitHub Store and Code/Issue Repository Boundary
 
-Read `{project-root}/_bmad/custom/ticketing-store-config.toml`. A missing file means the `repo` store.
+Resolve the issue source and code repository once with the shared helper:
 
-Several repositories can share one BMad setup, a workspace: a parent folder of `{project-root}` with its own `_bmad/`,
-or the folder `git config bmad.workspace` names. When there is one, read its
-`_bmad/custom/ticketing-store-config.toml` first and the project's over it: a key the project sets wins, any other key
-comes from the workspace.
+```bash
+node "{skill-root}/scripts/resolve-repo.mjs" --project-root "{project-root}"
+```
 
-- `{store}` — `[tickets] store`, default `repo`. If it is not `github`, HALT, unless the calling skill said the store
-  may not be set up yet:
+Story Init, before a GitHub store exists, runs with `--allow-unconfigured` so the helper can return
+`needs_store_setup: true` instead of halting before Sofia can create the store. Every other skill runs the
+command without that flag.
+
+`resolve-repo.mjs` delegates to `github-core.mjs`: a missing store configuration means `repo`; a workspace
+configuration is read first and the project layer overrides it; an empty issue repository resolves to the
+current checkout, while `OWNER/REPO` and `HOST/OWNER/REPO` are normalized. Invalid or unresolvable values
+fail closed before any write.
+
+Take these values from the JSON output:
+
+- `{store}`, `{code_repo}`, `{issue_repo}`, `{issue_repo_qualified}`, `{same_repo}`,
+  `{issue_prefix}`, `{closing_reference_supported}`, `{needs_store_setup}`, `{repo_flag}`, and the status labels.
+- `{repo-flag}` is `-R {issue_repo}`. Put it on every `gh issue` call and every `gh label` call that manages
+  issue labels. Never put it on `gh pr`, `git`, worktree, branch, or CI commands: those always target `{code_repo}`.
+- `{issue-prefix}` is empty when `{same_repo}` is true; otherwise it is (`OWNER/REPO`) for GitHub's supported
+  closing-keyword syntax and is independent of host. `{issue_repo_qualified}` retains the normalized host
+  (and `HOST/OWNER/REPO` for GHE) for identity and display output such as `issue_ref`. GitHub closing keywords
+  do not accept a hostname qualifier.
+- `{closing_reference_supported}` is false when `issue_repo` and `code_repo` resolve to different hosts.
+  Story Open PR must HALT before creating a PR in that case; automatic cross-host issue closing is unsupported,
+  and completion requires an explicit manual decision.
+- Issue queries, issue labels, milestones, comments, assignees, parent/child and blocked-by relations use
+  `{issue_repo}`. Branches, worktrees, PRs, PR labels/comments, CI checks and merges use `{code_repo}`.
+- If the helper exits non-zero or returns `ok: false`, HALT with its structured error. Do not guess a repository or
+  fall back to an ambient `GH_REPO` / `GH_HOST`.
+- If `{needs_store_setup}` is true, only Story Init may continue to its store setup phase. Every other skill HALTs:
   ```
   bmad-gh builds on Sofia's GitHub Issues store. Run Story Init (`bmad-gh-story-init`) first.
   ```
-- `{repo}` — `[tickets] repo` (`OWNER/REPO`). Empty by default: the issues are in the checkout's own repository.
-- `{repo-flag}` — `-R {repo}` when `{repo}` is set, otherwise nothing. Put it on every `gh issue` call, and on a
-  `gh label` call that is about an issue's labels. Never put it on `gh pr` or `git`: branches and PRs are always in the
-  checkout's repository.
-- `{issue-prefix}` — `{repo}` when it is set, otherwise nothing. A ticket's issue is written
-  `{issue-prefix}#<number>`: `#12`, or `acme/planning#12` when the issues are in another repository.
-- `{status-backlog}`, `{status-in-progress}`, `{status-review}` — the labels under `[tickets.status]` for `backlog`,
-  `in-progress` and `review`, default the same words.
+- `{status-backlog}`, `{status-in-progress}`, `{status-review}` come from the same JSON output; defaults are the
+  same words.
 
 ---
 
