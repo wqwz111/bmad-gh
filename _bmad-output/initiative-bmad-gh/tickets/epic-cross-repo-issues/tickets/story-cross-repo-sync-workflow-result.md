@@ -101,5 +101,6 @@ invariants: [INV-2, INV-5, INV-7, INV-10, INV-11, INV-12]
 
 - Branch：`story/9.2-跨仓-story-sync-workflow-与最小事件桥`。
 - 实现提交：`f827921978f2a980694475dd7d66ef0c1cd53ce8`。
-- 交付流程：通过 `bmad-gh-story-open-pr` 推送并创建指向 `main` 的 PR；合并后从主检出使用 Story Sync 回写工单树与 GitHub issue #63（`done`）。
+- PR：https://github.com/wqwz111/bmad-gh/pull/69（指向 `main`）。
+- 交付流程：通过 `bmad-gh-story-open-pr` 推送并创建 PR；合并后从主检出使用 Story Sync 回写工单树与 GitHub issue #63（`done`）。
 - 未 bump 版本、未打 tag、未创建 Release。
