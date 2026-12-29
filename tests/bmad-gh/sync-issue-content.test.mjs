@@ -343,6 +343,19 @@ describe('sync-issue-content CLI', () => {
     expect(explicit.status, explicit.stderr).toBe(0);
     expect(explicit.json.ok).toBe(true);
     expect(explicit.json.items[0].conflict).toBeNull();
+
+    const notesOnly = fixture();
+    writeFileSync(
+      notesOnly.storyFile,
+      readFileSync(notesOnly.storyFile, 'utf8') +
+        '\n## Notes\n\n- bmad-gh-feedback:accept {"source_issue":38,"requested_type":"bug"}\n',
+    );
+    const notesIsolated = runCli(notesOnly, ['--ticket', '1.1']);
+    expect(notesIsolated.status).toBe(1);
+    expect(notesIsolated.json.items[0]).toMatchObject({
+      action: 'conflict',
+      conflict: { code: 'external_feedback_source_isolated' },
+    });
   });
 
   it('records a baseline, previews with dry-run, then writes the exact tickets.py body to the external store repo', () => {

@@ -80,6 +80,8 @@ node .github/scripts/bmad-gh-autopilot.mjs --check \
 - `feedback-collect` job 权限为 `contents: read`、`issues: read`，使用只读 GitHub 访问生成清洗、截断后的不可信输入 artifact，不接收模型密钥。
 - `feedback-analyze` job 权限为 `{}`、无 checkout、无 GitHub/Deploy/consume 密钥，只下载输入 artifact 并注入单一 `EXTERNAL_FEEDBACK_API_KEY`；运行 `feedback-analysis.mjs` 以无工具 HTTP 请求调用选定 profile，输出严格 JSON proposal artifact。检测到多余密钥、权限或工具时直接 fail-closed。
 - `feedback-writeback` job 权限仅为 `contents: read` 与 `issues: write`，不接收模型密钥或 `contents: write`；运行 `feedback-pipeline.mjs writeback`，重新校验新鲜 issue、来源/策略哈希、目标引用、模型身份与状态标签 allowlist 后，幂等切换状态标签并 append-only 发表中文提案。
+- **跨仓反馈路由：** `issueRepo` 与 `codeRepo` 分离时，plan 仍可识别 `issueRepo` 中的外部反馈并输出 `analysis_candidates`，不再跳过 `feedback_collect`；`feedback-collect` 与 `feedback-writeback` 仅在 step env 接收 `TICKET_ISSUE_TOKEN`，且只把 issue 读取、标签、marker、评论与写回路由到 `issueRepo`；GitHub Enterprise Server 映射 `GH_ENTERPRISE_TOKEN`/`GH_HOST`，Actions 缺 issue token 时 fail-closed。`feedback-analyze` 始终无 checkout、无 GitHub/Issue/Deploy/consume 凭据，不接收 `TICKET_ISSUE_TOKEN`。
+- **跨仓来源与接纳隔离：** 新写入的信封、来源哈希、模型提案、feedback/accepted marker 与接纳审计记录包含规范 `source_repo`/`source_ref`/`remote`；旧版只含数字 `source_issue` 或 `issue` 的 marker 仅在 `remote` 匹配当前 `issueRepo` 时兼容，错配时 fail-closed。`/bmad accept-feedback` 把本地工单 `tracker_id`/`remote` 指向 `issueRepo`，关系/里程碑/标签只在 `issueRepo` 镜像；Story Init 不重复发布已接纳工单，内容同步默认保持来源隔离。
 - 人工 BMAD 路径使用宿主模型生成同一语义 JSON，经 `feedback-pipeline.mjs prepare` 与共享校验器/渲染器后，由无模型密钥的 `writeback --manual-host` 落盘；人工修订必须重新生成提案哈希，旧评论不覆盖。
 
 ## 自主执行与人工闸门

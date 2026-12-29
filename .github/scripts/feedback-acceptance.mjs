@@ -19,7 +19,14 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { feedbackSourceHash } from './feedback-core.mjs';
+import {
+  feedbackMarkerSourceMatches,
+  feedbackSourceHash,
+  normalizeSourceRepo,
+  remoteMatchesSourceRepo,
+  sameSourceRepo,
+  sourceRefFor,
+} from './feedback-core.mjs';
 import {
   collectReadonlyProposalReferences,
   computeFeedbackSourceHash,
@@ -229,10 +236,51 @@ export function parseFeedbackAcceptanceMarkers(comments = [], options = {}) {
       });
       continue;
     }
-    if (
-      !normalizeIssueNumber(extracted.data.source_issue) ||
-      !FEEDBACK_ACCEPTANCE_TYPES.includes(extracted.data.requested_type)
-    ) {
+    const raw = extracted.data;
+    const sourceRefText = typeof raw.source_ref === 'string' ? raw.source_ref.trim() : '';
+    let parsedSourceRef = null;
+    if (sourceRefText) {
+      const separator = sourceRefText.lastIndexOf('#');
+      const refRepo = separator > 0 ? normalizeSourceRepo(sourceRefText.slice(0, separator)) : null;
+      const refIssue =
+        separator > 0 ? normalizeIssueNumber(sourceRefText.slice(separator + 1)) : null;
+      if (!refRepo || !refIssue) {
+        ignored.push({
+          comment_id: comment?.id ?? null,
+          marker_author: comment?.author?.login ?? null,
+          reason: 'invalid_marker',
+        });
+        continue;
+      }
+      parsedSourceRef = { repo: refRepo, issue: refIssue };
+    }
+    const sourceIssue = normalizeIssueNumber(raw.source_issue ?? parsedSourceRef?.issue);
+    const markerSourceRepo =
+      normalizeSourceRepo(raw.source_repo) ?? normalizeSourceRepo(parsedSourceRef?.repo);
+    const hasSourceRepo =
+      raw.source_repo !== undefined &&
+      raw.source_repo !== null &&
+      String(raw.source_repo).trim() !== '';
+    const hasSourceRef =
+      raw.source_ref !== undefined &&
+      raw.source_ref !== null &&
+      String(raw.source_ref).trim() !== '';
+    const sourceIdentityInvalid =
+      !sourceIssue ||
+      (hasSourceRepo && !normalizeSourceRepo(raw.source_repo)) ||
+      (hasSourceRef && !parsedSourceRef) ||
+      (parsedSourceRef &&
+        (parsedSourceRef.issue !== sourceIssue ||
+          (markerSourceRepo && !sameSourceRepo(markerSourceRepo, parsedSourceRef.repo))));
+    if (sourceIdentityInvalid) {
+      ignored.push({
+        comment_id: comment?.id ?? null,
+        marker_author: comment?.author?.login ?? null,
+        reason: 'source_repo_mismatch',
+      });
+      continue;
+    }
+    if (!FEEDBACK_ACCEPTANCE_TYPES.includes(raw.requested_type)) {
       ignored.push({
         comment_id: comment?.id ?? null,
         marker_author: comment?.author?.login ?? null,
@@ -240,7 +288,46 @@ export function parseFeedbackAcceptanceMarkers(comments = [], options = {}) {
       });
       continue;
     }
-    accepted.push({ ...extracted.data, comment_id: comment?.id ?? null });
+    const expectedRepo = normalizeSourceRepo(
+      options.issueRepo ?? options.sourceRepo ?? options.issue?.source_repo,
+    );
+    const remote = options.remote ?? options.issue?.url ?? null;
+    const hasRawRemote =
+      raw.remote !== undefined && raw.remote !== null && String(raw.remote).trim() !== '';
+    let mismatch = false;
+    if (markerSourceRepo) {
+      if (expectedRepo && !sameSourceRepo(markerSourceRepo, expectedRepo)) mismatch = true;
+      if (hasRawRemote && !remoteMatchesSourceRepo(raw.remote, markerSourceRepo, sourceIssue)) {
+        mismatch = true;
+      }
+      if (remote && !remoteMatchesSourceRepo(remote, markerSourceRepo, sourceIssue)) {
+        mismatch = true;
+      }
+    } else if (expectedRepo) {
+      mismatch = !remote || !remoteMatchesSourceRepo(remote, expectedRepo, sourceIssue);
+      if (hasRawRemote && !remoteMatchesSourceRepo(raw.remote, expectedRepo, sourceIssue)) {
+        mismatch = true;
+      }
+    }
+    if (mismatch) {
+      ignored.push({
+        comment_id: comment?.id ?? null,
+        marker_author: comment?.author?.login ?? null,
+        reason: 'source_repo_mismatch',
+      });
+      continue;
+    }
+    accepted.push({
+      ...raw,
+      source_issue: sourceIssue,
+      ...(markerSourceRepo
+        ? {
+            source_repo: markerSourceRepo,
+            source_ref: sourceRefFor(markerSourceRepo, sourceIssue),
+          }
+        : {}),
+      comment_id: comment?.id ?? null,
+    });
   }
   return { accepted, ignored };
 }
@@ -361,6 +448,7 @@ function modelContext(policy) {
 }
 
 function staleReason(staleReasons = []) {
+  if (staleReasons.includes('source_repo_changed')) return 'source_repo_mismatch';
   if (staleReasons.includes('source_changed')) return 'source_hash_mismatch';
   if (staleReasons.includes('policy_changed')) return 'policy_hash_mismatch';
   if (staleReasons.some((item) => item.startsWith('model_'))) return 'model_identity_mismatch';
@@ -470,6 +558,7 @@ function containerFileTitle(folderPath) {
       type: frontmatterField(text, 'type').toLowerCase(),
       title: frontmatterField(text, 'title'),
       trackerId: frontmatterField(text, 'tracker_id'),
+      remote: frontmatterField(text, 'remote'),
     };
   } catch {
     return null;
@@ -520,6 +609,7 @@ function discoverEpicTarget(outputFolder, targetRef) {
               ref: entry,
               title: meta.title || entry,
               trackerId: meta.trackerId,
+              remote: meta.remote || '',
               initiativeTitle: initiative?.title ?? '',
               initiativeFolder: initiative?.folder ?? '',
               declaredCovers,
@@ -573,11 +663,18 @@ function findInitiativeContainer(epicFolder, outputRoot) {
   }
 }
 
-function planAcceptanceDependencies({ referenceCheck, references }) {
+function planAcceptanceDependencies({ referenceCheck, references, sourceRepo = null }) {
   const ticketsByTracker = new Map();
   for (const ticket of references.tickets) {
     const trackerId = String(ticket.tracker_id ?? '').trim();
-    if (/^[1-9]\d*$/.test(trackerId)) ticketsByTracker.set(trackerId, ticket);
+    if (!/^[1-9]\d*$/.test(trackerId)) continue;
+    if (
+      sourceRepo &&
+      (!ticket.remote || !remoteMatchesSourceRepo(ticket.remote, sourceRepo, trackerId))
+    ) {
+      continue;
+    }
+    ticketsByTracker.set(trackerId, ticket);
   }
   const after = [];
   const blockedBy = [];
@@ -596,6 +693,16 @@ function planAcceptanceDependencies({ referenceCheck, references }) {
         ok: false,
         reason: 'dependency_unmapped',
         message: `dependency ticket ${dependency.ref} has no GitHub tracker_id to mirror blocked-by`,
+      };
+    }
+    if (
+      sourceRepo &&
+      (!ticket.remote || !remoteMatchesSourceRepo(ticket.remote, sourceRepo, trackerId))
+    ) {
+      return {
+        ok: false,
+        reason: 'dependency_repo_mismatch',
+        message: `dependency ticket ${dependency.ref} is not mapped to the configured issue repository`,
       };
     }
     if (!blockedBy.includes(trackerId)) blockedBy.push(trackerId);
@@ -648,13 +755,62 @@ export function evaluateAcceptedFeedbackChange({
   options = {},
 }) {
   const list = Array.isArray(comments) ? comments : [];
-  const parsed = parseFeedbackAcceptanceMarkers(list, options);
+  const issueRepo = normalizeSourceRepo(
+    options.issueRepo ?? options.sourceRepo ?? issue?.source_repo,
+  );
+  const parsed = parseFeedbackAcceptanceMarkers(list, {
+    ...options,
+    issueRepo,
+    issue,
+  });
+  if (parsed.ignored.some((item) => item.reason === 'source_repo_mismatch')) {
+    return {
+      accepted: false,
+      changed: false,
+      repository_mismatch: true,
+      reason: 'source_repo_mismatch',
+      expected_source_hash: null,
+      current_source_hash: null,
+      ticket_ref: null,
+      requested_type: null,
+      source_repo: issueRepo || null,
+    };
+  }
   const number = normalizeIssueNumber(issue?.number);
   let markers = parsed.accepted.filter((marker) => Number(marker.source_issue) === number);
   if (markers.length === 0) {
-    markers = feedbackMarkers(list, options).filter(
+    const acceptedFeedback = feedbackMarkers(list, options).filter(
       (marker) =>
         Number(marker.issue) === number && marker.external !== false && marker.accepted === true,
+    );
+    if (
+      acceptedFeedback.length > 0 &&
+      issueRepo &&
+      acceptedFeedback.every(
+        (marker) =>
+          !feedbackMarkerSourceMatches(marker, {
+            issue,
+            issueNumber: number,
+            issueRepo,
+          }),
+      )
+    ) {
+      return {
+        accepted: false,
+        changed: false,
+        repository_mismatch: true,
+        reason: 'source_repo_mismatch',
+        expected_source_hash: null,
+        current_source_hash: null,
+        ticket_ref: null,
+        requested_type: null,
+        source_repo: issueRepo,
+      };
+    }
+    markers = acceptedFeedback.filter(
+      (marker) =>
+        !issueRepo ||
+        feedbackMarkerSourceMatches(marker, { issue, issueNumber: number, issueRepo }),
     );
   }
   if (markers.length === 0) {
@@ -669,7 +825,16 @@ export function evaluateAcceptedFeedbackChange({
   }
   const marker = markers.at(-1);
   const expectedSource = marker.source_hash ?? marker.accepted_source_hash ?? null;
-  const sourceHash = feedbackSourceHash(issue, acceptanceSourceComments(list, options));
+  const sourceRefSeparator = String(marker.source_ref ?? '').lastIndexOf('#');
+  const markerSourceRepo = normalizeSourceRepo(
+    marker.source_repo ??
+      (sourceRefSeparator > 0 ? marker.source_ref.slice(0, sourceRefSeparator) : null),
+  );
+  const sourceHash = feedbackSourceHash(
+    issue,
+    acceptanceSourceComments(list, options),
+    markerSourceRepo ? { sourceRepo: markerSourceRepo } : {},
+  );
   const expected = String(expectedSource ?? '').trim() || null;
   return {
     accepted: true,
@@ -679,6 +844,7 @@ export function evaluateAcceptedFeedbackChange({
     ticket_ref: marker.ticket_ref ?? null,
     requested_type: marker.requested_type ?? null,
     accepted_at: marker.accepted_at ?? null,
+    source_repo: markerSourceRepo ?? issueRepo ?? null,
   };
 }
 
@@ -724,7 +890,7 @@ function bulletLines(items, { numbered = false } = {}) {
   });
 }
 
-export function materializeFeedbackTicket({ proposal, requestedType, issue }) {
+export function materializeFeedbackTicket({ proposal, requestedType, issue, sourceRepo = null }) {
   if (!FEEDBACK_ACCEPTANCE_TYPES.includes(requestedType)) {
     return { ok: false, reason: 'invalid_requested_type' };
   }
@@ -802,6 +968,7 @@ export function materializeFeedbackTicket({ proposal, requestedType, issue }) {
   const notes = [
     sourceUrl ? `GitHub issue: ${sourceUrl}` : `GitHub issue #${issue?.number}`,
     `feedback-acceptance:source=${issue?.number}`,
+    ...(sourceRepo ? [`feedback-acceptance:source_repo=${sourceRepo}`] : []),
   ];
   return {
     ok: true,
@@ -854,13 +1021,32 @@ function acceptedFeedbackMarker(comments, options, issueNumber) {
     (marker) =>
       Number(marker.issue) === Number(issueNumber) &&
       marker.external !== false &&
-      marker.accepted === true,
+      marker.accepted === true &&
+      feedbackMarkerSourceMatches(marker, {
+        issue: options?.issue,
+        issueNumber,
+        issueRepo: options?.issueRepo ?? options?.sourceRepo,
+      }),
   );
 }
 
 function rowsForBacklog(bmad, backlogPath) {
   const view = bmad.status(backlogPath);
   return Array.isArray(view?.tickets) ? view.tickets : [];
+}
+
+function ticketRemoteFromRow(targetTicketsDir, row) {
+  const direct = String(row?.remote ?? '').trim();
+  if (direct) return direct;
+  const file = String(row?.file ?? '').trim();
+  if (!file) return '';
+  const leafPath = join(targetTicketsDir, file);
+  if (!existsSync(leafPath)) return '';
+  try {
+    return frontmatterField(readFileSync(leafPath, 'utf-8'), 'remote').trim();
+  } catch {
+    return '';
+  }
 }
 
 function sameStagedTicket(row, requestedType, title) {
@@ -903,6 +1089,7 @@ function finalizeLeaf(filePath, audit) {
   const markerLines = [
     `feedback_accepted: true`,
     `feedback_source_issue: "${String(audit.source_issue)}"`,
+    ...(audit.source_repo ? [`feedback_source_repo: "${String(audit.source_repo)}"`] : []),
   ];
   for (const line of markerLines) {
     const key = line.slice(0, line.indexOf(':'));
@@ -1008,6 +1195,14 @@ export function acceptFeedbackProposal(options = {}) {
   if (!feedbackPolicy?.enabled) {
     return reject(base, 'external_feedback_disabled', 'external feedback is disabled');
   }
+  const sourceRepo = normalizeSourceRepo(
+    options.issueRepo ??
+      options.sourceRepo ??
+      options.source_repo ??
+      options.issue?.source_repo ??
+      options.issue?.repository,
+  );
+  base.source_repo = sourceRepo || null;
   const comments = Array.isArray(options.comments)
     ? options.comments
     : Array.isArray(options.issue?.comments)
@@ -1039,6 +1234,16 @@ export function acceptFeedbackProposal(options = {}) {
   if (String(options.issue?.state ?? 'OPEN').toUpperCase() !== 'OPEN') {
     return reject(base, 'issue_not_open', 'external feedback issue must be open');
   }
+  if (
+    sourceRepo &&
+    (!options.issue?.url || !remoteMatchesSourceRepo(options.issue.url, sourceRepo, source.issue))
+  ) {
+    return reject(
+      base,
+      'source_repo_mismatch',
+      'source issue remote does not match the configured issue repository',
+    );
+  }
   const models = modelContext(policy);
   if (!models.ok) return reject(base, models.reason, models.message);
 
@@ -1048,9 +1253,43 @@ export function acceptFeedbackProposal(options = {}) {
     trustedAssociations: acceptanceAuthorAssociations(policy),
     commandUsers: 'maintainers',
     policy,
+    issue: options.issue,
+    issueRepo: sourceRepo,
+    remote: options.issue?.url ?? null,
   };
+  if (
+    sourceRepo &&
+    feedbackMarkers(comments, trustOptions).some(
+      (marker) =>
+        !feedbackMarkerSourceMatches(marker, {
+          issue: options.issue,
+          issueNumber: source.issue,
+          issueRepo: sourceRepo,
+        }),
+    )
+  ) {
+    return reject(
+      base,
+      'source_repo_mismatch',
+      'existing feedback marker does not belong to the configured issue repository',
+    );
+  }
+  if (
+    parseFeedbackAcceptanceMarkers(comments, trustOptions).ignored.some(
+      (item) => item.reason === 'source_repo_mismatch',
+    )
+  ) {
+    return reject(
+      base,
+      'source_repo_mismatch',
+      'existing acceptance marker does not belong to the configured issue repository',
+    );
+  }
   const sourceComments = acceptanceSourceComments(comments, trustOptions);
-  const sourceHash = feedbackSourceHash(options.issue, sourceComments);
+  const legacySourceHash = feedbackSourceHash(options.issue, sourceComments);
+  const qualifiedSourceHash = sourceRepo
+    ? feedbackSourceHash(options.issue, sourceComments, { sourceRepo })
+    : legacySourceHash;
   const policyHash = hashFeedbackPolicy(feedbackPolicy);
   const parsed = parseFeedbackProposalMarkers(comments, trustOptions);
 
@@ -1112,7 +1351,8 @@ export function acceptFeedbackProposal(options = {}) {
     }
     const freshness = evaluateProposalFreshness(proposal, {
       issue: source.issue,
-      sourceHash,
+      sourceRepo: proposal.source_repo ? (sourceRepo ?? proposal.source_repo) : undefined,
+      sourceHash: proposal.source_repo ? qualifiedSourceHash : legacySourceHash,
       policyHash,
       proposalVersion: FEEDBACK_PROPOSAL_VERSION,
       schemaVersion: FEEDBACK_PROPOSAL_SCHEMA_VERSION,
@@ -1167,6 +1407,38 @@ export function acceptFeedbackProposal(options = {}) {
       errors: validation.errors,
     });
   }
+  const proposalSourceRepo = normalizeSourceRepo(proposal.source_repo);
+  const effectiveSourceRepo = sourceRepo ?? proposalSourceRepo;
+  const acceptedSourceHash = effectiveSourceRepo ? qualifiedSourceHash : legacySourceHash;
+  if (sourceRepo && proposalSourceRepo && !sameSourceRepo(sourceRepo, proposalSourceRepo)) {
+    return reject(
+      base,
+      'source_repo_mismatch',
+      'proposal source repository does not match the configured issue repository',
+    );
+  }
+  if (
+    effectiveSourceRepo &&
+    options.issue?.url &&
+    !remoteMatchesSourceRepo(options.issue.url, effectiveSourceRepo, source.issue)
+  ) {
+    return reject(
+      base,
+      'source_repo_mismatch',
+      'source issue remote does not match the proposal repository',
+    );
+  }
+  if (
+    effectiveSourceRepo &&
+    proposal.remote &&
+    !remoteMatchesSourceRepo(proposal.remote, effectiveSourceRepo, source.issue)
+  ) {
+    return reject(
+      base,
+      'source_repo_mismatch',
+      'proposal remote does not match the configured issue repository',
+    );
+  }
   const targetKind = proposal.target?.kind;
   const targetRef = proposal.target?.ref ?? null;
   if (
@@ -1195,9 +1467,28 @@ export function acceptFeedbackProposal(options = {}) {
       errors: referenceCheck.errors,
     });
   }
-  const sourceMappings = references.tickets.filter(
+  const trackerMappings = references.tickets.filter(
     (ticket) => String(ticket.tracker_id ?? '').trim() === String(source.issue),
   );
+  const sourceMappings = trackerMappings.filter(
+    (ticket) =>
+      !effectiveSourceRepo ||
+      (ticket.remote && remoteMatchesSourceRepo(ticket.remote, effectiveSourceRepo, source.issue)),
+  );
+  if (
+    effectiveSourceRepo &&
+    trackerMappings.some(
+      (ticket) =>
+        !ticket.remote ||
+        !remoteMatchesSourceRepo(ticket.remote, effectiveSourceRepo, source.issue),
+    )
+  ) {
+    return reject(
+      base,
+      'source_repo_mismatch',
+      'a local ticket with the same tracker_id is mapped to another issue repository',
+    );
+  }
   if (sourceMappings.length > 1) {
     return reject(
       base,
@@ -1220,6 +1511,22 @@ export function acceptFeedbackProposal(options = {}) {
   if (!targetResolution.ok) {
     return reject(base, targetResolution.reason, targetResolution.message);
   }
+  if (
+    targetKind === 'epic' &&
+    effectiveSourceRepo &&
+    (!targetResolution.remote ||
+      !remoteMatchesSourceRepo(
+        targetResolution.remote,
+        effectiveSourceRepo,
+        targetResolution.trackerId,
+      ))
+  ) {
+    return reject(
+      base,
+      'target_epic_repo_mismatch',
+      'target epic remote does not match the configured issue repository',
+    );
+  }
   if (targetKind === 'epic' && targetResolution.declaredCovers.length > 0) {
     const invalidCovers = proposal.target.covers.filter(
       (cover) => !targetResolution.declaredCovers.includes(cover),
@@ -1239,7 +1546,11 @@ export function acceptFeedbackProposal(options = {}) {
       );
     }
   }
-  const dependencies = planAcceptanceDependencies({ referenceCheck, references });
+  const dependencies = planAcceptanceDependencies({
+    referenceCheck,
+    references,
+    sourceRepo: effectiveSourceRepo,
+  });
   if (!dependencies.ok) {
     return reject(base, dependencies.reason, dependencies.message);
   }
@@ -1297,6 +1608,7 @@ export function acceptFeedbackProposal(options = {}) {
     proposal,
     requestedType,
     issue: options.issue,
+    sourceRepo: effectiveSourceRepo,
   });
   if (!materialized.ok) {
     return reject(
@@ -1363,7 +1675,28 @@ export function acceptFeedbackProposal(options = {}) {
       targetPath,
       () => {
         const rows = rowsForBacklog(options.bmad, targetPath);
-        const mapped = rows.filter((row) => String(row?.tracker_id ?? '') === String(source.issue));
+        const targetTicketsDir = targetKind === 'epic' ? join(targetPath, 'tickets') : targetPath;
+        const candidateRows = rows.filter(
+          (row) => String(row?.tracker_id ?? '') === String(source.issue),
+        );
+        const mapped = candidateRows.filter((row) => {
+          if (!effectiveSourceRepo) return true;
+          const remote = ticketRemoteFromRow(targetTicketsDir, row);
+          return remote && remoteMatchesSourceRepo(remote, effectiveSourceRepo, source.issue);
+        });
+        if (
+          effectiveSourceRepo &&
+          candidateRows.some((row) => {
+            const remote = ticketRemoteFromRow(targetTicketsDir, row);
+            return !remote || !remoteMatchesSourceRepo(remote, effectiveSourceRepo, source.issue);
+          })
+        ) {
+          return reject(
+            base,
+            'source_repo_mismatch',
+            'a local ticket with the same tracker_id is mapped to another issue repository',
+          );
+        }
         if (mapped.length > 1) {
           return reject(
             base,
@@ -1416,7 +1749,6 @@ export function acceptFeedbackProposal(options = {}) {
           existing = staged[0] ?? null;
         }
         const changedFiles = [];
-        const targetTicketsDir = targetKind === 'epic' ? join(targetPath, 'tickets') : targetPath;
         const ticketsToml = join(targetTicketsDir, 'tickets.toml');
         if (!existing) {
           try {
@@ -1477,6 +1809,9 @@ export function acceptFeedbackProposal(options = {}) {
           author_association: association,
           source: 'github',
           source_issue: source.issue,
+          source_repo: effectiveSourceRepo ?? null,
+          source_ref: sourceRefFor(effectiveSourceRepo, source.issue),
+          remote: String(options.issue?.url ?? '') || null,
           accepted_at: now,
           proposal_hash: proposal.proposal_hash,
           proposal_version: proposal.proposal_version,
@@ -1495,7 +1830,7 @@ export function acceptFeedbackProposal(options = {}) {
           ticket_ref: String(existing.ref),
           ticket_id: existing.id ?? null,
           command_comment_id: commandComment.id ?? null,
-          source_hash: proposal.source_hash,
+          source_hash: acceptedSourceHash,
           proposal_dedupe_key: computeProposalDedupeKey(proposal),
           duplicate_resolutions: appliedResolutions,
         };
@@ -1554,10 +1889,17 @@ export function acceptFeedbackProposal(options = {}) {
                   issue: source.issue,
                   external: true,
                   accepted: true,
-                  source_hash: proposal.source_hash,
+                  source_hash: acceptedSourceHash,
                   accepted_at: now,
                   proposal_hash: proposal.proposal_hash,
                   ticket_ref: String(existing.ref),
+                  ...(effectiveSourceRepo
+                    ? {
+                        source_repo: effectiveSourceRepo,
+                        source_ref: sourceRefFor(effectiveSourceRepo, source.issue),
+                      }
+                    : {}),
+                  ...(options.issue?.url ? { remote: String(options.issue.url) } : {}),
                 },
                 audit,
               }),

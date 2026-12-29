@@ -172,6 +172,43 @@ function issueReferencesFromAdapter(github, fallback = []) {
   return fallback;
 }
 
+function sanitizeReferenceItem(item, secrets = []) {
+  if (typeof item === 'number') return item;
+  if (!isObject(item)) return item;
+  const cleaned = { ...item };
+  for (const [key, limit] of [
+    ['title', 300],
+    ['body_summary', 1000],
+    ['bodySummary', 1000],
+    ['summary', 1000],
+    ['stack_fingerprint', 500],
+    ['stackFingerprint', 500],
+    ['environment', 500],
+    ['remote', 500],
+  ]) {
+    if (typeof cleaned[key] === 'string') {
+      cleaned[key] = feedbackCore.sanitizeUntrustedReferenceText(cleaned[key], limit, secrets);
+    }
+  }
+  if (Array.isArray(cleaned.covers)) {
+    cleaned.covers = cleaned.covers.map((cover) =>
+      feedbackCore.sanitizeUntrustedReferenceText(cover, 100, secrets),
+    );
+  }
+  return cleaned;
+}
+
+function sanitizeProposalReferences(references, secrets = []) {
+  return {
+    ...references,
+    issues: (references?.issues ?? []).map((item) => sanitizeReferenceItem(item, secrets)),
+    tickets: (references?.tickets ?? []).map((item) => sanitizeReferenceItem(item, secrets)),
+    covers: (references?.covers ?? []).map((cover) =>
+      feedbackCore.sanitizeUntrustedReferenceText(cover, 100, secrets),
+    ),
+  };
+}
+
 function trustOptionsFor({ viewerLogin = null, policy }) {
   return {
     viewerLogin,
@@ -220,6 +257,13 @@ export async function collectFeedbackAnalysisRequests(options = {}) {
   const mode = options.mode ?? policy.mode ?? 'observe';
   const dryRun = options.dryRun === true || mode === 'observe';
   const policyHash = feedbackProposal.hashFeedbackPolicy(feedbackPolicy);
+  let sourceRepo = feedbackCore.normalizeSourceRepo(
+    options.sourceRepo ??
+      options.source_repo ??
+      options.issueRepo ??
+      options.issue_repo ??
+      options.repository,
+  );
   const resultBase = {
     schema_version: 1,
     schema: COLLECT_MANIFEST_SCHEMA,
@@ -228,6 +272,7 @@ export async function collectFeedbackAnalysisRequests(options = {}) {
     mode,
     dry_run: dryRun,
     enabled: Boolean(policy.enabled && feedbackPolicy.enabled),
+    source_repo: sourceRepo || null,
     policy_hash: policyHash,
     requests: [],
     skipped: [],
@@ -261,19 +306,25 @@ export async function collectFeedbackAnalysisRequests(options = {}) {
       },
     };
   }
+  if (!sourceRepo) {
+    sourceRepo = feedbackCore.normalizeSourceRepo(safeCall(() => github.repository?.()));
+    resultBase.source_repo = sourceRepo || null;
+  }
   const viewerLogin = options.viewerLogin ?? safeCall(() => github.viewerLogin());
   const trustOptions = trustOptionsFor({ viewerLogin, policy });
   const ticketReferences = feedbackProposal.collectReadonlyProposalReferences({
     projectRoot: options.projectRoot,
     outputFolder: options.outputFolder,
   });
-  const issueReferences = issueReferencesFromAdapter(github, options.issueReferences ?? []);
-  const references = feedbackProposal.normalizeProposalReferences({
-    issues: issueReferences,
-    tickets: ticketReferences.tickets,
-    covers: ticketReferences.covers,
-  });
   const secrets = Array.isArray(options.secrets) ? options.secrets : [];
+  const references = sanitizeProposalReferences(
+    feedbackProposal.normalizeProposalReferences({
+      issues: issueReferencesFromAdapter(github, options.issueReferences ?? []),
+      tickets: ticketReferences.tickets,
+      covers: ticketReferences.covers,
+    }),
+    secrets,
+  );
   const candidates = collectCandidateNumbers(options);
   const requests = [];
   const skipped = [];
@@ -295,6 +346,14 @@ export async function collectFeedbackAnalysisRequests(options = {}) {
     }
     if (String(issue?.state ?? '').toUpperCase() !== 'OPEN') {
       skipped.push({ issue: number, reason: 'issue_not_open' });
+      continue;
+    }
+    if (
+      sourceRepo &&
+      issue?.url &&
+      !feedbackCore.remoteMatchesSourceRepo(issue.url, sourceRepo, number)
+    ) {
+      skipped.push({ issue: number, reason: 'source_repo_mismatch' });
       continue;
     }
     const rawComments = Array.isArray(issue.comments)
@@ -325,6 +384,20 @@ export async function collectFeedbackAnalysisRequests(options = {}) {
         trustedLogins: trustOptions.trustedLogins,
       })
       .feedback.filter((marker) => marker?.external !== false);
+    if (
+      sourceRepo &&
+      markers.some(
+        (marker) =>
+          !feedbackCore.feedbackMarkerSourceMatches(marker, {
+            issue,
+            issueNumber: number,
+            issueRepo: sourceRepo,
+          }),
+      )
+    ) {
+      skipped.push({ issue: number, reason: 'source_repo_mismatch' });
+      continue;
+    }
     if (markers.some((marker) => marker?.accepted === true)) {
       skipped.push({ issue: number, reason: 'accepted_feedback' });
       continue;
@@ -375,6 +448,7 @@ export async function collectFeedbackAnalysisRequests(options = {}) {
       author_open_count: 0,
       now,
       secrets,
+      sourceRepo,
     });
     if (!evaluation.external || !evaluation.isolated || evaluation.action === 'skip') {
       skipped.push({ issue: number, reason: evaluation.reason ?? 'not_external_feedback' });
@@ -387,8 +461,17 @@ export async function collectFeedbackAnalysisRequests(options = {}) {
       metadata,
       secrets,
       now,
+      sourceRepo,
     });
-    const sourceHash = feedbackProposal.computeFeedbackSourceHash(issue, rawComments, trustOptions);
+    const sourceHash = feedbackProposal.computeFeedbackSourceHash(issue, rawComments, {
+      ...trustOptions,
+      sourceRepo,
+    });
+    const legacySourceHash = feedbackProposal.computeFeedbackSourceHash(
+      issue,
+      rawComments,
+      trustOptions,
+    );
     if (sourceHash !== envelope.content_sha256) {
       skipped.push({ issue: number, reason: 'source_hash_mismatch' });
       continue;
@@ -402,11 +485,17 @@ export async function collectFeedbackAnalysisRequests(options = {}) {
       schemaVersion: feedbackProposal.FEEDBACK_PROPOSAL_SCHEMA_VERSION,
       modelProfile: analysis.model_profile,
       modelRole: analysis.model_role,
+      sourceRepo,
     };
-    const currentProposalExists = parsed.entries.some(
-      (entry) =>
-        entry.valid && feedbackProposal.evaluateProposalFreshness(entry.proposal, current).fresh,
-    );
+    const currentProposalExists = parsed.entries.some((entry) => {
+      if (!entry.valid) return false;
+      const proposalSourceRepo = feedbackCore.normalizeSourceRepo(entry.proposal.source_repo);
+      return feedbackProposal.evaluateProposalFreshness(entry.proposal, {
+        ...current,
+        sourceHash: proposalSourceRepo ? sourceHash : legacySourceHash,
+        sourceRepo: proposalSourceRepo ? sourceRepo : undefined,
+      }).fresh;
+    });
     if (
       currentProposalExists &&
       !reopenedAfterLatestProposal(issue, rawComments, github, trustOptions)
@@ -421,6 +510,9 @@ export async function collectFeedbackAnalysisRequests(options = {}) {
       command: 'collect',
       generated_at: now,
       issue: number,
+      source_repo: sourceRepo || null,
+      source_ref: feedbackCore.sourceRefFor(sourceRepo, number),
+      remote: issue?.url ?? null,
       envelope,
       references,
       source_hash: sourceHash,
@@ -522,6 +614,8 @@ export function prepareManualFeedbackProposal(request, semanticInput, options = 
   const built = feedbackProposal.buildFeedbackProposal({
     semantic: parsed.value,
     issue,
+    sourceRepo: request?.source_repo ?? request?.envelope?.source_repo,
+    remote: request?.remote ?? request?.envelope?.source?.remote,
     sourceHash: request?.source_hash,
     policyHash: request?.policy_hash,
     modelProfile,
@@ -622,6 +716,9 @@ function writebackBase(options) {
     status: 'skipped',
     reason: null,
     issue: null,
+    source_repo: null,
+    source_ref: null,
+    remote: null,
     applied: false,
     writes: [],
     planned_actions: [],
@@ -668,7 +765,7 @@ async function freshIssueWithComments(github, issueNumber) {
   return { ...issue, comments };
 }
 
-function feedbackWritebackEligibility(issue, trustOptions) {
+function feedbackWritebackEligibility(issue, trustOptions, sourceRepo = null) {
   if (String(issue?.state ?? '').toUpperCase() !== 'OPEN') {
     return { ok: false, reason: 'issue_not_open' };
   }
@@ -678,6 +775,19 @@ function feedbackWritebackEligibility(issue, trustOptions) {
       trustedLogins: trustOptions?.trustedLogins,
     })
     .feedback.filter((marker) => marker?.external !== false);
+  if (
+    sourceRepo &&
+    trustedMarkers.some(
+      (marker) =>
+        !feedbackCore.feedbackMarkerSourceMatches(marker, {
+          issue,
+          issueNumber: issue?.number,
+          issueRepo: sourceRepo,
+        }),
+    )
+  ) {
+    return { ok: false, reason: 'source_repo_mismatch' };
+  }
   if (trustedMarkers.some((marker) => marker?.accepted === true)) {
     return { ok: false, reason: 'accepted_feedback' };
   }
@@ -712,6 +822,42 @@ export async function writebackFeedbackProposal(options = {}) {
   const issueNumber = normalizeIssueNumber(proposal.issue);
   base.issue = issueNumber;
   base.proposal_hash = proposal.proposal_hash ?? null;
+  const adapterSourceRepo = feedbackCore.normalizeSourceRepo(
+    safeCall(() => options.github?.repository?.()),
+  );
+  const requestedSourceRepo = feedbackCore.normalizeSourceRepo(
+    options.sourceRepo ?? options.source_repo ?? options.issueRepo ?? options.issue_repo,
+  );
+  const expectedSourceRepo = requestedSourceRepo ?? adapterSourceRepo;
+  const proposalSourceRepo = feedbackCore.normalizeSourceRepo(proposal.source_repo);
+  const effectiveSourceRepo = expectedSourceRepo ?? proposalSourceRepo;
+  base.source_repo = effectiveSourceRepo || null;
+  base.source_ref = feedbackCore.sourceRefFor(effectiveSourceRepo, issueNumber);
+  base.remote = proposal.remote ?? null;
+  if (
+    expectedSourceRepo &&
+    proposalSourceRepo &&
+    !feedbackCore.sameSourceRepo(expectedSourceRepo, proposalSourceRepo)
+  ) {
+    return {
+      ...base,
+      ok: false,
+      status: 'skipped',
+      reason: 'source_repo_mismatch',
+      error: {
+        code: 'source_repo_mismatch',
+        message: 'proposal source_repo does not match the configured issue repository',
+      },
+      metrics: writebackMetrics({
+        artifact,
+        proposal,
+        feedbackPolicy,
+        status: 'skipped',
+        applied: false,
+        skip: true,
+      }),
+    };
+  }
   if (!feedbackPolicy?.enabled) {
     return {
       ...base,
@@ -822,9 +968,60 @@ export async function writebackFeedbackProposal(options = {}) {
       }),
     };
   }
+  if (
+    effectiveSourceRepo &&
+    fresh.url &&
+    !feedbackCore.remoteMatchesSourceRepo(fresh.url, effectiveSourceRepo, issueNumber)
+  ) {
+    return {
+      ...base,
+      ok: false,
+      status: 'skipped',
+      reason: 'source_repo_mismatch',
+      error: {
+        code: 'source_repo_mismatch',
+        message: 'fresh issue remote does not match the configured issue repository',
+      },
+      metrics: writebackMetrics({
+        artifact,
+        proposal,
+        feedbackPolicy,
+        status: 'skipped',
+        applied: false,
+        skip: true,
+      }),
+    };
+  }
+  if (
+    effectiveSourceRepo &&
+    proposal.remote &&
+    !feedbackCore.remoteMatchesSourceRepo(proposal.remote, effectiveSourceRepo, issueNumber)
+  ) {
+    return {
+      ...base,
+      ok: false,
+      status: 'skipped',
+      reason: 'source_repo_mismatch',
+      error: {
+        code: 'source_repo_mismatch',
+        message: 'proposal remote does not match the configured issue repository',
+      },
+      metrics: writebackMetrics({
+        artifact,
+        proposal,
+        feedbackPolicy,
+        status: 'skipped',
+        applied: false,
+        skip: true,
+      }),
+    };
+  }
   const viewerLogin = options.viewerLogin ?? safeCall(() => github.viewerLogin());
-  const trustOptions = trustOptionsFor({ viewerLogin, policy });
-  const freshEligibility = feedbackWritebackEligibility(fresh, trustOptions);
+  const trustOptions = {
+    ...trustOptionsFor({ viewerLogin, policy }),
+    sourceRepo: effectiveSourceRepo,
+  };
+  const freshEligibility = feedbackWritebackEligibility(fresh, trustOptions, effectiveSourceRepo);
   if (!freshEligibility.ok) {
     return {
       ...base,
@@ -861,6 +1058,7 @@ export async function writebackFeedbackProposal(options = {}) {
     references,
     mode,
     dryRun: options.dryRun === true || mode === 'observe',
+    sourceRepo: proposal.source_repo ? effectiveSourceRepo : null,
     modelProfile: allowManualModel ? proposal.model_profile : feedbackPolicy.analysis.model_profile,
     modelRole: allowManualModel ? proposal.model_role : feedbackPolicy.analysis.model_role,
     viewerLogin,
@@ -924,7 +1122,11 @@ export async function writebackFeedbackProposal(options = {}) {
       }),
     };
   }
-  const finalEligibility = feedbackWritebackEligibility(finalFresh, trustOptions);
+  const finalEligibility = feedbackWritebackEligibility(
+    finalFresh,
+    trustOptions,
+    effectiveSourceRepo,
+  );
   if (!finalEligibility.ok) {
     return {
       ...base,
@@ -1007,92 +1209,234 @@ export function buildOkr7Metrics(options) {
   return feedbackProposal.buildOkr7Metrics(options);
 }
 
-function configuredTicketRepo(projectRoot) {
-  const path = join(projectRoot, '_bmad/custom/ticketing-store-config.toml');
-  if (!existsSync(path)) return '';
-  let inTickets = false;
-  for (const rawLine of readFileSync(path, 'utf-8').split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
-    if (line === '[tickets]') {
-      inTickets = true;
-      continue;
-    }
-    if (line.startsWith('[')) {
-      inTickets = false;
-      continue;
-    }
-    if (!inTickets) continue;
-    const match = /^repo\s*=\s*["']([^"']+)["']/.exec(line);
-    if (match) return match[1].trim();
-  }
-  return '';
-}
-
-function repoArgsFor(projectRoot, env = process.env) {
-  if (env.BMAD_GH_FEEDBACK_REPO) return ['-R', env.BMAD_GH_FEEDBACK_REPO];
-  const configured = configuredTicketRepo(projectRoot);
-  if (configured) return ['-R', configured];
-  return [];
-}
-
-function gh(projectRoot, args, options = {}) {
-  return sharedGithub.runGh(args, { cwd: projectRoot, ...options });
-}
-
 function parseGhJson(text, what) {
   try {
     return JSON.parse(String(text ?? ''));
   } catch (error) {
-    throw new Error(`${what} returned invalid JSON: ${error.message}`);
+    throw new Error(`${String(what)} returned invalid JSON: ${error.message}`);
   }
 }
 
-export function createReadonlyGitHubAdapter({
-  projectRoot = process.cwd(),
-  env = process.env,
-} = {}) {
+const SECRET_ENV_RE =
+  /(?:^|_)(?:API_KEY|PRIVATE_KEY|ACCESS_KEY|DEPLOY_KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?|PAT)$/i;
+
+function isGitHubEnterpriseServerHost(host) {
+  const value = String(host || '')
+    .trim()
+    .toLowerCase();
+  return Boolean(value) && value !== 'github.com' && !value.endsWith('.ghe.com');
+}
+
+function defaultGitHubHostFromEnv(env = process.env) {
+  const serverUrl = String(env.GITHUB_SERVER_URL || '');
+  if (!serverUrl) return '';
+  try {
+    const host = new URL(serverUrl).hostname.toLowerCase();
+    return host && host !== 'github.com' ? host : '';
+  } catch {
+    return '';
+  }
+}
+
+function sanitizeChildEnvironment(env = process.env) {
+  const result = { ...env };
+  for (const key of Object.keys(result)) {
+    if (SECRET_ENV_RE.test(key) || key === 'GITHUB_ACTIONS' || key === 'FAKE_AUTOPILOT_CONFIG') {
+      delete result[key];
+    }
+  }
+  delete result.GH_REPO;
+  delete result.GH_HOST;
+  return result;
+}
+
+function repositoryTokenForScope({ env = process.env, sameRepo, scope }) {
+  if (scope === 'issue') {
+    if (sameRepo) return String(env.GH_TOKEN || env.GITHUB_TOKEN || '').trim();
+    const token = String(env.TICKET_ISSUE_TOKEN || '').trim();
+    if (!token && String(env.GITHUB_ACTIONS || '').toLowerCase() === 'true') {
+      const error = new Error(
+        'TICKET_ISSUE_TOKEN is required for cross-repository feedback operations in GitHub Actions.',
+      );
+      error.code = 'TICKET_ISSUE_TOKEN_MISSING';
+      throw error;
+    }
+    return token;
+  }
+  return String(env.GH_TOKEN || env.GITHUB_TOKEN || '').trim();
+}
+
+function scopedGhEnvironment({ env = process.env, sameRepo, scope, host = '' }) {
+  const result = sanitizeChildEnvironment(env);
+  const effectiveHost = String(host || defaultGitHubHostFromEnv(env) || '')
+    .trim()
+    .toLowerCase();
+  const token = repositoryTokenForScope({ env, sameRepo, scope });
+  if (effectiveHost && effectiveHost !== 'github.com') {
+    result.GH_HOST = effectiveHost;
+    result.GH_TOKEN = '';
+    result.GITHUB_TOKEN = '';
+    if (token && isGitHubEnterpriseServerHost(effectiveHost)) {
+      result.GH_ENTERPRISE_TOKEN = token;
+    } else if (token) {
+      result.GH_TOKEN = token;
+    }
+    return result;
+  }
+  if (token) result.GH_TOKEN = token;
+  return result;
+}
+
+function runGhExact(root, args, env, options = {}) {
+  return sharedGithub.runCommand('gh', args, {
+    cwd: root,
+    env,
+    ...options,
+  });
+}
+
+function normalizeParsedRepo(parsed, fallbackHost = '') {
+  const host = String(parsed?.host || fallbackHost || '')
+    .trim()
+    .toLowerCase();
+  const owner = String(parsed?.owner || '').trim();
+  const name = String(parsed?.name || '').trim();
+  if (!owner || !name) return null;
+  return host && host !== 'github.com' ? `${host}/${owner}/${name}` : `${owner}/${name}`;
+}
+
+function resolveCodeCheckout(root, env) {
+  const codeEnv = scopedGhEnvironment({ env, sameRepo: true, scope: 'code' });
+  const data = parseGhJson(
+    runGhExact(root, ['repo', 'view', '--json', 'owner,name,defaultBranchRef,url'], codeEnv),
+    'gh repo view',
+  );
+  let host = '';
+  try {
+    const hostname = data.url ? new URL(data.url).hostname.toLowerCase() : '';
+    if (hostname && hostname !== 'github.com') host = hostname;
+  } catch {
+    host = '';
+  }
+  const owner = data.owner?.login ?? data.owner?.name;
+  const name = data.name;
+  const repo = normalizeParsedRepo({ host, owner, name }, host);
+  if (!repo) throw new Error('GitHub code repository identity is unavailable.');
+  return {
+    repo,
+    host,
+    owner,
+    name,
+    defaultBranch: data.defaultBranchRef?.name || 'main',
+  };
+}
+
+function resolveFeedbackRepository({ projectRoot, env = process.env } = {}) {
   const root = resolve(projectRoot);
-  const repoArgs = repoArgsFor(root, env);
+  const configuredEnv = sanitizeChildEnvironment(env);
+  const configPath = join(root, '_bmad/custom/ticketing-store-config.toml');
+  const configExpected = existsSync(configPath) || existsSync(join(root, '_bmad/config.toml'));
+  let storeConfig = null;
+  try {
+    storeConfig = sharedGithub.readStoreConfig(root, { env: configuredEnv });
+  } catch (error) {
+    if (configExpected) {
+      throw new Error(`Feedback ticket store configuration could not be read: ${error.message}`);
+    }
+    storeConfig = null;
+  }
+  if (storeConfig?.store === 'github') {
+    const checkout = resolveCodeCheckout(root, env);
+    const boundary = sharedGithub.resolveRepositoryBoundary(root, storeConfig, {
+      cwd: root,
+      checkout,
+    });
+    const issueRepo = sharedGithub.repoReference(boundary.issueRepo);
+    const codeRepo = sharedGithub.repoReference(boundary.codeRepo);
+    const issueParsed = sharedGithub.parseRepo(boundary.issueRepo);
+    const codeParsed = sharedGithub.parseRepo(codeRepo);
+    return {
+      issueRepo,
+      codeRepo,
+      sameRepo: boundary.sameRepo,
+      issueHost: issueParsed?.host || '',
+      codeHost: codeParsed?.host || '',
+    };
+  }
+  if (configExpected) {
+    throw new Error('Feedback ticket store must be configured as a GitHub Issues store.');
+  }
+  const checkout = resolveCodeCheckout(root, env);
+  const codeRepo = checkout.repo;
+  const codeHost = checkout.host;
+  const override = String(env.BMAD_GH_FEEDBACK_REPO || '').trim();
+  const issueRepo = override ? sharedGithub.repoReference(override) : codeRepo;
+  const issueParsed = sharedGithub.parseRepo(issueRepo);
+  const overrideParsed = override ? sharedGithub.parseRepo(override) : null;
+  if (!issueParsed) throw new Error('Configured issue repository identity is invalid.');
+  return {
+    issueRepo,
+    codeRepo,
+    sameRepo: sharedGithub.sameResolvedRepo(issueRepo, codeRepo, {
+      defaultHost: 'github.com',
+    }),
+    issueHost: overrideParsed ? overrideParsed.host || codeHost : codeHost,
+    codeHost,
+  };
+}
+
+function createFeedbackAdapterScope({ projectRoot = process.cwd(), env = process.env } = {}) {
+  const root = resolve(projectRoot);
+  const repository = resolveFeedbackRepository({ projectRoot: root, env });
+  const issueRepoArgs = repository.issueRepo ? ['-R', repository.issueRepo] : [];
+  const issueEnv = scopedGhEnvironment({
+    env,
+    sameRepo: repository.sameRepo,
+    scope: 'issue',
+    host: repository.issueHost,
+  });
+  return { root, repository, issueRepoArgs, issueEnv };
+}
+
+function buildReadonlyGitHubAdapter(scope) {
+  const { root, repository, issueRepoArgs, issueEnv } = scope;
   const issueFields =
     'number,title,body,state,stateReason,labels,assignees,author,createdAt,updatedAt,url,milestone,comments';
   const issueCache = new Map();
   const authorAssociationCache = new Map();
   const authorPermissionCache = new Map();
-  let repoIdentity = null;
   const targetRepo = () => {
-    if (repoIdentity) return repoIdentity;
-    const parsed = parseGhJson(
-      gh(root, ['repo', 'view', ...repoArgs, '--json', 'owner,name,url']),
-      'gh repo view',
-    );
-    let host = '';
-    try {
-      const hostname = parsed.url ? new URL(parsed.url).hostname.toLowerCase() : '';
-      if (hostname && hostname !== 'github.com') host = hostname;
-    } catch {
-      host = '';
-    }
-    repoIdentity = {
-      owner: parsed.owner?.login ?? parsed.owner?.name,
+    const parsed = sharedGithub.parseRepo(repository.issueRepo);
+    if (!parsed) throw new Error('GitHub issue repository identity is unavailable.');
+    return {
+      owner: parsed.owner,
       name: parsed.name,
-      host,
+      host:
+        parsed.host ||
+        (repository.issueHost && repository.issueHost !== 'github.com' ? repository.issueHost : ''),
     };
-    if (!repoIdentity.owner || !repoIdentity.name) {
-      throw new Error('GitHub repository identity is unavailable.');
-    }
-    return repoIdentity;
   };
   return {
+    repository() {
+      return repository.issueRepo;
+    },
+    repositoryBoundary() {
+      return { ...repository };
+    },
     async issue(number, { refresh = false } = {}) {
       const key = Number(number);
       if (!refresh && issueCache.has(key)) return issueCache.get(key);
       const parsed = parseGhJson(
-        gh(root, ['issue', 'view', String(key), ...repoArgs, '--json', issueFields]),
+        runGhExact(
+          root,
+          ['issue', 'view', String(key), ...issueRepoArgs, '--json', issueFields],
+          issueEnv,
+        ),
         'gh issue view',
       );
       const issue = {
         ...parsed,
+        source_repo: repository.issueRepo,
         labels: (parsed.labels ?? []).map((label) =>
           typeof label === 'string' ? { name: label } : label,
         ),
@@ -1111,7 +1455,12 @@ export function createReadonlyGitHubAdapter({
     },
     viewerLogin() {
       try {
-        const login = gh(root, ['api', 'user', '--jq', '.login']).trim();
+        const target = targetRepo();
+        const login = runGhExact(
+          root,
+          ['api', 'user', ...(target.host ? ['--hostname', target.host] : []), '--jq', '.login'],
+          issueEnv,
+        ).trim();
         return login || 'github-actions[bot]';
       } catch {
         return 'github-actions[bot]';
@@ -1119,17 +1468,21 @@ export function createReadonlyGitHubAdapter({
     },
     listIssueReferences() {
       const parsed = parseGhJson(
-        gh(root, [
-          'issue',
-          'list',
-          ...repoArgs,
-          '--state',
-          'all',
-          '--limit',
-          '5000',
-          '--json',
-          'number,title',
-        ]),
+        runGhExact(
+          root,
+          [
+            'issue',
+            'list',
+            ...issueRepoArgs,
+            '--state',
+            'all',
+            '--limit',
+            '5000',
+            '--json',
+            'number,title',
+          ],
+          issueEnv,
+        ),
         'gh issue list',
       );
       return Array.isArray(parsed) ? parsed : [];
@@ -1138,21 +1491,25 @@ export function createReadonlyGitHubAdapter({
       const key = Number(number);
       if (authorAssociationCache.has(key)) return authorAssociationCache.get(key);
       const target = targetRepo();
-      const out = gh(root, [
-        'api',
-        'graphql',
-        ...(target.host ? ['--hostname', target.host] : []),
-        '-f',
-        `owner=${target.owner}`,
-        '-f',
-        `repo=${target.name}`,
-        '-F',
-        `num=${key}`,
-        '-f',
-        'query=query($owner: String!, $repo: String!, $num: Int!) { repository(owner: $owner, name: $repo) { issue(number: $num) { authorAssociation } } }',
-        '--jq',
-        '.data.repository.issue.authorAssociation',
-      ]).trim();
+      const out = runGhExact(
+        root,
+        [
+          'api',
+          'graphql',
+          ...(target.host ? ['--hostname', target.host] : []),
+          '-f',
+          `owner=${target.owner}`,
+          '-f',
+          `repo=${target.name}`,
+          '-F',
+          `num=${key}`,
+          '-f',
+          'query=query($owner: String!, $repo: String!, $num: Int!) { repository(owner: $owner, name: $repo) { issue(number: $num) { authorAssociation } } }',
+          '--jq',
+          '.data.repository.issue.authorAssociation',
+        ],
+        issueEnv,
+      ).trim();
       const association = String(out).trim().toUpperCase();
       if (!association) throw new Error('GitHub issue author association is unavailable.');
       authorAssociationCache.set(key, association);
@@ -1160,21 +1517,25 @@ export function createReadonlyGitHubAdapter({
     },
     issueReopenedAt(number) {
       const target = targetRepo();
-      const out = gh(root, [
-        'api',
-        'graphql',
-        ...(target.host ? ['--hostname', target.host] : []),
-        '-f',
-        `owner=${target.owner}`,
-        '-f',
-        `repo=${target.name}`,
-        '-F',
-        `num=${Number(number)}`,
-        '-f',
-        'query=query($owner: String!, $repo: String!, $num: Int!) { repository(owner: $owner, name: $repo) { issue(number: $num) { timelineItems(itemTypes: [REOPENED_EVENT], last: 1) { nodes { ... on ReopenedEvent { createdAt } } } } } }',
-        '--jq',
-        '.data.repository.issue.timelineItems.nodes[0].createdAt // empty',
-      ]).trim();
+      const out = runGhExact(
+        root,
+        [
+          'api',
+          'graphql',
+          ...(target.host ? ['--hostname', target.host] : []),
+          '-f',
+          `owner=${target.owner}`,
+          '-f',
+          `repo=${target.name}`,
+          '-F',
+          `num=${Number(number)}`,
+          '-f',
+          'query=query($owner: String!, $repo: String!, $num: Int!) { repository(owner: $owner, name: $repo) { issue(number: $num) { timelineItems(itemTypes: [REOPENED_EVENT], last: 1) { nodes { ... on ReopenedEvent { createdAt } } } } } }',
+          '--jq',
+          '.data.repository.issue.timelineItems.nodes[0].createdAt // empty',
+        ],
+        issueEnv,
+      ).trim();
       return out || null;
     },
     issueAuthorPermission(login) {
@@ -1183,13 +1544,23 @@ export function createReadonlyGitHubAdapter({
       const key = normalized.toLowerCase();
       if (authorPermissionCache.has(key)) return authorPermissionCache.get(key);
       const target = targetRepo();
-      const out = gh(root, [
-        'api',
-        ...(target.host ? ['--hostname', target.host] : []),
-        `repos/${target.owner}/${target.name}/collaborators/${encodeURIComponent(normalized)}/permission`,
-        '--jq',
-        '.permission',
-      ]).trim();
+      const out = runGhExact(
+        root,
+        [
+          'api',
+          ...(target.host ? ['--hostname', target.host] : []),
+          'repos/' +
+            target.owner +
+            '/' +
+            target.name +
+            '/collaborators/' +
+            encodeURIComponent(normalized) +
+            '/permission',
+          '--jq',
+          '.permission',
+        ],
+        issueEnv,
+      ).trim();
       const permission = String(out).trim().toLowerCase();
       if (!permission) throw new Error('GitHub issue author permission is unavailable.');
       authorPermissionCache.set(key, permission);
@@ -1198,27 +1569,34 @@ export function createReadonlyGitHubAdapter({
   };
 }
 
+export function createReadonlyGitHubAdapter(options = {}) {
+  return buildReadonlyGitHubAdapter(createFeedbackAdapterScope(options));
+}
+
 export function createWritebackGitHubAdapter({
   projectRoot = process.cwd(),
   env = process.env,
 } = {}) {
-  const readonly = createReadonlyGitHubAdapter({ projectRoot, env });
-  const root = resolve(projectRoot);
-  const repoArgs = repoArgsFor(root, env);
+  const scope = createFeedbackAdapterScope({ projectRoot, env });
+  const readonly = buildReadonlyGitHubAdapter(scope);
+  const { root, issueRepoArgs, issueEnv } = scope;
   return {
     ...readonly,
     async editIssue(number, changes = {}) {
       if (!(changes.addLabels?.length || changes.removeLabels?.length)) return false;
-      const args = ['issue', 'edit', String(Number(number)), ...repoArgs];
+      const args = ['issue', 'edit', String(Number(number)), ...issueRepoArgs];
       for (const label of changes.addLabels ?? []) args.push('--add-label', label);
       for (const label of changes.removeLabels ?? []) args.push('--remove-label', label);
-      gh(root, args);
+      runGhExact(root, args, issueEnv);
       return true;
     },
     async comment(number, body) {
-      gh(root, ['issue', 'comment', String(Number(number)), ...repoArgs, '--body-file', '-'], {
-        input: body,
-      });
+      runGhExact(
+        root,
+        ['issue', 'comment', String(Number(number)), ...issueRepoArgs, '--body-file', '-'],
+        issueEnv,
+        { input: body },
+      );
       return true;
     },
   };
@@ -1304,6 +1682,25 @@ function writeJsonAtomic(path, value) {
   }
 }
 
+function secretValuesFromEnvironment(env = process.env) {
+  return Object.entries(env)
+    .filter(
+      ([name, value]) => typeof value === 'string' && value.length >= 4 && SECRET_ENV_RE.test(name),
+    )
+    .map(([, value]) => value)
+    .filter((value, index, values) => values.indexOf(value) === index);
+}
+
+function redactSecretValues(text, secrets = []) {
+  let result = String(text ?? '');
+  for (const secret of secrets) {
+    if (typeof secret === 'string' && secret.length >= 4) {
+      result = result.split(secret).join('[REDACTED]');
+    }
+  }
+  return result;
+}
+
 function loadPolicyForCli(options) {
   const projectRoot = resolve(options.projectRoot);
   const policyPath = isAbsolute(options.policyPath)
@@ -1313,6 +1710,41 @@ function loadPolicyForCli(options) {
   return autopilot.loadPolicy(policyPath, { projectRoot, absoluteBase: projectRoot });
 }
 
+function assertPlanReportRepository(plan, boundary, candidates = []) {
+  if (!boundary?.issueRepo || !boundary?.codeRepo) {
+    throw new Error('current repository boundary is unavailable for the plan report');
+  }
+  const issueValues = [
+    ['issue_repo', plan?.issue_repo],
+    ['repository_boundary.issue_repo', plan?.repository_boundary?.issue_repo],
+    ['external_feedback.source_repo', plan?.external_feedback?.source_repo],
+  ].filter(([, value]) => value !== undefined && value !== null && String(value).trim() !== '');
+  const codeValues = [
+    ['code_repo', plan?.code_repo],
+    ['repository_boundary.code_repo', plan?.repository_boundary?.code_repo],
+  ].filter(([, value]) => value !== undefined && value !== null && String(value).trim() !== '');
+  const hasCandidates = Array.isArray(candidates) && candidates.length > 0;
+  if (hasCandidates && issueValues.length === 0) {
+    throw new Error('plan report is missing issue_repo identity for analysis candidates');
+  }
+  if (hasCandidates && codeValues.length === 0) {
+    throw new Error('plan report is missing code_repo identity for analysis candidates');
+  }
+  if (hasCandidates && plan?.repository_boundary?.matched !== true) {
+    throw new Error('plan report repository_boundary is not matched');
+  }
+  for (const [field, value] of issueValues) {
+    if (!feedbackCore.sameSourceRepo(value, boundary.issueRepo)) {
+      throw new Error(`plan report ${field} does not match the current issue repository`);
+    }
+  }
+  for (const [field, value] of codeValues) {
+    if (!feedbackCore.sameSourceRepo(value, boundary.codeRepo)) {
+      throw new Error(`plan report ${field} does not match the current code repository`);
+    }
+  }
+}
+
 async function main(argv = process.argv.slice(2)) {
   const options = parseCliArgs(argv);
   if (options.help) {
@@ -1320,13 +1752,15 @@ async function main(argv = process.argv.slice(2)) {
     return 0;
   }
   const projectRoot = resolve(options.projectRoot);
+  const secrets = secretValuesFromEnvironment(process.env);
   if (options.command === 'collect') {
     if (!options.outputDir) throw new Error('collect requires --output-dir');
     const loaded = loadPolicyForCli(options);
     let candidates = [];
     let mode = loaded.policy.mode;
+    let plan = null;
     if (options.planReport) {
-      const plan = JSON.parse(readFileSync(resolve(options.planReport), 'utf-8'));
+      plan = JSON.parse(readFileSync(resolve(options.planReport), 'utf-8'));
       if (plan.policy_hash && plan.policy_hash !== loaded.hash) {
         throw new Error('plan report policy_hash does not match the current policy');
       }
@@ -1338,6 +1772,11 @@ async function main(argv = process.argv.slice(2)) {
       candidates = options.issues.split(',').map((item) => Number(item.trim()));
     }
     const github = createReadonlyGitHubAdapter({ projectRoot });
+    if (plan) {
+      const boundary =
+        typeof github.repositoryBoundary === 'function' ? github.repositoryBoundary() : null;
+      assertPlanReportRepository(plan, boundary, candidates);
+    }
     const result = await collectFeedbackAnalysisRequests({
       policy: loaded.policy,
       github,
@@ -1345,7 +1784,7 @@ async function main(argv = process.argv.slice(2)) {
       candidates,
       mode,
       now: options.now,
-      secrets: [process.env.GH_TOKEN, process.env.GITHUB_TOKEN].filter(Boolean),
+      secrets,
     });
     const outputDir = resolve(options.outputDir);
     mkdirSync(outputDir, { recursive: true });
@@ -1392,7 +1831,7 @@ async function main(argv = process.argv.slice(2)) {
       dryRun: options.dryRun,
       allowManualModel: options.allowManualModel,
       now: options.now,
-      secrets: [process.env.GH_TOKEN, process.env.GITHUB_TOKEN].filter(Boolean),
+      secrets,
     });
     if (options.outputPath) writeJsonAtomic(options.outputPath, result);
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -1408,7 +1847,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       process.exitCode = code;
     })
     .catch((error) => {
-      process.stderr.write(`Error: ${error.message}\n`);
+      process.stderr.write(
+        'Error: ' +
+          redactSecretValues(error.message, secretValuesFromEnvironment(process.env)) +
+          '\n',
+      );
       process.exitCode = 1;
     });
 }
