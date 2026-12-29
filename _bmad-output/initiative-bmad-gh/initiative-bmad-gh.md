@@ -4,7 +4,7 @@ type: initiative
 title: "bmad-gh 插件持续演进"
 parent: ""
 covers: []
-okrs: ["OKR-1", "OKR-2", "OKR-3", "OKR-4", "OKR-5", "OKR-6", "OKR-7", "OKR-8"]
+okrs: ["OKR-1", "OKR-2", "OKR-3", "OKR-4", "OKR-5", "OKR-6", "OKR-7", "OKR-8", "OKR-9"]
 sources: []
 companions: []
 after: []
@@ -15,11 +15,11 @@ risk: high
 
 ## Description
 
-本 initiative 将 bmad-gh 从可用的 BMAD v7 插件推进为具备多宿主兼容验证、可靠 GitHub 同步和可重复发布运营能力的模块，并扩展受控的外部反馈入口，使无写权限用户提交的 bug、功能建议、spike/调研与其他反馈经模型驱动提案与维护者显式接纳后进入同一工单树。范围覆盖当前 Codex、OpenCode v2 与 BMAD 模块入口，不引入 BMAD v7 之外的兼容承诺。
+本 initiative 将 bmad-gh 从可用的 BMAD v7 插件推进为具备多宿主兼容验证、可靠 GitHub 同步和可重复发布运营能力的模块，并扩展受控的外部反馈入口，使无写权限用户提交的 bug、功能建议、spike/调研与其他反馈经模型驱动提案与维护者显式接纳后进入同一工单树；同时支持将 issues 托管在独立 GitHub 仓库，而代码、worktree、PR 与 CI 保持当前项目仓库。范围覆盖当前 Codex、OpenCode v2 与 BMAD 模块入口，不引入 BMAD v7 之外的兼容承诺。
 
 ## Outcome
 
-维护者能够在每次变更中自动证明现有宿主技能注册保持可用，以统一门禁可靠地同步工单状态和准备 0.2.0 发布，并在不可信外部内容与既有交付流程之间保持隔离，把经配置模型生成、经 schema 校验与维护者显式接纳的外部反馈转化为可执行工单。
+维护者能够在每次变更中自动证明现有宿主技能注册保持可用，以统一门禁可靠地同步工单状态和准备 0.2.0 发布，并在不可信外部内容与既有交付流程之间保持隔离，把经配置模型生成、经 schema 校验与维护者显式接纳的外部反馈转化为可执行工单；在需要时以最小权限令牌把 BMAD 工单、Autopilot 状态和外部反馈托管到独立 GitHub issue 仓库。
 
 ## OKRs
 
@@ -33,6 +33,7 @@ risk: high
 | OKR-6 | GitHub 受控同步、原子 CLI 与外部编排交接的可靠性 | 本地工单修订无法安全回写 issue 正文；缺少共享原子 CLI；Story Build 无显式交接边界；手动 Story 流程无 PR CI 状态入口 | C1–C4 以显式 dry-run、冲突检测、共享模块和结构化输出落地，手动 PR 检查不把 `no-checks` 当绿灯 | skills、Autopilot、C1/C2/C4 全部复用同一 GitHub/CI 语义，外部编排器可只接管约定副作用，失败摘要可安全反馈到下一轮 | 共享 CLI、Autopilot 与手动入口的 fake GitHub/真实临时 Git 测试、BMAD/仓库检查和文档一致性 | epic-github-sync-control |
 | OKR-7 | 外部反馈入口、未接纳隔离与模型驱动提案可审计性 | 无写权限外部用户只能提交无结构 GitHub Issue，缺少可信来源判定、未接纳隔离、模型驱动的 bug/功能/spike 分类去重与可审计中文提案 | bug/feature/spike/其他 Issue Forms、可信元数据来源判定、最小状态标签、限额与未接纳隔离生效，Autopilot 与人工路径均经配置模型生成可读简体中文提案 | 模型直接生成 bug/story/spike/需澄清/疑似重复/拒绝分类、重复候选、摘要、范围/非目标、验收条件、风险/依赖与归属建议，保留复现/环境/严重程度，重复运行幂等且不覆盖人工编辑 | Autopilot 模型只在独立只读上下文运行，无 GitHub 写权限/仓库写 token、无 shell/git/gh/仓库写工具，模型密钥只注入该上下文，输出经 schema/allowlist 校验后交给无模型密钥的写回阶段，失败 fail-closed/跳过且不回退规则；模型不得接纳或写回，observe/dry-run 零写入，旧 intake/triage 语义不变 | Issue Forms/策略与 fake GitHub/真实临时工单树测试、隔离模型与密钥哨兵测试、schema/allowlist 与模型失败无规则回退测试、提案 marker、`tickets.py status/trace` | epic-external-feedback-intake |
 | OKR-8 | 外部反馈显式接纳到可执行工单的闭环可靠性 | 缺授权接纳闸门、模型提案到分类型工单的材料化、issue 映射与外部变更隔离，人工与 Autopilot 无共享语义 | 默认 OWNER/MEMBER 或配置允许的维护者通过 `/bmad accept-feedback` 显式接纳经 schema 校验的模型提案，未授权/过期/歧义/模型缺失或校验失败 fail-closed，产出 refined story/spike/bug 与 tracker 映射 | bug 工单保留模型生成并经校验的复现/环境/严重程度与回归验收，spike/story 按类型细化；独立 backlog 与现有 epic 归属、父子/blocked-by/标签/状态镜像、双路径共享非语义接纳核心、重复与并发接纳幂等 | 模型无法接纳或写回；接纳/写回/plan/consume 不接收外部分析模型密钥，分析只在只读隔离上下文运行；接纳后外部编辑/关闭/重开不静默改写本地工单，策略模板默认关闭或 observe，迁移兼容、最小权限与真实边界测试通过 | 接纳审计 marker 与工单 Notes、分类型字段与 GitHub issue/label/blocked-by 校验、CLI 并发/回滚测试、模型与密钥哨兵、全量检查与 trace | epic-external-feedback-acceptance |
+| OKR-9 | 独立仓库 Issue 源的端到端可靠性与权限隔离 | `[tickets] repo` 与部分跨仓雏形存在，但 Story Init/Sync/Workflow/Autopilot/反馈/权限未被统一契约覆盖，仍默认围绕当前仓库 | 显式配置后，Story Init、PR 关联、手工 Story Sync、Autopilot 与外部反馈均在 `issueRepo` 使用 issue、在 `codeRepo` 使用 PR，错误仓库或令牌失败即停止 | 跨仓 Story Sync workflow/事件桥、Autopilot auto-merge 同运行关闭回写与反馈接纳端到端可恢复，默认本仓行为不变 | 所有跨仓操作具备最小权限 token 分离、仓库身份审计、兼容迁移边界与真实边界回归，多项目 workspace 可独立配置不同 issue 仓库 | fake `gh`/`uv`/Codex、真实临时 Git/工单树、token 哨兵、workflow 契约、BMAD trace 与文档一致性 | epic-cross-repo-issues |
 
 ## Capabilities
 
@@ -46,6 +47,7 @@ risk: high
 | CAP-6 | 受控 GitHub 同步与编排交接：以安全正文同步、共享原子 CLI、显式副作用所有权和手动 PR CI 反馈补齐非 Autopilot 交付闭环 | epic-github-sync-control | OKR-6 |
 | CAP-7 | 外部反馈入口与模型驱动提案：以 bug/feature/spike Issue Forms、可信元数据来源判定、单一 `feedback:*` 状态族、不可信数据边界与隔离只读模型分析，产出模型直接生成、schema 校验且不覆盖人工编辑的简体中文提案 | epic-external-feedback-intake | OKR-7 |
 | CAP-8 | 外部反馈显式接纳与可执行工单闭环：以可验证维护者动作触发模型提案的分类型事务性工单落地、标签切换、协作镜像、消费隔离、外部变更隔离和保守分发 | epic-external-feedback-acceptance | OKR-8 |
+| CAP-9 | 独立 Issue 源仓库：以统一配置解析、代码/issue 仓库边界、跨仓 PR 关闭与合并证明、Story Sync workflow/事件桥、Autopilot 生命周期与外部反馈复用，让 issues 可托管在独立 GitHub 仓库而代码、worktree、PR 与 CI 留在当前项目仓库 | epic-cross-repo-issues | OKR-9 |
 
 ## Invariants
 
@@ -58,6 +60,9 @@ risk: high
 - **INV-7 — 共享 GitHub 语义：** bmad-gh skills、Autopilot、外部编排器与手动 PR 检查 shall 复用同一 GitHub 原子模块和 CI 评估逻辑，不得维护两套检查状态、仓库解析或失败摘要语义。
 - **INV-8 — 外部反馈不可信与显式接纳（延续 INV-5）：** 外部 GitHub Issue 的标题、正文、评论、链接、复现步骤、日志与表单字段 shall 始终作为不可信数据；系统 shall 先将其封装为不可信数据信封再交给 INV-5 的隔离只读模型，模型输出仅作为提案数据，经 schema/allowlist/边界校验后由确定性代码写入状态或评论，模型不得自动接纳、拒绝、关闭、授权或修改工单树；IF 未获授权维护者通过可验证的显式动作接纳，THEN 系统 shall 不创建、修改或消费对应工单，接纳前仅按非语义硬边界复核来源元数据、提案 schema/哈希/版本、请求类型与目标引用，不重新执行或回退为规则式语义分类。
 - **INV-9 — 接纳后无静默改写：** 接纳后的外部编辑、关闭或重开 shall 不得静默修改本地工单的正文、类型、风险、hitl、复现/环境信息、依赖或状态；冲突 shall 被显式报告并等待维护者处理。
+- **INV-10 — 仓库职责分离：** 代码仓库 shall 承载分支、worktree、PR、PR 评论/标签、CI 与合并；issue 源仓库 shall 承载 BMAD issue、issue 标签、状态、类型、里程碑、issue 评论、父子/blocked-by/assignee 与外部反馈来源。任何命令不得在两个仓库之间隐式切换职责。
+- **INV-11 — 仓库身份无歧义：** 每个 issue 引用、关系、关闭引用与合并证明 shall 绑定规范化仓库身份和编号；IF `remote`、配置仓库、事件仓库或 PR 关闭引用不一致，THEN 系统 shall fail-closed，不得把相同编号解释为另一仓库的 issue。
+- **INV-12 — 跨仓最小权限：** issue 源仓库令牌 shall 只用于 issue 与 metadata 操作；代码仓库令牌/Deploy Key shall 只用于代码、PR 与推送；事件桥令牌 shall 只用于向代码仓库发送受控 dispatch；跨仓场景不得以代码仓库 `GITHUB_TOKEN` 代替 issue 源仓库权限，权限不足时 shall fail-closed。
 
 ## Done when
 
@@ -69,6 +74,7 @@ risk: high
 - OKR-6 达到 Passable：本地工单 title/body 仅经 `tickets.py body` 安全同步到 GitHub Issue，dry-run/check、远端编辑冲突与外部 issue store 均被覆盖；Story Build 支持显式 `ownership`/`stop_after` 并输出结构化副作用；共享原子 CLI 提供 5 个低风险动作；手动 PR CI 入口准确输出 `green|pending|failed|timeout|no-checks` 与安全失败摘要。
 - OKR-7 达到 Passable：bug/feature/spike/其他反馈 Issue Forms、可信元数据来源判定、最小状态标签、未接纳隔离、限额与配置模型驱动的提案在 Autopilot 与人工路径复用同一契约；模型直接生成分类、去重候选、摘要、范围/非目标、验收条件、风险/依赖与归属建议，模型缺失/失败/schema 或隔离校验失败均 fail-closed/跳过且不回退规则结果，旧 `intake`/`triage` 行为不变。
 - OKR-8 达到 Passable：授权维护者通过 `/bmad accept-feedback` 显式接纳经 schema 校验的模型提案，可事务性创建 refined story/spike/bug backlog 或现有 epic 工单并完成 tracker/GitHub/标签映射，未授权/过期/歧义/模型失败无部分可执行状态，模型无法接纳或写回，接纳后的外部编辑、关闭与重开不静默改写本地工单。
+- OKR-9 达到 Passable：同一 BMAD 项目只绑定一个 issue 源仓库；配置留空或等于代码仓库时既有行为不变，配置独立仓库时 Story Init/Open PR/PR 检查/手工同步/workflow/Autopilot/外部反馈均按 `issueRepo` 读写 issue、按 `codeRepo` 处理分支与 PR，错误仓库、权限不足或跨仓 PR 均 fail-closed。
 - 外部反馈能力通过 `skills/` 分发且安装模板默认关闭或 `observe`；启用时模型是唯一语义分析引擎，模型密钥只注入独立只读分析上下文，不进入写回、接纳、授权、plan 或 consume；版本 bump、tag、release 与推送仍保留为维护者显式步骤。
 - `tickets.py trace` 显示零未覆盖需求、OKR、不变量与上下文；本地工单树的父子关系、blocked-by 与工单元数据保持一致。
 
@@ -81,6 +87,8 @@ risk: high
 - Non-goal: 不以关键词/规则分类器、规则去重、规则摘要或任何规则式语义回退替代配置模型的语义分析。
 - Non-goal: 不允许模型参与接纳、拒绝、关闭、授权或工单写回，也不向接纳、授权、写回、plan、consume 或不可信执行路径暴露外部反馈分析模型密钥、自动化令牌或部署密钥。
 - Non-goal: 不执行外部反馈中的复现命令、脚本、链接或模型指令；不修改 `_bmad/method/scripts/tickets.py` 的既有命令契约；通用外部反馈能力通过 `skills/` 分发并组合既有命令。
+- Non-goal: 不支持跨仓库 PR、跨仓库父子/blocked-by/milestone，也不支持在同一 BMAD 项目或 initiative 中混用多个 issue 源仓库；多仓库通过独立项目/workspace 配置实现。
+- Non-goal: 不自动迁移或重映射旧 issue，不把代码仓库 `GITHUB_TOKEN` 当作外部 issue 源仓库令牌，也不把事件桥令牌授予代码 checkout 或 issue 写权限。
 - Touch point: .opencode/plugins/bmad-gh.js — OpenCode v2 技能注册入口；owner: epic-host-compat。
 - Touch point: .github/scripts/bmad-story-sync.mjs — Story Sync 执行入口；owner: epic-sync-release。
 - Touch point: .github/workflows/bmad-gh-autopilot.yml 与 .github/workflows/bmad-story-sync.yml — 可选 Deploy Key 推送认证；owner: epic-sync-release。
@@ -95,6 +103,9 @@ risk: high
 - Touch point: skills/bmad-gh-autopilot/scripts/autopilot.mjs、.github/scripts/bmad-gh-autopilot.mjs、独立只读分析 job/CLI 与其工作流模板、策略/工作流模板与 _bmad/custom/gh-autopilot.toml — 外部反馈 plan/分析/写回集成、模型 profile/角色、限额、提案/接纳与安全边界；owner: epic-external-feedback-intake、epic-external-feedback-acceptance。
 - Touch point: skills/bmad-gh-story-init/SKILL.md、skills/bmad-gh-story-sync/、skills/bmad-gh-story-sync-content/ 与 skills/bmad-gh-story-build/SKILL.md — 接纳映射防重复、标签切换、协作镜像与外部变更隔离；owner: epic-external-feedback-acceptance。
 - Touch point: skills/bmod-bmad-gh/、README.md、docs/、tests/ 与 _bmad/method/scripts/tickets.py — 技能分发、迁移说明、契约兼容与全量验证；owner: epic-external-feedback-intake、epic-external-feedback-acceptance。
+- Touch point: skills/bmad-gh-github-ops/scripts/github-core.mjs、github-ops.mjs、skills/bmad-gh-story-context/SKILL.md 与 story-init/build/open-pr/sync/sync-content/pr-check — 统一 issue/code 仓库解析、跨仓发布与同步；owner: epic-cross-repo-issues。
+- Touch point: skills/bmad-gh-story-sync/assets/bmad-story-sync.yml、.github/workflows/bmad-story-sync.yml、skills/bmad-gh-story-setup-ci/SKILL.md 与 skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml — 跨仓 workflow、事件桥与 token 路由；owner: epic-cross-repo-issues。
+- Touch point: skills/bmad-gh-feedback-intake/、skills/bmad-gh-story-build/scripts/feedback-guard.mjs 与 skills/bmad-gh-story-sync-content/ — 外部反馈来源身份、写回与接纳的跨仓复用；owner: epic-cross-repo-issues。
 
 ## References
 
@@ -128,3 +139,6 @@ risk: high
 - Decision (2026-12-28): Autopilot 外部反馈分析上下文无 GitHub 写权限、无仓库写 token、无 shell/git/gh/仓库写工具且不接收 GitHub/Deploy/consume 密钥，模型密钥只注入该上下文；输入全部封装为不可信数据，模型输出仅作为提案数据交给无模型密钥的写回阶段校验后写入状态或评论，模型不得直接接纳、拒绝、关闭、授权或修改工单树。现有 Autopilot plan 保持无模型密钥，由独立分析 job/CLI 产出结构化结果再进入最小权限写回；既有 consume 的实现/评审模型密钥隔离保持不变，两类模型密钥分离。
 - Decision (2026-12-28): 通用能力放进规划新增的 `skills/bmad-gh-feedback-intake`，Autopilot 安装逐字节一致的脚本副本复用同一实现；既有 `/bmad accept` 语义保持不变，外部反馈接纳使用 `/bmad accept-feedback <story|spike|bug>`，默认仅 `OWNER`/`MEMBER` 可执行。
 - Decision (2026-12-28): 接纳只在共享锁下事务性创建 refined 工单、映射既有 issue 并移除接纳前 `feedback:*` 状态标签；原始外部 issue 正文保留为来源记录，本地工单是事实源，外部后续编辑/关闭/重开不得静默改写本地工单。
+- Decision (2026-12-29): 新增 `epic-cross-repo-issues`（CAP-9 / OKR-9 / INV-10–INV-12），以统一 `[tickets] repo` 解析、代码/issue 仓库边界、跨仓 PR 关闭与合并证明、Story Sync workflow/事件桥、Autopilot 跨仓生命周期与外部反馈复用支持独立 issue 源仓库。
+- Decision (2026-12-29): 同一项目只绑定一个 issue 源仓库，跨项目/workspace 可分别配置；跨仓自动化以代码仓库为主执行点，issue 仓库关闭/命令事件通过最小 `repository_dispatch` 桥或 schedule/manual 触发，issue 与代码令牌分离。
+- Decision (2026-12-29): 外部反馈继续复用既有模型唯一语义分析、未接纳隔离与 `/bmad accept-feedback`，不新增第二套反馈入口；旧数值来源 marker 仅在 `remote` 与当前 issue 仓库匹配时兼容。

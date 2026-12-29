@@ -1,10 +1,16 @@
 ---
-id: 5
+id: 2
 type: story
 title: "跨仓 Story Sync workflow 与最小事件桥"
-parent: epic-autopilot-intake
-after: ["62"]
-hitl: false
+parent: epic-cross-repo-issues
+covers: ["E09-REQ-10", "E09-REQ-14"]
+okrs: ["OKR-9"]
+invariants: ["INV-2", "INV-5", "INV-7", "INV-10", "INV-11", "INV-12"]
+context: ["skills/bmad-gh-story-sync/assets/bmad-story-sync.yml", ".github/workflows/bmad-story-sync.yml", ".github/scripts/bmad-story-sync.mjs", ".github/scripts/github-core.mjs", "skills/bmad-gh-story-sync/scripts/sync-github-status.mjs", "skills/bmad-gh-story-sync/SKILL.md", "skills/bmad-gh-story-setup-ci/SKILL.md", "skills/bmad-gh-github-ops/scripts/github-core.mjs", "docs/architecture.md", "docs/reference/configuration.md", "docs/guides/getting-started.md", "docs/development/testing.md", "tests/bmad-gh/skills.test.mjs", "tests/bmad-gh/sync-github-status.test.mjs", "tests/packaging.test.mjs"]
+after: [1]
+refined: true
+hitl: true
+risk: high
 tracker_id: "63"
 remote: "https://github.com/wqwz111/bmad-gh/issues/63"
 tracker_status: backlog
@@ -46,8 +52,6 @@ Verify: 运行 `npm run check`、`npm test`、`uv run _bmad/method/scripts/ticke
 - reference — docs/reference/configuration.md, Story Sync 参数
 - guide — docs/guides/getting-started.md, Issues 位于其他仓库
 - testing — docs/development/testing.md, Story Sync 与 workflow 契约
-- covers — **E09-REQ-10 — Story Sync workflow：** WHEN 同仓运行，Story Sync workflow shall 保持现有 `issues.closed` 行为；WHEN 使用独立 issue 仓库，代码仓库 workflow shall 支持 `workflow_dispatch`、可选 `schedule` 或经校验的 `repository_dispatch`，并用 `issueRepo` 读取 issue、用 `codeRepo` 推送镜像；事件桥 shall 只发送最小关闭事件信息且不得写 issue 仓库。
-- covers — **E09-REQ-14 — 最小权限 token：** 跨仓运行时 shall 使用分离的 issue、代码与事件桥凭据：`TICKET_ISSUE_TOKEN` 仅访问 `issueRepo` 的 issue/metadata，代码令牌/`TICKET_SYNC_DEPLOY_KEY` 仅访问 `codeRepo`，`TICKET_BRIDGE_TOKEN` 仅用于事件 dispatch；跨仓场景 shall 不把 `GITHUB_TOKEN` 回退用于外部 issue 仓库；任何 token/secret shall 不进入配置、日志、评论、artifact、Codex 或隔离模型。
 
 ## Notes
 
@@ -55,16 +59,3 @@ Verify: 运行 `npm run check`、`npm test`、`uv run _bmad/method/scripts/ticke
 - Decision (2026-12-29): 事件桥模板只部署在 issue 仓库，仅提交最小关闭事件并以 `TICKET_BRIDGE_TOKEN` 向代码仓库发送 `repository_dispatch`；不得获得 issue 写权限或代码 checkout 权限。
 - Hitl: 维护者配置代码仓库 `TICKET_ISSUE_TOKEN`、按需配置 `TICKET_BRIDGE_TOKEN` 与 issue 仓库 relay，并确认分支保护/Deploy Key 与目标 issue 仓库权限。
 - Risk check (high): 评审必须验证同仓无新增必需 secret、跨仓 token 不泄漏、事件 payload 不绕过 issue 状态与仓库校验。
-
-
-## Requirements
-
-Verify: 
-
-## References
-
-- parent — _bmad-output/initiative-bmad-gh/tickets/epic-autopilot-intake/epic-autopilot-intake.md
-
-## Notes
-
-- GitHub issue: https://github.com/wqwz111/bmad-gh/issues/63
