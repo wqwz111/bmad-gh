@@ -195,6 +195,6 @@ context:
 
 - Branch：`story/9.3-跨仓-autopilot-生命周期与授权隔离`。
 - 实现提交：`478dbaadeafb5695d2d05ecd060e7d41a3a39afc`。
-- PR：待 Story Open PR 创建后回填并在合并前更新。
+- PR：[wqwz111/bmad-gh#70](https://github.com/wqwz111/bmad-gh/pull/70)。
 - 交付流程：完成 TEA test-review 与 trace 后由 `bmad-gh-story-open-pr` 推送并创建指向 `main` 的 PR；等待必需检查通过并在无冲突时合并；随后从主检出运行 Story Sync 回写 9.3 与 issue #64 为 `done` 并关闭 issue。
 - 未 bump 版本、未打 tag、未创建 Release。
