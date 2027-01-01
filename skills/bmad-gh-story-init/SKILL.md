@@ -1,6 +1,6 @@
 ---
 name: bmad-gh-story-init
-description: 'Validate and connect BMad''s issue-first ticket tree to GitHub Issues: sets up Sofia''s GitHub store, adopts a legacy v2 issue map without duplicates, validates existing live Issue mappings, and fails closed on local-only tickets. Never publishes local-first tickets. Idempotent: safe to re-run. Use when the user asks to initialize or validate GitHub for BMad tickets, or to adopt a legacy v2 issue map.'
+description: 'Validate and connect BMad''s issue-first ticket tree to GitHub Issues: sets up Sofia''s GitHub store, adopts a legacy v2 issue map without duplicates, installs and enables the default BMAD Autopilot integration, validates existing live Issue mappings, and fails closed on local-only tickets. Never publishes local-first tickets. Idempotent: safe to re-run. Use when the user asks to initialize or validate GitHub for BMad tickets, or to adopt a legacy v2 issue map.'
 ---
 
 # Story Init: Issue-first GitHub Validation & Store Initialization
@@ -16,8 +16,9 @@ bmad-gh builds on that store instead of keeping its own issue map. This skill:
 1. Checks the ticket tree exists
 2. Sets up Sofia's GitHub store, if it is not set up yet
 3. Adopts a legacy v2 issue map, so no story gets a second issue
-4. Validates that every formal ticket already has a matching live Issue in `issueRepo`
-5. Fails closed on local-only or cross-repository tickets; it never creates missing Issues
+4. Installs and enables the unified BMAD Autopilot workflow, policy, and scripts by default; existing explicit configuration is preserved
+5. Validates that every formal ticket already has a matching live Issue in `issueRepo`
+6. Fails closed on local-only or cross-repository tickets; it never creates missing Issues
 
 It is **idempotent**: safe to re-run whenever tickets were added.
 
@@ -122,7 +123,32 @@ BMad v7 tickets **before** Sofia publishes, or she would file every story a seco
 
 ---
 
-## Phase 4: Validate Issue-first Admission (No Local-first Publication)
+## Phase 4: Default BMAD Autopilot Integration
+
+BMAD Autopilot is part of the default bmad-gh initialization path. Run its idempotent installer from the main checkout:
+
+```bash
+node "{skill-root}/../bmad-gh-story-setup-autopilot/scripts/install-autopilot.mjs" --project-root "{project-root}"
+```
+
+- On a fresh repository, the installer writes `.github/workflows/bmad-gh-autopilot.yml`, all runtime copies under
+  `.github/scripts/`, and `_bmad/custom/gh-intake.toml`. The generated policy defaults to `enabled = true`,
+  `intake.mode = "auto"`, `consume.mode = "auto"`, `auto_merge = false`, `require_ci_green = true`, and external
+  feedback disabled. No separate optional-extension setup call is required.
+- Existing policy files are preserved byte-for-byte. A legacy `_bmad/custom/gh-autopilot.toml` keeps working through
+  the compatibility loader and is not silently migrated. Existing workflow or script files that differ from the
+  canonical copies are reported as `kept` conflicts; never overwrite them unless the user explicitly asks to refresh
+  through `bmad-gh-story-setup-autopilot` with `--force`.
+- For an explicit opt-out, run the installer with `--disabled` when the user requests it. This sets top-level
+  `enabled = false` or creates a disabled policy without adding the workflow. Later Story Init runs preserve that
+  disabled policy. Run with `--enable` only when the user explicitly asks to re-enable Autopilot.
+- Report the installer JSON (`policy.action`, file actions, and `conflicts`). The installer never creates Issues,
+  pushes, or runs workflows. If files were kept because of drift, tell the user to review them with
+  `bmad-gh-story-setup-autopilot` before relying on automatic intake.
+
+---
+
+## Phase 5: Validate Issue-first Admission (No Local-first Publication)
 
 Story Init is **validation and store initialization only**. It must never create a GitHub Issue from a local ticket and
 must never offer “publish the rest” as a normal path.
@@ -147,7 +173,7 @@ must never offer “publish the rest” as a normal path.
 
 ---
 
-## Phase 5: CI Workflow
+## Phase 6: CI Workflow
 
 If `.github/workflows/bmad-story-sync.yml` exists and still mentions `sprint-status.yaml`, it is a legacy workflow that
 is not compatible with BMad v7 and fails on every closed issue. Recommend Story Setup CI (`bmad-gh-story-setup-ci`) to
@@ -155,7 +181,7 @@ replace it.
 
 ---
 
-## Phase 6: Report
+## Phase 7: Report
 
 ```
 === Story Init Complete ===
@@ -164,8 +190,10 @@ Store:       GitHub Issues (<repo>)
 Tickets:     <N> validated, <N> missing live Issue
 Legacy v2:   <N adopted / none found>   <unmatched: N, if any>
 Retired:     <issue map, status:* labels, epic milestones — what the user approved / nothing>
+Autopilot:   <installed / unchanged / disabled / kept conflicts: N>
 
 Next steps:
-  1. Optional: run Story Setup CI (`bmad-gh-story-setup-ci`) to mark tickets done automatically when their PR merges
-  2. Run Story Build (`bmad-gh-story-build`) to build the next ready ticket
+  1. Review `_bmad/custom/gh-intake.toml`, configure the model secrets named by its profiles, and run the strict check
+  2. Optional: run Story Setup CI (`bmad-gh-story-setup-ci`) to mark tickets done automatically when their PR merges
+  3. Run Story Build (`bmad-gh-story-build`) to build the next ready ticket
 ```

@@ -338,8 +338,8 @@ describe('统一策略与模型 proposal', () => {
     expect(typeof api.loadPolicy).toBe('function');
     const template = api.loadPolicy(TEMPLATE_V2, { projectRoot: REPO_ROOT });
     expect(template.policy.version).toBe(2);
-    expect(template.policy.intake.mode).toBe('observe');
-    expect(template.policy.consume.mode).toBe('observe');
+    expect(template.policy.intake.mode).toBe('auto');
+    expect(template.policy.consume.mode).toBe('auto');
     expect(template.policy.consume.auto_merge).toBe(false);
     expect(template.policy.external_feedback.enabled).toBe(false);
 

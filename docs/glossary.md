@@ -42,8 +42,8 @@
 | 内容同步基线 | `_bmad-output/.bmad-gh/issue-content-state.json` 中按 issue repo 与编号保存的 title/body/content SHA-256；只用于检测远端人工编辑和本地/远端同时变化，不保存正文，也不切换执行模式。 |
 | Story Setup CI | `bmad-gh-story-setup-ci`，安装或刷新 `.github/workflows/bmad-story-sync.yml` 与 `.github/scripts/bmad-story-sync.mjs`。 |
 | Story Context | `bmad-gh-story-context`，内部解析项目根、worktree、工单树、store 配置和分支所属工单的共享 skill。 |
-| BMAD Autopilot | bmad-gh 的可选 issue 自动消费扩展，由策略引擎、GitHub Actions workflow、租约、命令授权和受控 Codex consume 组成。 |
-| Story Setup Autopilot | `bmad-gh-story-setup-autopilot`，安装入口：检查已有文件、确认覆盖、说明权限/密钥，并安装 workflow、脚本与默认 observe 策略。 |
+| BMAD Autopilot | bmad-gh 默认集成的 issue-first Intake 与受控消费能力，由策略引擎、GitHub Actions workflow、租约、命令授权和 Codex consume 组成。 |
+| Story Setup Autopilot | `bmad-gh-story-setup-autopilot`，默认安装器的检查、刷新、修复与显式关闭入口：保留已有策略/自定义文件，说明权限与密钥，并支持 `--disabled`/`--enable`。 |
 | 一仓一策 | 每个仓库固定在 v2 `_bmad/custom/gh-intake.toml` 维护一份团队共享策略，并在计划中输出其 `policy_hash`；旧 `gh-autopilot.toml` 仅兼容加载。 |
 | `observe` / `assist` / `auto` | Autopilot 三种模式：`observe` 不自动改 issue/不消费；`assist` 仅在授权 `/bmad run` 后消费；`auto` 在时间窗、并发与 guardrails 内自动消费。 |
 | lease（租约） | 领取 issue 时写入的审计评论；可见正文以自然中文说明尝试次数、预计完成时间与模型，顶部 HTML marker 保存 `run_id`、时间戳、TTL、策略 hash 与模型 profile。活跃租约防止重复消费，consume 失败或超时会写入终态 marker 释放当前租约，过期租约自动回收。 |

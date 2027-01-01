@@ -246,14 +246,16 @@ describe('autopilot policy schema', () => {
     }
   });
 
-  it('parses the template as observe without auto-merge and the repository policy as auto with auto-merge and DeepSeek peak-valley windows', () => {
+  it('parses the template as default-enabled without auto-merge and the repository policy as auto with auto-merge and DeepSeek peak-valley windows', () => {
     const loaded = loadPolicy(TEMPLATE, { projectRoot: REPO_ROOT });
     expect(loaded.policy.version).toBe(2);
     expect(loaded.policy.enabled).toBe(true);
-    expect(loaded.policy.mode).toBe('observe');
-    expect(loaded.policy.intake.mode).toBe('observe');
-    expect(loaded.policy.consume.mode).toBe('observe');
+    expect(loaded.policy.mode).toBe('auto');
+    expect(loaded.policy.intake.mode).toBe('auto');
+    expect(loaded.policy.consume.mode).toBe('auto');
     expect(loaded.policy.consume.auto_merge).toBe(false);
+    expect(loaded.policy.consume.require_ci_green).toBe(true);
+    expect(loaded.policy.external_feedback.enabled).toBe(false);
     expect(loaded.policy.intake.admission).toBe('issue_first');
     expect(loaded.policy.intake.require_labels).toEqual([]);
     expect(loaded.policy.intake.enforce_type_labels).toBe(true);

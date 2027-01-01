@@ -110,7 +110,7 @@ npm run check
 
 ## Version consistency（版本一致性）
 
-当前版本 `0.2.0` 必须同时匹配以下声明：
+当前版本 `0.3.0` 必须同时匹配以下声明：
 
 | 文件 | 字段 |
 |---|---|
@@ -178,13 +178,13 @@ bmad-gh/
 │   │       └── github-ops.mjs                   # 5 个原子 JSON CLI 动作
 │   ├── bmad-gh-autopilot/
 │   │   ├── assets/bmad-gh-autopilot.yml         # Actions 模板
-│   │   ├── assets/gh-intake.toml               # v2 默认一仓一策（observe）
+│   │   ├── assets/gh-intake.toml               # v2 默认启用一仓一策（auto/auto，auto_merge=false）
 │   │   ├── references/autonomy-model.md         # 自主执行前提与人工闸门
 │   │   └── scripts/autopilot.mjs                # 策略/调度/计划/生命周期/consume 引擎
 │   ├── bmad-gh-feedback-intake/
 │   │   ├── assets/issue-templates/               # bug/feature/spike/other Issue Forms
 │   │   └── scripts/feedback-core.mjs             # 来源、限额、未接纳隔离与不可信信封
-│   ├── bmad-gh-story-setup-autopilot/           # 用户可调用的安装 skill
+│   ├── bmad-gh-story-setup-autopilot/           # 默认安装器的检查、刷新与显式关闭入口
 │   ├── bmad-gh-story-init/
 │   ├── bmad-gh-story-build/
 │   │   └── scripts/story-handoff.mjs            # 显式 ownership/stop_after 交接 JSON
@@ -256,7 +256,7 @@ npx bmad-method install -d . -m core-tools,method
 
 外部反馈入口通过 `[intake.external_feedback]` 默认关闭；维护者启用前将 `skills/bmad-gh-feedback-intake/assets/issue-templates/*.yml` 复制到 `.github/ISSUE_TEMPLATE/`，创建单一 `feedback:*` 状态族并审阅作者关联与限额。共享 `feedback-core.mjs` 只做来源判定、不可信内容信封、限额和未接纳隔离，不做模型语义分析。
 
-统一 Intake 的一仓一策固定为 v2 `_bmad/custom/gh-intake.toml`（旧 `gh-autopilot.toml` 仅兼容加载）；本仓库由维护者显式保留 `intake.mode = "auto"`、`consume.mode = "auto"` 与 `auto_merge = true`，安装模板 `skills/bmad-gh-autopilot/assets/gh-intake.toml` 仍保持 `observe`/`observe`/`auto_merge = false` 与外部反馈关闭。所有正式工单必须先有 live Issue，再经统一 `admit/materialize` 本地物化；显式 `[intake.type_labels]` 快速路径，缺类型只走统一模型 proposal（`[intake.triage]`），模型失败不回退关键词规则。自动合并仍须满足 CI 绿灯、同仓可信所有权、非 draft、无冲突、默认分支、路径 guardrails 与 head commit 重验并使用 `--match-head-commit`。workflow 顶层 `permissions: {}`，各 job 按需授权；`plan` 使用 `pull_request` 与显式 CI `workflow_run`，`consume`/分析/写回按 issue 使用独立 concurrency。阶段预算为 `lease_ttl_minutes = 180`、`implement_timeout_minutes = 90`、`review_timeout_minutes = 60`，旧 `execution_timeout_minutes` 仅兼容回退。本仓真实 consume 需要配置 `DEEPSEEK_API_KEY`；模板与本仓策略使用专用环境名 `TRIAGE_API_KEY`，严格校验继续要求它与 consume 角色密钥分离，安装 workflow 固定向隔离 `triage-analyze` job 提供 `TRIAGE_API_KEY`，仅当所选 profile 为官方 DeepSeek 端点且独立 secret 缺失时才回退已有 `DEEPSEEK_API_KEY`；外部反馈继续使用独立密钥。自主执行前提与人工闸门见 `skills/bmad-gh-autopilot/references/autonomy-model.md`。提交或发 PR 前从仓库根目录执行：
+统一 Intake 的一仓一策固定为 v2 `_bmad/custom/gh-intake.toml`（旧 `gh-autopilot.toml` 仅兼容加载）；Story Init 默认安装并启用模板（`enabled = true`、`intake.mode = "auto"`、`consume.mode = "auto"`、`auto_merge = false`、外部反馈关闭），本仓库由维护者显式保留 `auto_merge = true`。已有策略与自定义文件由安装器保留，`enabled = false` 或 `--disabled` 是显式 opt-out。所有正式工单必须先有 live Issue，再经统一 `admit/materialize` 本地物化；显式 `[intake.type_labels]` 快速路径，缺类型只走统一模型 proposal（`[intake.triage]`），模型失败不回退关键词规则。自动合并仍须满足 CI 绿灯、同仓可信所有权、非 draft、无冲突、默认分支、路径 guardrails 与 head commit 重验并使用 `--match-head-commit`。workflow 顶层 `permissions: {}`，各 job 按需授权；`plan` 使用 `pull_request` 与显式 CI `workflow_run`，`consume`/分析/写回按 issue 使用独立 concurrency。阶段预算为 `lease_ttl_minutes = 180`、`implement_timeout_minutes = 90`、`review_timeout_minutes = 60`，旧 `execution_timeout_minutes` 仅兼容回退。本仓真实 consume 需要配置 `DEEPSEEK_API_KEY`；模板与本仓策略使用专用环境名 `TRIAGE_API_KEY`，严格校验继续要求它与 consume 角色密钥分离，安装 workflow 固定向隔离 `triage-analyze` job 提供 `TRIAGE_API_KEY`，仅当所选 profile 为官方 DeepSeek 端点且独立 secret 缺失时才回退已有 `DEEPSEEK_API_KEY`；外部反馈继续使用独立密钥。自主执行前提与人工闸门见 `skills/bmad-gh-autopilot/references/autonomy-model.md`。提交或发 PR 前从仓库根目录执行：
 
 ```bash
 node .github/scripts/bmad-gh-autopilot.mjs --check

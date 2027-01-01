@@ -4,6 +4,6 @@ source = "github:wqwz111/bmad-gh/skills"
 
 [skill.help]
 phase = "anytime"
-when = "把统一的 Issue-first Intake workflow、脚本和 v2 策略模板安装到当前仓库"
-not_when = "只需要 Story Sync CI，或仓库没有 GitHub Actions 权限"
+when = "检查、刷新、修复或显式关闭默认集成的 Issue-first Intake workflow、脚本和 v2 策略"
+not_when = "只需要 Story Sync CI，或用户未要求改变现有 Autopilot 文件"
 writes = ".github/workflows/bmad-gh-autopilot.yml, .github/scripts/bmad-gh-autopilot.mjs, .github/scripts/intake-core.mjs, .github/scripts/intake-reducer.mjs, .github/scripts/intake-migrate.mjs, .github/scripts/triage-pipeline.mjs, .github/scripts/github-core.mjs, .github/scripts/feedback-core.mjs, .github/scripts/feedback-proposal.mjs, .github/scripts/feedback-analysis.mjs, .github/scripts/feedback-pipeline.mjs, .github/scripts/feedback-acceptance.mjs, _bmad/custom/gh-intake.toml"

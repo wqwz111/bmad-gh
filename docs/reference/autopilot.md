@@ -6,9 +6,16 @@ BMAD Intake 与 Autopilot 共享同一个 issue-first 逻辑控制器：所有�
 
 控制器保留乐观 lease、写入后重读、唯一活跃 lease 复核与 fail-closed，不引入外部数据库、外部队列或 Git ref CAS。PR 检查、失败摘要清洗与仓库解析通过共享 `github-core.mjs` 与手动 Story PR 检查入口复用。
 
+## 默认集成、升级与显式关闭
+
+- `bmad-gh-story-init` 默认调用 `skills/bmad-gh-story-setup-autopilot/scripts/install-autopilot.mjs`，为新仓库写入统一 workflow、全部运行脚本与 `_bmad/custom/gh-intake.toml`，无需额外安装步骤。
+- 新仓库安装模板默认 `enabled = true`、`intake.mode = "auto"`、`consume.mode = "auto"`、`auto_merge = false`、`require_ci_green = true` 与外部反馈关闭。Autopilot 从初始化后即会处理就绪工单和 PR/CI，但停在人工合并前；自动合并、外部反馈与自动模型决策仍需显式开启。
+- 既有仓库升级时，安装器保留已有 `gh-intake.toml` 或旧 `gh-autopilot.toml`，只补齐缺失的 workflow/脚本；与规范源不同的已有 workflow/脚本会报告 `conflicts` 并保留，只有维护者明确运行 `--force` 才刷新。旧策略继续通过既有的优先级与回退路径加载，不静默迁移。
+- 显式关闭使用顶层 `enabled = false`（安装器 `--disabled`），或把 `intake.mode`/`consume.mode` 设为 `off`。Story Init 重跑会尊重关闭状态；需要恢复时由维护者显式运行 `--enable` 或修改策略。
+
 ## 一仓一策
 
-规范策略路径是 `_bmad/custom/gh-intake.toml`（version 2），属于团队共享配置并应提交到仓库。旧 `_bmad/custom/gh-autopilot.toml` 仍可由兼容加载器读取为 v2 内存策略并输出迁移提示；新仓库和本仓均只写 `gh-intake.toml`。一个 BMAD 项目仍只绑定一个 `issueRepo`，`issueRepo` 来自 Sofia 的 `[tickets] repo`，`codeRepo` 来自当前代码检出，策略不重复声明仓库。
+规范策略路径是 `_bmad/custom/gh-intake.toml`（version 2），属于团队共享配置并应提交到仓库。安装的 workflow 在各 job 优先选择该路径，仅在规范文件不存在且旧 `_bmad/custom/gh-autopilot.toml` 存在时回退旧路径，两者均缺失则失败。旧 `_bmad/custom/gh-autopilot.toml` 仍可由兼容加载器读取为 v2 内存策略并输出迁移提示；新仓库和本仓均只写 `gh-intake.toml`。一个 BMAD 项目仍只绑定一个 `issueRepo`，`issueRepo` 来自 Sofia 的 `[tickets] repo`，`codeRepo` 来自当前代码检出，策略不重复声明仓库。
 
 ```bash
 node .github/scripts/bmad-gh-autopilot.mjs --check --strict --policy _bmad/custom/gh-intake.toml
@@ -36,7 +43,7 @@ node .github/scripts/bmad-gh-autopilot.mjs migrate --dry-run
 | `models.roles`、`models.profiles` | `triage`/`plan`/`implement`/`review` 与外部反馈 profile；策略中 triage 与 feedback 使用各自专用 `api_key_env`，其中 triage 环境名必须与 consume 角色分离（模板与本仓为 `TRIAGE_API_KEY`）。workflow 的 `triage-analyze` 优先读取独立 `TRIAGE_API_KEY` secret；仅当 collect 基于非密钥 profile 配置确认所选 triage profile 为官方 DeepSeek 端点且独立 secret 缺失时，才在该隔离 job 内回退已有 `DEEPSEEK_API_KEY`，不改变策略校验。模型只产出 proposal，不能写 Issue、命令或工单树。 |
 | `schedule.tick`、`on_outside_window`、`fallback_profile`、`allow_inflight_finish`、`[[schedule.windows]]` | 调度与时间窗；支持 IANA 时区、`days`、`dates`（本地日期）、跨午夜与 `24:00` 半开窗口，日期窗口优先。 |
 
-安装模板 `skills/bmad-gh-autopilot/assets/gh-intake.toml` 保持保守默认：`intake.mode = "observe"`、`consume.mode = "observe"`、`auto_merge = false`、`[intake.external_feedback].enabled = false`，因此不会运行 triage 收集、分析或写回。本仓库 dogfood 策略 `_bmad/custom/gh-intake.toml` 由维护者显式保留 `auto` 与 `auto_merge = true`，该差异不得通过模板扩散。
+安装模板 `skills/bmad-gh-autopilot/assets/gh-intake.toml` 默认启用 `intake.mode = "auto"`、`consume.mode = "auto"`，并保持 `auto_merge = false`、`require_ci_green = true`、`[intake.external_feedback].enabled = false` 与全部路径/密钥 guardrails。本仓库 dogfood 策略 `_bmad/custom/gh-intake.toml` 由维护者显式保留 `auto_merge = true`，该差异不得通过模板扩散。
 
 ## Issue-first 接纳、物化与控制面
 
@@ -101,7 +108,7 @@ TEA（`bmad-tea@bmad` 4.10.3）是固定门禁。消费仓库必须在 `_bmad/co
 | intake.mode | 计划/审计 | Issue 与工单写入 | 消费 |
 |---|---|---|---|
 | `off` | 只读诊断 | 无写入 | 不消费 |
-| `observe` | 生成计划、proposal 候选与边界报告 | 不写 Issue、不物化工单 | 不消费；安装模板默认 |
+| `observe` | 生成计划、proposal 候选与边界报告 | 不写 Issue、不物化工单 | 不消费；用于只读验证或显式 opt-out |
 | `assist` | 处理可信命令、受控接纳与同步 | 执行已授权决策、提案写回与状态镜像 | 仅消费 `/bmad run` 批准/满足策略的工单 |
 | `auto` | 自动决策提案并执行受控物化/同步 | 在策略与 guardrails 内执行 | 在时间窗、并发、租约、依赖与守卫内自动消费 |
 
@@ -206,7 +213,7 @@ node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --policy _bmad/custom/
 - triage 未产生提案：确认 `intake.triage.mode` 非 `off`、`model_profile` 有与 consume 角色分离的专用 `api_key_env`（模板与本仓为 `TRIAGE_API_KEY`），并检查 `triage-collect/analyze/writeback` artifact；workflow 会优先读取独立 `TRIAGE_API_KEY` secret，仅当所选 profile 为官方 DeepSeek 端点且独立 secret 缺失时才在该隔离 job 内回退已有 `DEEPSEEK_API_KEY`。模型失败保持未接纳且不回退关键词规则。外部反馈仍需启用 `[intake.external_feedback]` 并配置独立 profile。
 - 模型或 TEA 失败：查看 consume artifact 中 `failure_kind`、`previous_failure`、`recovery_restore`、`execution.stages`、配置/有效预算、`source_sha`、`gate-decision` 与 blockers；`tea_unavailable` 不可自动重试。
 - 依赖安装失败：检查 `package-lock.json`、`pnpm-lock.yaml`、`yarn.lock` 与对应包管理器；安装失败由 preflight 恢复步骤复核 lease 后释放，不向安装步骤注入模型密钥。
-- observe 未消费：安装模板预期行为；维护者审阅 dry-run 与 guardrails 后显式切换模式，本仓库 dogfood 策略已显式保留 `auto` 与 `auto_merge = true`。
+- 默认未消费：检查策略是否被显式设为 `enabled = false`、`intake.mode = "off"` 或 `consume.mode = "off"`，并检查模型密钥、TEA、时间窗、`needs-human`、租约与依赖状态；安装模板默认 `auto`，但本仓库 dogfood 才会自动合并（`auto_merge = true`）。
 - 自动合并未发生：检查 PR 是否同仓、可信所有权、分支/默认目标、CI 绿灯、非 draft、无冲突、路径守卫、活动时间与 head commit；`needs-human` 或事件派生暂停/失败会阻断。`workflow_run.workflows` 必须与实际 CI 名称一致。
 - 旧内部标签：不要手工补标签；运行 `convert-labels --dry-run` 核对引用，确认后转换，引用清零后再 `--delete-labels` 删除定义。只需移除旧标签且不希望新增迁移评论时使用 `--no-comment`；它不会调用 `github.comment`，也不会修改历史评论与审计证据，结果会记录 `comments_skipped: true`，但不会迁移 `autopilot:paused`/`autopilot:failed` 对应的暂停或失败控制事件；需要保留这些状态时使用默认评论模式。
 - 历史 local-only 工单：只在迁移窗口 `backfill-legacy-issues --dry-run` 后显式确认执行一次，完成后恢复 `intake.legacy_backfill = "closed"`。

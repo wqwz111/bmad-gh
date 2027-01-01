@@ -103,7 +103,7 @@ GitHub Issue 继续承担共享身份、公开控制面与生命周期入口：
 
 - milestone、父/子 issue、blocked-by、标签和 assignee 是可共享的协作视图。
 - PR 的 `Closes #N`（跨仓为仓库限定关闭引用）与合并事件驱动 `done` 状态。
-- 可选 BMAD Intake/Autopilot 通过公开标签、可信评论命令、assignee、lease marker 与事件 reducer 控制接纳和消费。
+- 默认集成的 BMAD Intake/Autopilot 通过公开标签、可信评论命令、assignee、lease marker 与事件 reducer 控制接纳和消费；Story Init 默认安装并启用它，显式 `enabled = false` 可关闭。
 - Story Sync 将远端状态与 assignee 回写到本地工单的镜像字段，标签同步/清理发生在 GitHub 侧，但不会把 GitHub issue 正文当作接纳后规划内容的权威副本。
 
 创建新正式工单时先创建 live GitHub Issue，再通过统一 `admit/materialize` 写入本地树；不存在“先有本地正式工单再补 issue”的正常路径。接纳后修改规划内容时更新本地工单树，再通过 `bmad-gh-story-sync-content` 按 `intake.content_drift` 与基线处理远端漂移；不要静默以 Issue 正文覆盖本地规划。`tracker_id`、`remote`、`tracker_status` 与 `assignee` 属于身份与镜像元数据，由统一 Intake、Story Sync 或 Autopilot 写回；手写工单时应避免覆盖这些字段。

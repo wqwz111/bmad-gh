@@ -1,7 +1,8 @@
 # bmad-gh Intake v2 安装模板。
 # 策略只描述单项目 Intake/consume 规则；issueRepo/codeRepo 继续由 [tickets] repo 与代码检出解析，不在此重复配置。
-# 保守默认：intake.mode 与 consume.mode 均为 observe，不自动合并，外部反馈关闭。
-# 受控无人值守交付需要维护者审阅路径 guardrails、TEA 与权限后显式开启，不由模板自动扩散。
+# 默认集成且启用：intake.mode 与 consume.mode 均为 auto，但不自动合并，外部反馈关闭。
+# 默认自动消费后停在 PR/CI 等待人工合并；路径 guardrails、TEA、人工 gate 与密钥隔离继续生效。
+# 显式关闭可设顶层 enabled = false，或将 intake.mode/consume.mode 设为 off。
 # 所有正式工单必须已有 live GitHub Issue；无效提案保持未接纳/待人工，不回退关键词规则。
 
 version = 2
@@ -10,7 +11,7 @@ timezone = "Asia/Shanghai"
 
 [intake]
 # off | observe | assist | auto
-mode = "observe"
+mode = "auto"
 admission = "issue_first"
 default_target = "backlog"
 # record | hold | explicit_sync
@@ -25,7 +26,7 @@ bug = ["bug", "type:bug"]
 epic = ["epic", "type:epic"]
 
 [intake.triage]
-# off | proposal | auto；observe 模式下不会收集/分析/写回，显式切到 assist/auto 后使用统一 proposal。
+# off | proposal | auto；proposal 只生成经校验提案，人工决策受 require_human_for 与 /bmad admit 约束。
 mode = "proposal"
 model_profile = "triage"
 author_associations = ["OWNER", "MEMBER", "COLLABORATOR"]
@@ -79,7 +80,7 @@ lease_ttl_minutes = 180
 
 [consume]
 # off | observe | assist | auto
-mode = "observe"
+mode = "auto"
 statuses = ["backlog", "ready"]
 max_parallel = 3
 max_attempts = 3
@@ -89,6 +90,7 @@ retry_backoff_minutes = 30
 scope_labels = []
 # 只允许公开 gate 标签；旧内部标签已停写并在严格校验中禁止。
 exclude_labels = ["needs-human"]
+# 默认仅自动交付到 PR/CI，合并仍由人工完成；显式设为 true 才启用受控无人值守自动合并。
 auto_merge = false
 require_ci_green = true
 max_changed_files = 40

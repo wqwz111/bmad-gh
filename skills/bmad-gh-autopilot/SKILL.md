@@ -5,9 +5,9 @@ description: 'Use when operating, auditing, or installing BMAD Autopilot（BMAD 
 
 # BMAD Autopilot：策略、计划、租约与受控消费
 
-BMAD Autopilot 是 bmad-gh 的统一 issue-first Intake 控制器与可选执行器。它把 GitHub Issues、BMAD v7 工单树、隔离模型 proposal、评论控制事件、Codex CLI、模型 profile、时间窗、租约、评审与 PR 生命周期串成可审计流程。控制面只使用可信评论命令/marker、公开类型/状态/gate 标签、assignee 与 Issue 关闭状态，不创建或依赖任何 `autopilot:*` 内部标签。
+BMAD Autopilot 是 bmad-gh 默认集成并启用的统一 issue-first Intake 控制器与受控执行器。它把 GitHub Issues、BMAD v7 工单树、隔离模型 proposal、评论控制事件、Codex CLI、模型 profile、时间窗、租约、评审与 PR 生命周期串成可审计流程。控制面只使用可信评论命令/marker、公开类型/状态/gate 标签、assignee 与 Issue 关闭状态，不创建或依赖任何 `autopilot:*` 内部标签。
 
-这是内部与运行 skill。用户安装时由 `bmad-gh-story-setup-autopilot` 调用本 skill 的“安装 Autopilot”步骤；日常维护者可用 `plan`、`handle`、`consume` 与 `summary` 子命令审计或执行。运行脚本与 `bmad-gh-github-ops/scripts/github-core.mjs` 共享仓库解析、PR 检查评估、失败摘要与清洗语义，并与 `bmad-gh-feedback-intake/scripts/` 共享外部反馈非语义边界、提案校验、写回与显式接纳语义；安装时同时复制同字节的 `.github/scripts/github-core.mjs`、`.github/scripts/feedback-core.mjs`、`.github/scripts/feedback-proposal.mjs`、`.github/scripts/feedback-analysis.mjs`、`.github/scripts/feedback-pipeline.mjs` 与 `.github/scripts/feedback-acceptance.mjs`。
+这是内部与运行 skill。`bmad-gh-story-init` 默认调用 `bmad-gh-story-setup-autopilot` 的幂等安装器写入 workflow、策略与脚本，Autopilot 随仓库初始化默认集成；日常维护者可用 `plan`、`handle`、`consume` 与 `summary` 子命令审计或执行。运行脚本与 `bmad-gh-github-ops/scripts/github-core.mjs` 共享仓库解析、PR 检查评估、失败摘要与清洗语义，并与 `bmad-gh-feedback-intake/scripts/` 共享外部反馈非语义边界、提案校验、写回与显式接纳语义；安装时同时复制同字节的 `.github/scripts/github-core.mjs`、`.github/scripts/feedback-core.mjs`、`.github/scripts/feedback-proposal.mjs`、`.github/scripts/feedback-analysis.mjs`、`.github/scripts/feedback-pipeline.mjs` 与 `.github/scripts/feedback-acceptance.mjs`。
 
 **运行位置：** 主检出、`main` 分支。
 
@@ -27,7 +27,7 @@ node .github/scripts/bmad-gh-autopilot.mjs --check --policy _bmad/custom/gh-inta
 node .github/scripts/bmad-gh-autopilot.mjs --check --strict --policy _bmad/custom/gh-intake.toml
 ```
 
-安装模板 `./assets/gh-intake.toml` 默认 `intake.mode = "observe"`、`consume.mode = "observe"`、`auto_merge = false`、外部反馈关闭；observe 模式不会运行 triage 收集、分析或写回。本仓库 dogfood 策略显式保留 `intake.mode = "auto"`、`consume.mode = "auto"`、`auto_merge = true` 和 `intake.triage.mode = "proposal"`，不通过模板扩散高权限。
+安装模板 `./assets/gh-intake.toml` 默认 `enabled = true`、`intake.mode = "auto"`、`consume.mode = "auto"`、`auto_merge = false`、`require_ci_green = true` 与外部反馈关闭；新仓库初始化后即可自动接纳显式类型 Issue、消费就绪工单并停在 PR/CI 等待人工合并。显式关闭可设顶层 `enabled = false`，或将 intake/consume 模式设为 `off`。本仓库 dogfood 策略显式保留 `auto_merge = true` 与 `intake.triage.mode = "proposal"`，不通过模板扩散自动合并权限。
 
 关键字段：
 
@@ -106,7 +106,7 @@ workflow 顶层使用 `permissions: {}`，每个 job 只声明自身最小权限
 - TEA 未安装/未配置、缺少必需 TEA 技能、测试设计/评审/trace gate 未满足时，以 `tea_unavailable`/`tea_gate_failed` fail-closed，不静默跳过、不伪造通过，也不自动接受 waiver。
 - guardrail 违反、CI 失败/超时等可重试失败会先自动重试并退避；超过重试、PR 冲突、合并前 head 变化后仍无法通过校验、达到 `max_attempts` 或 lease 恢复出现 `recovery_skipped` 时转人工闸门。
 - review 由代理独立执行：BMAD v7.3+ 统一使用 `review=medium`（包括高风险、安全、迁移、共享契约与治理改动），不升级到 `high`；`bmad-build` 只接受 `none|quick|thorough|auto`，不传 `medium`/`high`，需要等价完整评审时使用 `thorough` 兼容映射。Autopilot implement 阶段明确跳过 `bmad-build` 的完整评审，把一次 `bmad-code-review` 的 `medium`（v7.3+）或 `thorough`（v7.2.1 兼容）独立多代理评审留给专门的 review 阶段，避免同一工单执行两轮完整评审；两个阶段都不得关闭 Codex subagent 或多代理能力。`bmad-agent-dev auto` 正常停在 `built`，端到端无人交付由 Autopilot 的 `auto_merge`、同运行关闭关联 issue 与 `done` 回写完成；人工或外部关闭仍由 Story Sync 同步。`gh-intake.toml` 不设置 review depth。
-- 安装模板默认 `mode = "observe"` 且 `auto_merge = false`；维护者审阅 `--check`、`plan --dry-run`、密钥与 guardrails 后显式调整策略，才进入受控无人值守路径。
+- 安装模板默认 `intake.mode = "auto"`、`consume.mode = "auto"` 且 `auto_merge = false`；维护者审阅 `--check`、`plan --dry-run`、密钥与 guardrails 后，若要进入自动合并的受控无人值守路径，必须显式开启 `auto_merge = true`。显式关闭使用 `enabled = false` 或模式 `off`。
 - Autopilot workflow 的 consume job 固定安装 `bmad-tea@bmad` 4.10.3（固定 marketplace commit）；消费仓库仍须在 `_bmad/config.toml` 配置 `[modules.tea]`，否则引擎明确 blocked。
 
 ## 子命令
@@ -190,9 +190,9 @@ node .github/scripts/bmad-gh-autopilot.mjs summary --report /path/to/plan.json
 - `auto_merge` 默认关闭；仅当 `auto_merge = true`、issue 与工单当前均为 `review`、无暂停/失败/策略排除标签、PR 为同仓库、目标默认分支且分支匹配对应 ticket、由已知 Autopilot 登录/可信 bot 创建或关联该 issue 的可信 succeeded run marker（策略 hash 变化不影响历史 PR 所有权）、CI 绿灯、无冲突、非 draft、路径 guardrails 通过，PR 活动时间晚于最近重开与运行，并在合并前重新确认 head commit 未变化时执行；`gh pr merge` 固定 `--match-head-commit`。合入默认分支且存在匹配工单时，同一 plan 显式关闭关联 issue 并回写 `done`（同仓使用 `GITHUB_TOKEN`，跨仓使用 `TICKET_ISSUE_TOKEN`）；plan 引擎环境不因该关闭动作接收 `AUTOPILOT_GITHUB_TOKEN`、模型密钥或 Deploy Key（`TICKET_SYNC_DEPLOY_KEY` 只用于 checkout 的 `ssh-key`）。历史合并 PR 只会恢复仍处于 `review` 且没有活动租约、且合并时间晚于重开与最近运行的工单；已关闭 completed 候选同样拒绝早于最近重开/运行的旧 PR；非默认分支、dropped 或重开后的 backlog 工单不会被自动关闭。
 - GitHub Actions 顶层使用 `permissions: {}`；`plan/consume` 各自声明最小写权限，`triage-analyze` 与 `feedback-analyze` 均为 `permissions: {}`、无 checkout、无 GitHub token，只注入各自模型密钥；`triage-analyze` 优先使用独立 `TRIAGE_API_KEY`，仅当 `triage-collect` 的官方 DeepSeek 回退开关为真且独立 secret 缺失时才在该 job 内回退已有 `DEEPSEEK_API_KEY` 并仍以 `TRIAGE_API_KEY` 传给 `env -i`，`feedback-analyze` 仍只使用独立 `EXTERNAL_FEEDBACK_API_KEY`；`triage-collect/feedback-collect` 只读，`triage-writeback/feedback-writeback` 只为 `issues: write`。所有 checkout 保持 `ref: main`；策略消费前先选择检出树中已存在的文件：优先 `_bmad/custom/gh-intake.toml`，缺失时回退 `_bmad/custom/gh-autopilot.toml`，两者均缺失则失败；`plan`、失败上报与 triage/feedback collect/writeback 复用同一选择结果。concurrency group 只施加在短暂的 `plan` job（`bmad-gh-autopilot-plan-<repo>`），`consume`、`feedback-analyze` 与 `feedback-writeback` 不占用该组，而按 `matrix.issue` 使用独立组串行，避免长运行阻塞或取消 PR 完成与 schedule 触发的 plan，也避免同一 issue 的旧 job 与恢复 job 并发；全局 `max_parallel` 仍由 plan 的活跃租约计数约束。plan job 保留 `issue_comment`/PR 过滤与 `workflow_run` 自触发防护，映射 `mode/max_parallel/has_issues/matrix/feedback_collect/issue_repo/code_repo/same_repo` outputs；observe/无效策略失败不修改 issue，失败上报步骤只追加带新前缀的审计评论并跨运行去重，绝不创建或写入内部标签；已有结构化 plan/consume 报告时不重复发表兜底评论，报告缺失、损坏或不可解析时才发一条带 `audit` marker 的自然中文兜底并提供 `/bmad retry` 人工指引，跨运行按 marker 去重；consume 模型密钥只注入 consume job，triage/feedback 分析密钥分别只注入隔离 analyze job，依赖安装步骤不接收任何 secrets，安装失败由 preflight 恢复步骤释放 lease 并写入结构化报告。
 
-## 安装 Autopilot
+## 默认安装、升级与显式关闭
 
-由 `bmad-gh-story-setup-autopilot` 调用。从主检出执行，逐字节安装以下规范源副本：
+`bmad-gh-story-init` 默认调用 `bmad-gh-story-setup-autopilot/scripts/install-autopilot.mjs`。从主检出执行，新仓库会逐字节安装以下规范源副本：
 
 1. `.github/workflows/bmad-gh-autopilot.yml` ← `./assets/bmad-gh-autopilot.yml`
 2. `.github/scripts/bmad-gh-autopilot.mjs` ← `./scripts/autopilot.mjs`
@@ -202,9 +202,11 @@ node .github/scripts/bmad-gh-autopilot.mjs summary --report /path/to/plan.json
 6. `.github/scripts/triage-pipeline.mjs` ← `./scripts/triage-pipeline.mjs`
 7. `.github/scripts/github-core.mjs` ← `../bmad-gh-github-ops/scripts/github-core.mjs`
 8. `.github/scripts/feedback-{core,proposal,analysis,pipeline,acceptance}.mjs` ← `../bmad-gh-feedback-intake/scripts/`
-9. `_bmad/custom/gh-intake.toml` ← `./assets/gh-intake.toml`（不存在时复制；已存在时默认保留并报告 `kept`，只展示差异，不自动覆盖）
+9. `_bmad/custom/gh-intake.toml` ← `./assets/gh-intake.toml`（不存在且没有旧策略时复制；已存在时始终保留并报告 `kept`，不自动覆盖）
 
-workflow 与脚本安装副本必须与模板逐字节一致；已有文件不同必须展示差异并等待明确覆盖确认。其他仓库首次安装只允许按实际 CI 工作流名称调整 `workflow_run.workflows`（不得加入 `BMAD Intake`）。本仓库 dogfood 副本仍必须与模板逐字节一致；dogfood 的高权限 `auto`/`auto_merge = true` 由维护者显式保留，安装模板继续保守为 `observe`/`auto_merge = false`/外部反馈关闭。
+workflow 与脚本安装副本必须与模板逐字节一致；已有文件不同时默认保留并在 `conflicts` 中报告，只有维护者通过 `bmad-gh-story-setup-autopilot` 明确要求刷新时才使用 `--force`。其他仓库首次安装只允许按实际 CI 工作流名称调整 `workflow_run.workflows`（不得加入 `BMAD Intake`）。本仓库 dogfood 副本仍必须与模板逐字节一致；dogfood 的 `auto_merge = true` 由维护者显式保留，安装模板继续为 `auto_merge = false`/外部反馈关闭。
+
+已有 `_bmad/custom/gh-autopilot.toml` 继续兼容加载，不静默迁移。显式 opt-out 使用安装器的 `--disabled`（或手工设置顶层 `enabled = false`），Story Init 重跑时保持不变；需要恢复时由维护者显式执行 `--enable` 或修改策略后重跑安装器。已有自定义 workflow/脚本不会被默认覆盖。
 
 安装后必须说明权限与密钥：顶层无写权限；`plan` 需要 `contents: write、issues: write、pull-requests: write`（自动合并）；`consume` 需要 `contents: write、issues: write、pull-requests: write`；分析 job 无 GitHub token，`triage-analyze` 优先使用独立 `TRIAGE_API_KEY`，仅当所选 profile 为官方 DeepSeek 端点且独立 secret 缺失时才在该 job 内回退已有 `DEEPSEEK_API_KEY` 并仍以 `TRIAGE_API_KEY` 环境名运行，`feedback-analyze` 仍只使用独立 `EXTERNAL_FEEDBACK_API_KEY`。跨仓 issue 源仓库配置 `TICKET_ISSUE_TOKEN` 与最小 issue-repo relay（`./assets/bmad-autopilot-bridge.yml`，无 checkout、无 Issue 写权限）；`TICKET_SYNC_DEPLOY_KEY` 只用于 `plan` checkout 的 `ssh-key` 推送认证。旧 `gh-autopilot.toml` 仍可兼容加载，但迁移提示必须引导维护者运行 `migrate --dry-run` 后生成 `_bmad/custom/gh-intake.toml`，不会静默切换自动 triage。
 
