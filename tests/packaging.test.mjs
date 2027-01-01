@@ -593,6 +593,9 @@ describe('OpenCode package packaging', () => {
     expect(packaged.has('skills/bmad-gh-autopilot/scripts/intake-migrate.mjs')).toBe(true);
     expect(packaged.has('skills/bmad-gh-autopilot/scripts/triage-pipeline.mjs')).toBe(true);
     expect(packaged.has('skills/bmad-gh-autopilot/references/autonomy-model.md')).toBe(true);
+    expect(packaged.has('skills/bmad-gh-story-setup-autopilot/scripts/install-autopilot.mjs')).toBe(
+      true,
+    );
     expect(packaged.has('skills/bmad-gh-story-context/references/bmad-scenarios.md')).toBe(true);
     expect(packaged.has('skills/bmad-gh-story-context/references/rules-template.toml')).toBe(true);
     expect(packaged.has('skills/bmad-gh-story-context/scripts/validate-tea-gate.mjs')).toBe(true);
@@ -717,7 +720,6 @@ describe('repository hygiene and host boundaries', () => {
     const autopilot = readText(join(REPO_ROOT, 'docs/reference/autopilot.md'));
 
     for (const token of [
-      '## 项目定位',
       '## 快速开始',
       '### 首个验证命令',
       '## 调用方式',
@@ -743,6 +745,8 @@ describe('repository hygiene and host boundaries', () => {
       'bmad-gh-autopilot',
       'bmad-gh-feedback-intake',
       'bmad-gh-story-setup-autopilot',
+      '默认启用',
+      'enabled = false',
       '## 许可证',
       '## 参考工程',
       REFERENCE_URL,
@@ -783,7 +787,7 @@ describe('repository hygiene and host boundaries', () => {
       '### Codex CLI',
       '### OpenCode v2',
       '### 作为 BMAD v7 模块安装',
-      '### 可选：安装 BMAD Autopilot',
+      '### 默认集成：BMAD Autopilot',
       '## GitHub 布局',
       '### 标签',
       '## 状态生命周期',
@@ -943,7 +947,7 @@ describe('repository hygiene and host boundaries', () => {
       '### Codex CLI',
       '### OpenCode v2',
       '### 作为 BMAD v7 模块安装',
-      '### 可选：安装 BMAD Autopilot',
+      '### 默认集成：BMAD Autopilot',
       '## 首个验证命令',
       '## 故障排查与边界',
     ]) {
@@ -961,6 +965,44 @@ describe('repository hygiene and host boundaries', () => {
     expect(ticketTree).toContain('[GitHub 布局](#github-布局)');
     expect(ticketTree).not.toContain('README.md#github-布局');
     expect(index).toContain('[快速开始与安装](guides/getting-started.md)');
+  });
+
+  it('keeps README focused on the default issue-first workflow and Autopilot entry', () => {
+    const readme = readText(join(REPO_ROOT, 'README.md'));
+    const intro = readme.split(/^## 快速开始$/m)[0] ?? '';
+    const workflow = readme.split(/^## 工作流程$/m)[1]?.split(/^## /m)[0] ?? '';
+
+    expect(readme).not.toContain('## 项目定位');
+    expect(intro).toContain('BMAD Autopilot');
+    expect(intro).toContain('默认');
+    expect(workflow).not.toBe('');
+    const steps = [
+      '### 1. 创建 Issue',
+      '### 2. 分诊、提案与接纳',
+      '### 3. 本地工单与构建',
+      '### 4. PR、CI 与审核',
+      '### 5. 合并与状态同步',
+    ];
+    let previous = -1;
+    for (const step of steps) {
+      const index = workflow.indexOf(step);
+      expect(index, step).toBeGreaterThan(previous);
+      previous = index;
+    }
+    for (const token of [
+      'admit/materialize',
+      '/bmad admit',
+      'TEA',
+      'story/<ticket_key>',
+      'Closes #N',
+      'auto_merge = false',
+      'enabled = false',
+      'Story Sync',
+    ]) {
+      expect(workflow, token).toContain(token);
+    }
+    expect(workflow).not.toContain('autopilot:');
+    expect(readme).not.toMatch(/可选(?:的)?\s*\*{0,2}BMAD Autopilot|可选：安装 BMAD Autopilot/);
   });
 });
 

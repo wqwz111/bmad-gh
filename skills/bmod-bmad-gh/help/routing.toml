@@ -7,7 +7,7 @@ rules = [
   "Story Build syncs first: tickets.py next needs --synced on a tracker store.",
   "A ticket is done automatically only when a merged PR closed its issue; never mark it done by hand. Story Sync may record only an explicit user-approved manual close with --accept-closed.",
   "Run Story Init, Story Sync, and Story Setup CI from the main checkout; Story Review and Story Open PR from a story worktree.",
-  "Unified Issue-first Intake uses _bmad/custom/gh-intake.toml (legacy gh-autopilot.toml is compatibility-only), defaults to observe, and installs through Story Setup Autopilot.",
+  "Story Init installs and enables Unified Issue-first Intake/Autopilot by default with auto_merge=false; existing explicit policy and custom files are preserved, and enabled=false is the explicit opt-out.",
   "Shared BMAD scenario guidance: consult the installed bmad-gh-story-context skill references/bmad-scenarios.md for workflow selection; consult bmad-gh-autopilot skill references/autonomy-model.md for autonomous execution and human gates.",
 ]
 
@@ -15,7 +15,7 @@ rules = [
 kind = "entry"
 when = "Validate issue-first GitHub mappings or adopt a legacy github-issue-map.json"
 recommend = "bmad-gh-story-init"
-why = "Sets up Sofia's GitHub store, adopts legacy v2 issues, and validates that every formal ticket already has a live Issue."
+why = "Sets up Sofia's GitHub store, adopts legacy v2 issues, installs the default enabled Autopilot integration, and validates that every formal ticket already has a live Issue."
 
 [[routes]]
 kind = "state"
@@ -39,10 +39,10 @@ why = "Runs bmad-code-review on the PR and pushes fixes."
 
 [[routes]]
 kind = "intent"
-when = "Install optional issue auto-consumption with a per-repository policy and GitHub Actions workflow"
+when = "Refresh, verify, repair, or explicitly disable the default BMAD Autopilot workflow, policy, and scripts"
 recommend = "bmad-gh-story-setup-autopilot"
 alt = ["bmad-gh-autopilot"]
-why = "Installs the unified workflow, controller modules, isolated triage/feedback pipeline, and conservative observe-mode gh-intake.toml with overwrite and secret checks."
+why = "Runs the idempotent installer with drift, overwrite, opt-out, permission, and secret checks for the default enabled integration."
 
 [[routes]]
 kind = "state"

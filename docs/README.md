@@ -10,7 +10,7 @@
 
 ## 核心概念
 
-- [快速开始与安装](guides/getting-started.md)：前置条件、Codex CLI/OpenCode v2/BMAD v7 模块安装、可选 Autopilot 安装、首个验证命令与故障排查。
+- [快速开始与安装](guides/getting-started.md)：前置条件、Codex CLI/OpenCode v2/BMAD v7 模块安装、默认集成的 Autopilot、首个验证命令与故障排查。
 - [仓库架构](architecture.md)：单一事实源 `skills/`、宿主适配层、BMAD 配置、测试架构与 GitHub Actions 分工。
 - [术语表](glossary.md)：BMAD v7 工单、GitHub Issues store、TEA 固定测试门禁、worktree、Story 系列 skill 与 Autopilot 术语。
 - [BMAD 场景使用指南](guides/bmad-scenarios.md)：按场景名称组织的入口，指向可随 `bmad-gh` 分发的共享场景规范与 Autopilot 自主执行参考，并概述 review 默认、跟踪与配置分层。

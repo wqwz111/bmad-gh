@@ -1210,6 +1210,8 @@ describe('C1–C4 controlled GitHub sync and handoff contracts', () => {
         'remote',
         'feedback_accepted: true',
         'bmad-gh-feedback:accept',
+        'install-autopilot.mjs',
+        '--disabled',
       ],
       'bmad-gh-story-build': ['issue_repo', 'code_repo', 'remote'],
       'bmad-gh-story-open-pr': [
@@ -1373,11 +1375,13 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     expect(skillText).toContain('./references/autonomy-model.md');
     expect(skillText).toContain('自主执行与人工闸门');
     expect(setupText).toContain('bmad-gh-autopilot');
+    expect(setupText).toContain('install-autopilot.mjs');
     expect(setupText).toMatch(/覆盖|overwrite/i);
     expect(setupText).toMatch(/权限|permissions/i);
     expect(setupText).toMatch(/密钥|secret/i);
     expect(setupText).toContain('受控无人值守');
-    expect(setupText).toContain('mode = "observe"');
+    expect(setupText).toContain('enabled = false');
+    expect(setupText).toMatch(/默认集成|默认启用/);
     expect(setupText).toContain('auto_merge = false');
     expect(setupText).not.toMatch(/\bL[0-4]\b/);
   });
@@ -1441,7 +1445,9 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       'bmad-agent-dev auto',
       '停在 `built`',
       'Story Sync',
-      'mode = "observe"',
+      'intake.mode = "auto"',
+      'consume.mode = "auto"',
+      'enabled = false',
       'auto_merge = false',
       '显式',
     ]) {
@@ -1475,7 +1481,7 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     expect(templatePolicy).not.toMatch(/\bL[0-4]\b|分级|分档/);
   });
 
-  it('installs the autopilot workflow and script byte-for-byte while keeping policy mode and auto_merge distinct', () => {
+  it('installs the autopilot workflow and scripts byte-for-byte while keeping auto_merge distinct', () => {
     expect(
       Buffer.compare(
         readFileSync(join(REPO_ROOT, '.github/scripts/bmad-gh-autopilot.mjs')),
@@ -1517,7 +1523,7 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     expect(installedConfig).toContain('model = "deepseek-flash"');
     expect(installedConfig).toContain('review_model = "deepseek-flash"');
     expect(templateConfig).toContain('version = 2');
-    expect(templateConfig.match(/mode = "observe"/g)?.length).toBe(2);
+    expect(templateConfig.match(/mode = "auto"/g)?.length).toBe(2);
     expect(templateConfig).toContain('auto_merge = false');
     expect(templateConfig).toContain('enabled = false');
     expect(templateConfig).toContain('model = "deepseek-flash"');

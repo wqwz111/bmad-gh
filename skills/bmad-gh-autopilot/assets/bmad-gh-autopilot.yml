@@ -3,7 +3,7 @@ name: BMAD Intake
 # Installed by bmad-gh as the unified issue-first Intake workflow.
 # 规范配置为 _bmad/custom/gh-intake.toml；模型分析、写回与 consume 按 job 分离权限和密钥。
 # triage-analyze 优先读取独立 TRIAGE_API_KEY；仅官方 DeepSeek profile 缺失独立 secret 时，才在该隔离 job 内回退已有 DEEPSEEK_API_KEY。
-# 安装模板保持 intake/consume observe、不自动合并、外部反馈关闭，不创建任何内部状态标签。
+# 安装模板默认启用 intake/consume，但保持 auto_merge 关闭、外部反馈关闭，不创建任何内部状态标签。
 
 on:
   issues:

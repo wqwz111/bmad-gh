@@ -1,7 +1,7 @@
 {
   "name": "bmad-gh",
   "version": "0.3.0",
-  "description": "BMad v7 GitHub story workflows for Codex CLI and OpenCode v2: worktrees, issues, labels, PRs, and status sync.",
+  "description": "BMad v7 GitHub story workflows for Codex CLI and OpenCode v2: issue-first intake, default Autopilot, worktrees, PRs, and status sync.",
   "author": {
     "name": "bmad-gh contributors"
   },
@@ -24,7 +24,7 @@
   "interface": {
     "displayName": "bmad-gh",
     "shortDescription": "BMad v7 GitHub workflows",
-    "longDescription": "Run BMad v7's GitHub delivery loop from Codex CLI or OpenCode v2: one git worktree per ticket, a PR that closes the issue, shared labels, and status sync back into BMad's ticket tree.",
+    "longDescription": "Run BMad v7's GitHub delivery loop from Codex CLI or OpenCode v2: issue-first Intake with default-enabled BMAD Autopilot, one git worktree per ticket, a PR that closes the issue, shared labels, and status sync back into BMad's ticket tree.",
     "developerName": "bmad-gh contributors",
     "category": "Developer Tools",
     "capabilities": [
@@ -36,7 +36,7 @@
     "defaultPrompt": [
       "Use bmad-gh-story-build to build the next ready ticket.",
       "Use bmad-gh-story-sync to sync merged GitHub issues into my BMad ticket tree.",
-      "Use bmad-gh-story-init to connect my BMad tickets to GitHub Issues."
+      "Use bmad-gh-story-init to connect GitHub Issues and enable default Autopilot."
     ]
   }
 }

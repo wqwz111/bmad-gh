@@ -35,7 +35,7 @@ description: 'Use when enabling, auditing, or installing external feedback Issue
 
 1. 先升级到包含未接纳隔离、共享提案契约与显式接纳的版本，并确认旧 `intake`/`triage`/Autopilot/Story Build 会跳过 `feedback:*` 标签和可信 feedback marker，且缺失 `[intake.external_feedback]` 时保持旧行为。
 2. 验证完成后，再把 `assets/issue-templates/*.yml` 安装到 `.github/ISSUE_TEMPLATE/` 并创建 `feedback:new`、`feedback:proposed`、`feedback:needs-clarification`；Issue Forms 与状态标签不得带类型提示标签，也不得使用 `--force` 覆盖已有标签颜色。
-3. 在仓库本地 v2 `_bmad/custom/gh-intake.toml`（旧 `gh-autopilot.toml` 仅兼容加载） 中配置独立 feedback model profile/密钥与显式接纳允许列表，先以 `enabled = false` 或 `observe` 验证零写入，再显式打开。安装模板保持 `[intake.external_feedback].enabled = false`、全局 `mode = "observe"` 与 `auto_merge = false`。
+3. 在仓库本地 v2 `_bmad/custom/gh-intake.toml`（旧 `gh-autopilot.toml` 仅兼容加载） 中配置独立 feedback model profile/密钥与显式接纳允许列表，先用 `plan --dry-run` 验证零写入，再显式打开 `[intake.external_feedback].enabled`。Story Init 默认生成的模板全局 `intake.mode = "auto"`、`consume.mode = "auto"` 与 `auto_merge = false`，但外部反馈保持 `[intake.external_feedback].enabled = false`。
 4. 仓库专属启用不进入 `skills/` 分发模板；迁移不得自动改写历史 issue、人工标签或版本号。
 
 ## 来源、状态与隔离

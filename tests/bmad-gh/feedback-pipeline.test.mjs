@@ -365,7 +365,7 @@ describe('isolated workflow, installation copies and OKR-7 reports', () => {
       'utf-8',
     );
     const repository = readFileSync(join(REPO_ROOT, '_bmad/custom/gh-intake.toml'), 'utf-8');
-    expect(template).toContain('mode = "observe"');
+    expect(template.match(/mode = "auto"/g)?.length).toBe(2);
     expect(template).toContain('enabled = false');
     expect(template).toContain('[intake.external_feedback.analysis]');
     expect(template).toContain('EXTERNAL_FEEDBACK_API_KEY');
@@ -403,7 +403,7 @@ describe('isolated workflow, installation copies and OKR-7 reports', () => {
       expect(policy).toContain('enabled = false');
       expect(policy).not.toMatch(/rule_fallback|fallback_classification|keyword_mode/i);
     }
-    expect(template).toContain('mode = "observe"');
+    expect(template.match(/mode = "auto"/g)?.length).toBe(2);
     expect(template).toContain('auto_merge = false');
 
     const skill = readFileSync(join(REPO_ROOT, 'skills/bmad-gh-feedback-intake/SKILL.md'), 'utf-8');
