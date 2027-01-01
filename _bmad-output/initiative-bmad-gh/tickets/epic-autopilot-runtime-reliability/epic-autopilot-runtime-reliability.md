@@ -1,4 +1,10 @@
 ---
+tracker_id: "92"
+remote: "https://github.com/wqwz111/bmad-gh/issues/92"
+origin: legacy_backfill
+admitted_at: "2027-01-01T06:42:32Z"
+admitted_from_hash: "sha256:0b7313f85bac91ed1fde828e79b4df47540b4ade66843b1faac99c0175eddfdd"
+issue_repo: "wqwz111/bmad-gh"
 type: epic
 title: "Autopilot 长任务执行与失败恢复"
 parent: initiative-bmad-gh
@@ -8,6 +14,7 @@ invariants: ["INV-5", "INV-6"]
 sources: []
 companions: []
 after: []
+status: done
 refined: true
 risk: high
 ---
@@ -76,3 +83,5 @@ risk: high
 
 - Decision (2026-12-26): 阶段预算采用 `implement_timeout_minutes` 与 `review_timeout_minutes`；`execution_timeout_minutes` 保留为旧策略每阶段默认值兼容字段。
 - Decision (2026-12-26): 恢复现场保存到独立远端分支，并通过失败 marker 白名单字段关联到下一 attempt；不把 WIP 写入 PR 分支或 `main`。
+- GitHub issue: https://github.com/wqwz111/bmad-gh/issues/92
+- Admission (2027-01-01): 历史回填 `legacy_backfill`；本 epic 原于 2026-12-26 完成并经 PR #32 合入，story #31 为唯一子项。该 issue 仅补齐 issue-first 身份与父子关系。

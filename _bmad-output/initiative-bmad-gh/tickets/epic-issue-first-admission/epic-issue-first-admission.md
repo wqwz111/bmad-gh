@@ -13,7 +13,7 @@ invariants: ["INV-1", "INV-2", "INV-3", "INV-4", "INV-5", "INV-6", "INV-7", "INV
 sources: []
 companions: []
 after: []
-status: in-progress
+status: done
 refined: true
 risk: high
 ---
@@ -47,3 +47,4 @@ risk: high
 
 - GitHub issue: https://github.com/wqwz111/bmad-gh/issues/73
 - Admission: issue-first；创建 Issue 后才物化本地 epic 容器。
+- Completion (2027-01-01): 交付由 PR #91（merge commit `59abb0b8f97c2affc5379bd4d9ece7f5b597f0f6`）完成；Stories 10.1–10.4（#77、#79–#81）已由 PR #91 交付并完成本地对账。

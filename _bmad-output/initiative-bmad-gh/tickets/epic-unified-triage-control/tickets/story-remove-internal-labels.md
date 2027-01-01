@@ -16,7 +16,7 @@ remote: "https://github.com/wqwz111/bmad-gh/issues/84"
 origin: planned_issue
 admitted_at: "2027-01-01T01:30:00Z"
 admitted_from_hash: "sha256:40fc7da037761adadd1b376acb50874a6f52bd54177e8b06c1facbe6281e9518"
-tracker_status: backlog
+tracker_status: done
 assignee: ""
 ---
 
