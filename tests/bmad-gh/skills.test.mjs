@@ -214,6 +214,29 @@ function runGitAuthSelectionStep(workflow, name, remoteUrl) {
   }
 }
 
+function runIntakePolicySelection(workflow, files) {
+  const root = mkdtempSync(join(tmpdir(), 'bmad-intake-policy-'));
+  try {
+    for (const file of files) {
+      const target = join(root, file);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, '# policy fixture\n');
+    }
+    const outputPath = join(root, 'github-output.txt');
+    const scriptPath = join(root, 'select-policy.sh');
+    writeFileSync(scriptPath, stepRunScript(workflow, 'Select intake policy'));
+    writeFileSync(outputPath, '');
+    const result = spawnSync('bash', ['-e', scriptPath], {
+      cwd: root,
+      env: { ...process.env, GITHUB_OUTPUT: outputPath },
+      encoding: 'utf-8',
+    });
+    return { result, output: readFileSync(outputPath, 'utf-8') };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 function runBridgeDispatchStep(
   workflow,
   env = {},
@@ -1442,6 +1465,82 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       normalizeAllowedPolicyDiff(templateConfig),
     );
     expect(installedWorkflow).toBe(template);
+  });
+
+  it('selects an existing intake policy after main checkout and falls back to the legacy path', () => {
+    expect(installedWorkflow).toBe(template);
+    const policySteps = [
+      '- name: Plan, sync, commands, leases, and selection',
+      '- name: Report plan failure',
+      '- name: Collect sanitized triage input',
+      '- name: Write back validated triage proposal',
+      '- name: Collect untrusted feedback input',
+      '- name: Write back validated proposal',
+    ];
+    expect([...template.matchAll(/--policy /g)]).toHaveLength(policySteps.length);
+    for (const marker of policySteps) {
+      const step = workflowStepBlock(template, marker);
+      expect(step, marker).toContain('--policy "$POLICY_PATH"');
+      expect(step, marker).not.toMatch(/--policy\s+_bmad\/custom\//);
+    }
+
+    const policyJobs = [
+      'plan',
+      'triage-collect',
+      'triage-writeback',
+      'feedback-collect',
+      'feedback-writeback',
+    ];
+    const selectionMarker = '      - name: Select intake policy\n';
+    expect(template.split(selectionMarker)).toHaveLength(policyJobs.length + 1);
+    for (const job of policyJobs) {
+      const start = template.search(new RegExp(`^  ${job}:\\s*$`, 'm'));
+      expect(start, job).toBeGreaterThan(-1);
+      const tail = template.slice(start + job.length + 3);
+      const next = tail.search(/^ {2}[a-z][a-z0-9-]*:\s*$/m);
+      const section = next < 0 ? tail : tail.slice(0, next);
+      expect(section, job).toContain(selectionMarker);
+      expect(section, job).toContain(`POLICY_PATH: ${ghExpr('steps.policy.outputs.path')}`);
+      expect(section, job).toContain('--policy "$POLICY_PATH"');
+      expect(section.indexOf('ref: main'), job).toBeGreaterThan(-1);
+      expect(section.indexOf('ref: main'), job).toBeLessThan(section.indexOf(selectionMarker));
+    }
+
+    const checkouts = template.match(/ {6}- uses: actions\/checkout@[\s\S]*?(?=\n {6}- )/g) ?? [];
+    expect(checkouts.length).toBeGreaterThan(0);
+    for (const checkout of checkouts) {
+      expect(checkout).toContain('ref: main');
+      expect(checkout).not.toContain('github.event.pull_request.head');
+    }
+
+    const rendered = template
+      .split(selectionMarker)
+      .slice(1)
+      .map((tail) => tail.slice(0, tail.indexOf('\n      - ')));
+    for (const block of rendered) expect(block).toBe(rendered[0]);
+    expect(rendered[0]).toContain('_bmad/custom/gh-intake.toml');
+    expect(rendered[0]).toContain('_bmad/custom/gh-autopilot.toml');
+
+    const both = runIntakePolicySelection(template, [
+      '_bmad/custom/gh-intake.toml',
+      '_bmad/custom/gh-autopilot.toml',
+    ]);
+    expect(both.result.status, both.result.stderr).toBe(0);
+    expect(both.output).toBe('path=_bmad/custom/gh-intake.toml\n');
+
+    const current = runIntakePolicySelection(template, ['_bmad/custom/gh-intake.toml']);
+    expect(current.result.status, current.result.stderr).toBe(0);
+    expect(current.output).toBe('path=_bmad/custom/gh-intake.toml\n');
+
+    const legacy = runIntakePolicySelection(template, ['_bmad/custom/gh-autopilot.toml']);
+    expect(legacy.result.status, legacy.result.stderr).toBe(0);
+    expect(legacy.output).toBe('path=_bmad/custom/gh-autopilot.toml\n');
+
+    const missing = runIntakePolicySelection(template, []);
+    expect(missing.result.status).not.toBe(0);
+    expect(missing.result.stderr).toContain('_bmad/custom/gh-intake.toml');
+    expect(missing.result.stderr).toContain('_bmad/custom/gh-autopilot.toml');
+    expect(missing.output).toBe('');
   });
 
   it('keeps Deploy Key authentication in plan checkout and out of consume and artifacts', () => {

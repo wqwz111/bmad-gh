@@ -28,7 +28,7 @@ description: 'Use when installing the unified issue-first BMAD Intake workflow a
    - `.github/scripts/feedback-pipeline.mjs`
    - `.github/scripts/feedback-acceptance.mjs`
    - `_bmad/custom/gh-intake.toml`
-3. 已存在且字节一致时报告 `unchanged`；内容不同时必须展示差异并等待明确覆盖确认，用户拒绝时保留原文件。workflow 与脚本安装副本必须与 `skills/` 规范源逐字节一致。其他仓库首次安装只允许按实际 CI 工作流名称调整 `workflow_run.workflows`（不得加入 `BMAD Intake`）；本仓库 dogfood 副本保持逐字节一致。旧 `_bmad/custom/gh-autopilot.toml` 仅兼容加载并显示迁移提示，不自动覆盖或静默迁移；策略文件默认保留并报告 `kept`，只有维护者明确要求刷新时才展示差异。
+3. 已存在且字节一致时报告 `unchanged`；内容不同时必须展示差异并等待明确覆盖确认，用户拒绝时保留原文件。workflow 与脚本安装副本必须与 `skills/` 规范源逐字节一致。其他仓库首次安装只允许按实际 CI 工作流名称调整 `workflow_run.workflows`（不得加入 `BMAD Intake`）；本仓库 dogfood 副本保持逐字节一致。workflow 的所有 checkout 保持 `ref: main`，策略消费前优先选择 `_bmad/custom/gh-intake.toml`，该文件不存在时回退旧 `_bmad/custom/gh-autopilot.toml`，两者均缺失则失败。旧 `_bmad/custom/gh-autopilot.toml` 仅兼容加载并显示迁移提示，不自动覆盖或静默迁移；策略文件默认保留并报告 `kept`，只有维护者明确要求刷新时才展示差异。
 4. 确认 `_bmad/scripts/resolve_config.py`、`_bmad/method/scripts/tickets.py` 与 `_bmad/custom/ticketing-store-config.toml` 已由 Git 跟踪。缺少任一文件时明确指出，workflow 与审批路径会在运行时 fail-closed。
 5. 提醒维护者配置权限、触发、TEA、token 与密钥：
    - 顶层 workflow 使用 `permissions: {}`，不授予广泛权限。`plan` 需要 `contents: write`、`issues: write`、`pull-requests: write`（自动合并）与 checks/statuses 只读权限；`consume` 使用 `contents: write`、`issues: write`、`pull-requests: write`；`triage-collect`/`feedback-collect` 只读；`triage-writeback`/`feedback-writeback` 仅 `issues: write`。

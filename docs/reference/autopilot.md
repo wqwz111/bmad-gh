@@ -63,6 +63,7 @@ TEA（`bmad-tea@bmad` 4.10.3）是固定门禁。消费仓库必须在 `_bmad/co
 
 - 统一 workflow `bmad-gh-autopilot.yml` 监听 `issues`、`issue_comment`、`pull_request`（opened/synchronize/reopened/ready_for_review/closed）、显式 PR CI `workflow_run`、schedule、workflow_dispatch 与跨仓 repository_dispatch。`workflow_run.workflows` 必须列出真实 PR CI 名称（本仓为 `CI` 与 `OpenCode v2 Host Regression`），不得包含自身。
 - 顶层 `permissions: {}`；`plan`、`consume`、`triage-collect/analyze/writeback`、`feedback-collect/analyze/writeback` 按需声明最小权限。分析 job 均无 checkout、无 GitHub token，只注入各自模型密钥；写回与 collect 只读/最小写；`TICKET_SYNC_DEPLOY_KEY` 只进入 plan/sync checkout。
+- 所有 checkout 固定 `ref: main`，不从 PR 分支执行策略或脚本。策略消费前在检出树内兼容选择已存在的文件：优先 `_bmad/custom/gh-intake.toml`，仅当它不存在时回退 `_bmad/custom/gh-autopilot.toml`，两者均缺失则明确失败；`plan`、失败上报与 triage/feedback collect/writeback 共用该选择结果，确保迁移 PR 运行在仍只有旧策略的 `main` 上时不会因硬编码新路径失败。
 - 全局 plan 互斥只施加在短暂 plan job；`consume`、分析、写回按 issue 使用独立 concurrency group。plan 输出动态 matrix；`mode = observe` 不执行 consume。
 - 失败/超时前若存在允许路径内改动，先按路径和已知密钥 guardrails 生成增量快照，再刷新确认当前租约仍唯一所有后推送 `autopilot-recovery/<ticket-hash>/<run-hash>` 分支；下一 attempt 校验 branch/head/父提交/文件数后恢复，失败则 fail-closed 并记录 `recovery_skipped`。`previous_failure` 经不可信数据边界进入下一次 prompt。
 - 重试先 fetch 最新 `origin/<baseBranch>`。冲突重建仅允许同仓、分支匹配 ticket、open 且证据完整的可信 Autopilot PR；push 前再次重验 base/head，使用绑定旧远端 SHA 的 `--force-with-lease`，并发更新时保留远端改动。

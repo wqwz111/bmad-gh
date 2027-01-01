@@ -58,6 +58,20 @@ jobs:
           # 可选仓库 secret：配置时 checkout 通过 SSH Deploy Key 认证；未配置时保持默认 GITHUB_TOKEN/HTTPS。
           ssh-key: ${{ secrets.TICKET_SYNC_DEPLOY_KEY }}
 
+      - name: Select intake policy
+        id: policy
+        run: |
+          POLICY_PATH="_bmad/custom/gh-intake.toml"
+          if [ ! -f "$POLICY_PATH" ] && [ -f "_bmad/custom/gh-autopilot.toml" ]; then
+            POLICY_PATH="_bmad/custom/gh-autopilot.toml"
+          fi
+          if [ ! -f "$POLICY_PATH" ]; then
+            echo "::error::Intake policy not found: _bmad/custom/gh-intake.toml and legacy _bmad/custom/gh-autopilot.toml are both missing" >&2
+            exit 1
+          fi
+          echo "path=$POLICY_PATH" >> "$GITHUB_OUTPUT"
+          echo "Selected intake policy: $POLICY_PATH"
+
       - name: Select ticket mirror push authentication
         run: |
           ORIGIN_URL=$(git remote get-url origin)
@@ -79,10 +93,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TICKET_ISSUE_TOKEN: ${{ secrets.TICKET_ISSUE_TOKEN }}
           EVENT_TYPE: ${{ github.event_name }}
+          POLICY_PATH: ${{ steps.policy.outputs.path }}
         run: |
           REPORT="$RUNNER_TEMP/bmad-gh-autopilot-plan.json"
           node .github/scripts/bmad-gh-autopilot.mjs plan \
-            --policy _bmad/custom/gh-intake.toml \
+            --policy "$POLICY_PATH" \
             --event-type "$EVENT_TYPE" \
             --event-path "$GITHUB_EVENT_PATH" \
             --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
@@ -161,8 +176,12 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number || github.event.client_payload.issue }}
           EVENT_TYPE: ${{ github.event_name }}
           DISPATCH_EVENT_REPO: ${{ github.event.client_payload.event_repo || '' }}
+          POLICY_PATH: ${{ steps.policy.outputs.path }}
         run: |
-          MODE=$(node .github/scripts/bmad-gh-autopilot.mjs --check --policy _bmad/custom/gh-intake.toml 2>/dev/null | jq -r '.mode // empty' || true)
+          MODE=""
+          if [ -n "$POLICY_PATH" ]; then
+            MODE=$(node .github/scripts/bmad-gh-autopilot.mjs --check --policy "$POLICY_PATH" 2>/dev/null | jq -r '.mode // empty' || true)
+          fi
           if [ "$MODE" = "observe" ] || [ -z "$MODE" ]; then
             echo "Plan failed in observe or invalid policy mode; no issue mutation."
             exit 0
@@ -479,6 +498,20 @@ jobs:
         with:
           ref: main
           persist-credentials: false
+      - name: Select intake policy
+        id: policy
+        run: |
+          POLICY_PATH="_bmad/custom/gh-intake.toml"
+          if [ ! -f "$POLICY_PATH" ] && [ -f "_bmad/custom/gh-autopilot.toml" ]; then
+            POLICY_PATH="_bmad/custom/gh-autopilot.toml"
+          fi
+          if [ ! -f "$POLICY_PATH" ]; then
+            echo "::error::Intake policy not found: _bmad/custom/gh-intake.toml and legacy _bmad/custom/gh-autopilot.toml are both missing" >&2
+            exit 1
+          fi
+          echo "path=$POLICY_PATH" >> "$GITHUB_OUTPUT"
+          echo "Selected intake policy: $POLICY_PATH"
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: lts/*
@@ -492,10 +525,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TICKET_ISSUE_TOKEN: ${{ secrets.TICKET_ISSUE_TOKEN }}
+          POLICY_PATH: ${{ steps.policy.outputs.path }}
         run: |
           INPUT_DIR="$RUNNER_TEMP/triage-analysis-input"
           node .github/scripts/triage-pipeline.mjs collect \
-            --policy _bmad/custom/gh-intake.toml \
+            --policy "$POLICY_PATH" \
             --plan-report "$RUNNER_TEMP/autopilot-plan/bmad-gh-autopilot-plan.json" \
             --output-dir "$INPUT_DIR" \
             --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -577,6 +611,20 @@ jobs:
         with:
           ref: main
           persist-credentials: false
+      - name: Select intake policy
+        id: policy
+        run: |
+          POLICY_PATH="_bmad/custom/gh-intake.toml"
+          if [ ! -f "$POLICY_PATH" ] && [ -f "_bmad/custom/gh-autopilot.toml" ]; then
+            POLICY_PATH="_bmad/custom/gh-autopilot.toml"
+          fi
+          if [ ! -f "$POLICY_PATH" ]; then
+            echo "::error::Intake policy not found: _bmad/custom/gh-intake.toml and legacy _bmad/custom/gh-autopilot.toml are both missing" >&2
+            exit 1
+          fi
+          echo "path=$POLICY_PATH" >> "$GITHUB_OUTPUT"
+          echo "Selected intake policy: $POLICY_PATH"
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: lts/*
@@ -589,9 +637,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TICKET_ISSUE_TOKEN: ${{ secrets.TICKET_ISSUE_TOKEN }}
+          POLICY_PATH: ${{ steps.policy.outputs.path }}
         run: |
           node .github/scripts/triage-pipeline.mjs writeback \
-            --policy _bmad/custom/gh-intake.toml \
+            --policy "$POLICY_PATH" \
             --proposal "$RUNNER_TEMP/triage-proposal/triage-proposal-${{ matrix.issue }}.json" \
             --output "$RUNNER_TEMP/triage-writeback-${{ matrix.issue }}.json" \
             --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -618,6 +667,20 @@ jobs:
           ref: main
           persist-credentials: false
 
+      - name: Select intake policy
+        id: policy
+        run: |
+          POLICY_PATH="_bmad/custom/gh-intake.toml"
+          if [ ! -f "$POLICY_PATH" ] && [ -f "_bmad/custom/gh-autopilot.toml" ]; then
+            POLICY_PATH="_bmad/custom/gh-autopilot.toml"
+          fi
+          if [ ! -f "$POLICY_PATH" ]; then
+            echo "::error::Intake policy not found: _bmad/custom/gh-intake.toml and legacy _bmad/custom/gh-autopilot.toml are both missing" >&2
+            exit 1
+          fi
+          echo "path=$POLICY_PATH" >> "$GITHUB_OUTPUT"
+          echo "Selected intake policy: $POLICY_PATH"
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: lts/*
@@ -634,10 +697,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TICKET_ISSUE_TOKEN: ${{ secrets.TICKET_ISSUE_TOKEN }}
+          POLICY_PATH: ${{ steps.policy.outputs.path }}
         run: |
           INPUT_DIR="$RUNNER_TEMP/feedback-analysis-input"
           node .github/scripts/feedback-pipeline.mjs collect \
-            --policy _bmad/custom/gh-intake.toml \
+            --policy "$POLICY_PATH" \
             --plan-report "$RUNNER_TEMP/autopilot-plan/bmad-gh-autopilot-plan.json" \
             --output-dir "$INPUT_DIR" \
             --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -724,6 +788,20 @@ jobs:
           ref: main
           persist-credentials: false
 
+      - name: Select intake policy
+        id: policy
+        run: |
+          POLICY_PATH="_bmad/custom/gh-intake.toml"
+          if [ ! -f "$POLICY_PATH" ] && [ -f "_bmad/custom/gh-autopilot.toml" ]; then
+            POLICY_PATH="_bmad/custom/gh-autopilot.toml"
+          fi
+          if [ ! -f "$POLICY_PATH" ]; then
+            echo "::error::Intake policy not found: _bmad/custom/gh-intake.toml and legacy _bmad/custom/gh-autopilot.toml are both missing" >&2
+            exit 1
+          fi
+          echo "path=$POLICY_PATH" >> "$GITHUB_OUTPUT"
+          echo "Selected intake policy: $POLICY_PATH"
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: lts/*
@@ -739,9 +817,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TICKET_ISSUE_TOKEN: ${{ secrets.TICKET_ISSUE_TOKEN }}
+          POLICY_PATH: ${{ steps.policy.outputs.path }}
         run: |
           node .github/scripts/feedback-pipeline.mjs writeback \
-            --policy _bmad/custom/gh-intake.toml \
+            --policy "$POLICY_PATH" \
             --proposal "$RUNNER_TEMP/feedback-proposal/feedback-proposal-${{ matrix.issue }}.json" \
             --output "$RUNNER_TEMP/feedback-writeback-${{ matrix.issue }}.json" \
             --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
