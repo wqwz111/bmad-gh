@@ -112,7 +112,7 @@ TEA（`bmad-tea@bmad` 4.10.3）是固定门禁。消费仓库必须在 `_bmad/co
 迁移严格按“双读 → 停写 → 显式转换 → 删除定义 → strict”执行：
 
 1. `migrate --dry-run` 对照旧 v1 字段、旧 triage 规则、旧标签引用与模型配置选择，生成 v2 `gh-intake.toml` 计划，不静默启用模型 triage。
-2. `convert-labels --dry-run` 列出仍带 `autopilot:paused`/`autopilot:failed` 的 Issue；带 `--confirm` 时为每个 Issue 追加新前缀迁移控制评论并移除旧标签，不改历史评论；确认引用清零后才可 `--delete-labels` 删除仓库标签定义。
+2. `convert-labels --dry-run` 列出仍带 `autopilot:paused`/`autopilot:failed` 的 Issue；带 `--confirm` 时默认先为每个 Issue 追加新前缀迁移控制评论，再用 `editIssue` 移除旧标签，不改历史评论。组合 `--no-comment` 时计划不生成评论文本并标记 `comments_skipped: true`，确认执行只移除旧标签、不调用评论 API，结果保持 `comments_added: []`；该模式不会创建 `pause`/`failure` 控制事件，需要保留暂停或失败迁移状态时应使用默认模式。无论是否使用 `--no-comment`，只有重新读取并确认所有旧标签引用清零后才可组合 `--delete-labels` 删除仓库标签定义；仍有引用时返回 `label_references_remaining`，重新读取失败时返回 `reference_check_failed`，两种情况都不删除任何定义。
 3. 历史 local-only 正式工单只允许维护者执行一次 `backfill-legacy-issues --dry-run` 并显式确认回填，标记 `origin = legacy_backfill`；完成后立即保持 `intake.legacy_backfill = "closed"`，该能力禁止用于新工单。
 4. `audit --strict` 校验所有正式 epic/story 的 live Issue、仓库、类型、重复映射与来源哈希；`--strict` 还拒绝遗留旧标签与不完整迁移。
 
@@ -208,5 +208,5 @@ node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --policy _bmad/custom/
 - 依赖安装失败：检查 `package-lock.json`、`pnpm-lock.yaml`、`yarn.lock` 与对应包管理器；安装失败由 preflight 恢复步骤复核 lease 后释放，不向安装步骤注入模型密钥。
 - observe 未消费：安装模板预期行为；维护者审阅 dry-run 与 guardrails 后显式切换模式，本仓库 dogfood 策略已显式保留 `auto` 与 `auto_merge = true`。
 - 自动合并未发生：检查 PR 是否同仓、可信所有权、分支/默认目标、CI 绿灯、非 draft、无冲突、路径守卫、活动时间与 head commit；`needs-human` 或事件派生暂停/失败会阻断。`workflow_run.workflows` 必须与实际 CI 名称一致。
-- 旧内部标签：不要手工补标签；运行 `convert-labels --dry-run` 核对引用，确认后转换，引用清零后再 `--delete-labels` 删除定义。历史评论与审计证据保持不变。
+- 旧内部标签：不要手工补标签；运行 `convert-labels --dry-run` 核对引用，确认后转换，引用清零后再 `--delete-labels` 删除定义。只需移除旧标签且不希望新增迁移评论时使用 `--no-comment`；它不会调用 `github.comment`，也不会修改历史评论与审计证据，结果会记录 `comments_skipped: true`，但不会迁移 `autopilot:paused`/`autopilot:failed` 对应的暂停或失败控制事件；需要保留这些状态时使用默认评论模式。
 - 历史 local-only 工单：只在迁移窗口 `backfill-legacy-issues --dry-run` 后显式确认执行一次，完成后恢复 `intake.legacy_backfill = "closed"`。

@@ -925,6 +925,7 @@ describe('旧标签停写、迁移转换与历史 local-only 回填', () => {
     expect(writes).toHaveLength(0);
     const applied = api.applyLegacyLabelMigration({ issues, github, confirm: true });
     expect(applied.ok).toBe(true);
+    expect(applied.comments_added).toEqual([77, 78]);
     expect(
       writes.some(
         ([kind, , body]) =>
@@ -996,6 +997,322 @@ describe('旧标签停写、迁移转换与历史 local-only 回填', () => {
     expect(deleteCalls).toEqual(['autopilot:failed', 'autopilot:paused']);
   });
 
+  it('supports no-comment migration and refuses label deletion while references remain', () => {
+    const labels = ['autopilot:paused', 'autopilot:failed'];
+    const makeIssues = () => [
+      liveIssue({ number: 77, labels: [{ name: 'story' }, { name: 'autopilot:paused' }] }),
+      liveIssue({
+        number: 78,
+        state: 'CLOSED',
+        labels: [{ name: 'story' }, { name: 'autopilot:failed' }],
+      }),
+    ];
+    const issues = makeIssues();
+    const plan = api.planLegacyLabelMigration({ issues, labels, noComment: true });
+    expect(plan).toMatchObject({
+      comments_skipped: true,
+      labels_to_remove: ['autopilot:failed', 'autopilot:paused'],
+      labels_to_delete: ['autopilot:failed', 'autopilot:paused'],
+      historical_comments: 'unchanged',
+    });
+    expect(plan.issues).toHaveLength(2);
+    expect(plan.issues.every((item) => !Object.hasOwn(item, 'comment'))).toBe(true);
+    expect(JSON.stringify(plan)).not.toContain('legacy_label_converted');
+
+    const calls = [];
+    const listRequests = [];
+    const github = {
+      listIssues: (options) => {
+        listRequests.push(options);
+        return issues;
+      },
+      editIssue(number, changes) {
+        calls.push(['editIssue', number, changes]);
+        const issue = issues.find((item) => item.number === number);
+        const removed = new Set(changes.removeLabels ?? []);
+        issue.labels = issue.labels.filter((label) => !removed.has(label.name));
+      },
+      deleteLabel: (name) => calls.push(['deleteLabel', name]),
+    };
+    const applied = api.applyLegacyLabelMigration({
+      issues,
+      labels,
+      github,
+      confirm: true,
+      deleteLabels: true,
+      noComment: true,
+    });
+    expect(applied).toMatchObject({
+      ok: true,
+      dry_run: false,
+      comments_added: [],
+      comments_skipped: true,
+      labels_deleted: ['autopilot:failed', 'autopilot:paused'],
+      remaining_references: [],
+      historical_comments: 'unchanged',
+    });
+    expect(calls).toEqual([
+      ['editIssue', 77, { removeLabels: ['autopilot:paused'] }],
+      ['editIssue', 78, { removeLabels: ['autopilot:failed'] }],
+      ['deleteLabel', 'autopilot:failed'],
+      ['deleteLabel', 'autopilot:paused'],
+    ]);
+    expect(listRequests).toEqual([{ refresh: true }]);
+
+    const staleIssues = makeIssues();
+    const staleCalls = [];
+    const stale = api.applyLegacyLabelMigration({
+      issues: staleIssues,
+      labels,
+      github: {
+        listIssues: () => staleIssues,
+        comment: () => staleCalls.push(['comment']),
+        editIssue: (number, changes) => staleCalls.push(['editIssue', number, changes]),
+        deleteLabel: (name) => staleCalls.push(['deleteLabel', name]),
+      },
+      confirm: true,
+      deleteLabels: true,
+      noComment: true,
+    });
+    expect(stale).toMatchObject({
+      ok: false,
+      reason: 'label_references_remaining',
+      comments_added: [],
+      comments_skipped: true,
+      labels_deleted: [],
+    });
+    expect(staleCalls.some(([kind]) => kind === 'comment')).toBe(false);
+    expect(staleCalls.some(([kind]) => kind === 'deleteLabel')).toBe(false);
+
+    const unconfirmedCalls = [];
+    expect(() =>
+      api.applyLegacyLabelMigration({
+        issues: makeIssues(),
+        labels,
+        github: {
+          editIssue: (...args) => unconfirmedCalls.push(args),
+          comment: (...args) => unconfirmedCalls.push(args),
+        },
+        confirm: false,
+        noComment: true,
+      }),
+    ).toThrow(/explicit confirm/);
+    expect(unconfirmedCalls).toEqual([]);
+
+    const missingCommentCalls = [];
+    expect(() =>
+      api.applyLegacyLabelMigration({
+        issues: makeIssues(),
+        labels,
+        github: {
+          editIssue: (...args) => missingCommentCalls.push(args),
+        },
+        confirm: true,
+      }),
+    ).toThrow(/comment/);
+    expect(missingCommentCalls).toEqual([]);
+
+    const missingDeleteCalls = [];
+    expect(() =>
+      api.applyLegacyLabelMigration({
+        issues: makeIssues(),
+        labels,
+        github: {
+          editIssue: (...args) => missingDeleteCalls.push(args),
+        },
+        confirm: true,
+        deleteLabels: true,
+        noComment: true,
+      }),
+    ).toThrow(/deleteLabel/);
+    expect(missingDeleteCalls).toEqual([]);
+
+    const missingListCalls = [];
+    expect(() =>
+      api.applyLegacyLabelMigration({
+        issues: [],
+        labels,
+        github: {
+          deleteLabel: (...args) => missingListCalls.push(args),
+        },
+        confirm: true,
+        deleteLabels: true,
+        noComment: true,
+      }),
+    ).toThrow(/listIssues/);
+    expect(missingListCalls).toEqual([]);
+
+    const refreshFailureDeletes = [];
+    const refreshFailure = api.applyLegacyLabelMigration({
+      issues: [],
+      labels,
+      github: {
+        listIssues: () => {
+          throw new Error('GitHub unavailable');
+        },
+        deleteLabel: (name) => refreshFailureDeletes.push(name),
+      },
+      confirm: true,
+      deleteLabels: true,
+      noComment: true,
+    });
+    expect(refreshFailure).toMatchObject({
+      ok: false,
+      reason: 'reference_check_failed',
+      comments_added: [],
+      comments_skipped: true,
+      labels_deleted: [],
+    });
+    expect(refreshFailureDeletes).toEqual([]);
+  });
+
+  it('documents --no-comment and drives the real convert-labels CLI without comments', () => {
+    const help = spawnSync(process.execPath, [SCRIPT, '--help'], {
+      encoding: 'utf-8',
+    });
+    expect(help.status, help.stderr).toBe(0);
+    expect(help.stdout).toContain(
+      'convert-labels [--dry-run] [--confirm] [--delete-labels] [--no-comment]',
+    );
+
+    const root = mkdtempSync(join(tmpdir(), 'bmad-convert-labels-cli-'));
+    try {
+      const bin = join(root, 'bin');
+      const project = join(root, 'project');
+      const logPath = join(root, 'gh-calls.jsonl');
+      const statePath = join(root, 'gh-issues.json');
+      mkdirSync(bin, { recursive: true });
+      mkdirSync(join(project, '_bmad/custom'), { recursive: true });
+      mkdirSync(join(project, '_bmad/scripts'), { recursive: true });
+      mkdirSync(join(project, '_bmad/method/scripts'), { recursive: true });
+      writeFileSync(
+        join(project, '_bmad/config.toml'),
+        '[core]\nproject_name = "demo"\noutput_folder = "{project-root}/_bmad-output"\n',
+      );
+      writeFileSync(join(project, '_bmad/scripts/resolve_config.py'), '# fixture\n');
+      writeFileSync(join(project, '_bmad/method/scripts/tickets.py'), '# fixture\n');
+      writeFileSync(
+        join(project, '_bmad/custom/ticketing-store-config.toml'),
+        '[tickets]\nstore = "github"\nrepo = "acme/demo"\n',
+      );
+      const policyPath = join(project, '_bmad/custom/gh-intake.toml');
+      writeFileSync(policyPath, api.serializePolicyToml(api.validatePolicy(baseV2Policy())));
+      const issuePayload = [
+        {
+          number: 77,
+          title: 'Legacy paused issue',
+          body: '',
+          state: 'CLOSED',
+          stateReason: null,
+          labels: [{ name: 'story' }, { name: 'autopilot:paused' }],
+          assignees: [],
+          author: { login: 'maintainer' },
+          createdAt: '2027-01-01T00:00:00Z',
+          updatedAt: '2027-01-01T00:00:00Z',
+          url: 'https://github.com/acme/demo/issues/77',
+          milestone: null,
+          comments: [],
+        },
+      ];
+      writeFileSync(statePath, JSON.stringify(issuePayload));
+      const fakeGh = join(bin, 'gh');
+      writeFileSync(
+        fakeGh,
+        `#!/usr/bin/env node\n` +
+          `const fs = require('node:fs');\n` +
+          `const args = process.argv.slice(2);\n` +
+          `const statePath = ${JSON.stringify(statePath)};\n` +
+          `const readIssues = () => JSON.parse(fs.readFileSync(statePath, 'utf8'));\n` +
+          `const writeIssues = (issues) => fs.writeFileSync(statePath, JSON.stringify(issues));\n` +
+          `fs.appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify({ args }) + '\\n');\n` +
+          `if (args[0] === 'repo' && args[1] === 'view') {\n` +
+          `  process.stdout.write(${JSON.stringify(JSON.stringify({ owner: { login: 'acme' }, name: 'demo', defaultBranchRef: { name: 'main' }, url: 'https://github.com/acme/demo' }))});\n` +
+          `} else if (args[0] === 'issue' && args[1] === 'list') {\n` +
+          `  process.stdout.write(fs.readFileSync(statePath, 'utf8'));\n` +
+          `} else if (args[0] === 'label' && args[1] === 'list') {\n` +
+          `  process.stdout.write(${JSON.stringify(JSON.stringify([{ name: 'autopilot:paused' }, { name: 'story' }]))});\n` +
+          `} else if (args[0] === 'issue' && args[1] === 'edit') {\n` +
+          `  const number = Number(args[2]);\n` +
+          `  const removed = new Set();\n` +
+          `  for (let i = 0; i < args.length; i++) {\n` +
+          `    if (args[i] === '--remove-label' && args[i + 1]) removed.add(args[i + 1]);\n` +
+          `  }\n` +
+          `  writeIssues(readIssues().map((issue) => issue.number === number ? { ...issue, labels: issue.labels.filter((label) => !removed.has(label.name)) } : issue));\n` +
+          `} else if (args[0] === 'issue' && args[1] === 'comment') {\n` +
+          `  process.stderr.write('unexpected issue comment');\n` +
+          `  process.exit(98);\n` +
+          `}\n`,
+      );
+      chmodSync(fakeGh, 0o755);
+      const result = spawnSync(
+        process.execPath,
+        [
+          SCRIPT,
+          'convert-labels',
+          '--project-root',
+          project,
+          '--policy',
+          policyPath,
+          '--confirm',
+          '--delete-labels',
+          '--no-comment',
+        ],
+        {
+          cwd: project,
+          encoding: 'utf-8',
+          env: {
+            ...process.env,
+            PATH: [bin, process.env.PATH].join(delimiter),
+            FAKE_GH_LOG: logPath,
+            GH_TOKEN: 'fake-token',
+            GITHUB_ACTIONS: 'false',
+          },
+        },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        ok: true,
+        dry_run: false,
+        comments_added: [],
+        comments_skipped: true,
+        labels_deleted: ['autopilot:paused'],
+        remaining_references: [],
+        historical_comments: 'unchanged',
+      });
+      const calls = readFileSync(logPath, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line).args);
+      expect(calls.some((args) => args[0] === 'issue' && args[1] === 'comment')).toBe(false);
+      const firstList = calls.findIndex((args) => args[0] === 'issue' && args[1] === 'list');
+      const edit = calls.findIndex((args) => args[0] === 'issue' && args[1] === 'edit');
+      const refreshList = calls.findLastIndex((args) => args[0] === 'issue' && args[1] === 'list');
+      const deleteLabel = calls.findIndex((args) => args[0] === 'label' && args[1] === 'delete');
+      expect(firstList).toBeGreaterThanOrEqual(0);
+      expect(edit).toBeGreaterThan(firstList);
+      expect(refreshList).toBeGreaterThan(edit);
+      expect(deleteLabel).toBeGreaterThan(refreshList);
+      expect(
+        calls.some(
+          (args) =>
+            args[0] === 'issue' &&
+            args[1] === 'edit' &&
+            args.includes('77') &&
+            args.includes('--remove-label') &&
+            args.includes('autopilot:paused'),
+        ),
+      ).toBe(true);
+      expect(
+        calls.some(
+          (args) =>
+            args[0] === 'label' && args[1] === 'delete' && args.includes('autopilot:paused'),
+        ),
+      ).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('requires explicit confirmation and a closed migration state for legacy backfill', () => {
     expect(typeof api.planLegacyBackfill).toBe('function');
     expect(typeof api.backfillLegacyIssues).toBe('function');
@@ -1041,6 +1358,17 @@ describe('统一 workflow 权限与 stop-write', () => {
     expect(workflow).not.toContain("label create 'autopilot:");
     expect(workflow).not.toContain('--add-label "autopilot:');
     expect(workflow).toMatch(/analyze:[\s\S]*permissions:\s*\{\}/);
+  });
+
+  it('keeps installed Autopilot and migration scripts byte-identical to their skill sources', () => {
+    for (const [source, installed] of [
+      ['skills/bmad-gh-autopilot/scripts/autopilot.mjs', '.github/scripts/bmad-gh-autopilot.mjs'],
+      ['skills/bmad-gh-autopilot/scripts/intake-migrate.mjs', '.github/scripts/intake-migrate.mjs'],
+    ]) {
+      expect(readFileSync(join(REPO_ROOT, installed))).toEqual(
+        readFileSync(join(REPO_ROOT, source)),
+      );
+    }
   });
 });
 

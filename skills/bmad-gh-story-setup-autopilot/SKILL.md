@@ -52,7 +52,7 @@ node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --policy _bmad/custom/
 ## 迁移提示
 
 - 旧 `gh-autopilot.toml` 中的关键词 triage 规则不会静默转成模型规则；`migrate --dry-run` 会移除规则、报告差异并要求维护者显式选择 `triage.model_profile` 或保持人工。
-- 旧 `autopilot:*` 标签先通过 `convert-labels --dry-run` 转换并移除引用，确认所有引用清零后才可删除标签定义；历史评论/审计记录保持不变。
+- 旧 `autopilot:*` 标签先通过 `convert-labels --dry-run` 转换并移除引用；只需移除标签而不新增迁移评论时可显式使用 `--no-comment`，其不会调用评论 API，也不会创建暂停/失败控制事件，需要保留这些状态时使用默认模式。重新读取并确认所有引用清零后才可删除标签定义；历史评论/审计记录保持不变。
 - 历史 local-only 工单只允许维护者显式运行 `backfill-legacy-issues --dry-run` 后确认回填；迁移完成后把 `intake.legacy_backfill = "closed"`。
 
 ## 报告

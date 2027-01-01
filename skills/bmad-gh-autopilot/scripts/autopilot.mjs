@@ -5102,8 +5102,8 @@ function createGitHub({
       : {}),
   });
   return {
-    listIssues() {
-      if (allIssues) return allIssues;
+    listIssues({ refresh = false } = {}) {
+      if (allIssues && !refresh) return allIssues;
       const data = parseJson(
         ghIssue([
           'issue',
@@ -14428,6 +14428,7 @@ function runLabelMigrationCommand(options, context) {
     dryRun,
     confirm: options.confirm,
     deleteLabels: options.deleteLabels,
+    noComment: options.noComment,
     at: options.now ?? new Date().toISOString(),
   });
 }
@@ -14547,6 +14548,7 @@ const CLI_BOOLEAN = new Set([
   '--confirm',
   '--strict',
   '--delete-labels',
+  '--no-comment',
   '--completed',
   '--enable-proposal',
   '--help',
@@ -14612,6 +14614,7 @@ function parseCliArgs(argv) {
     confirm: false,
     strict: false,
     deleteLabels: false,
+    noComment: false,
     completed: false,
     enableProposal: false,
     outputPath: null,
@@ -14637,6 +14640,7 @@ function parseCliArgs(argv) {
       else if (arg === '--confirm') options.confirm = true;
       else if (arg === '--strict') options.strict = true;
       else if (arg === '--delete-labels') options.deleteLabels = true;
+      else if (arg === '--no-comment') options.noComment = true;
       else if (arg === '--completed') options.completed = true;
       else if (arg === '--enable-proposal') options.enableProposal = true;
       continue;
@@ -14708,7 +14712,7 @@ function usage() {
   node autopilot.mjs consume --issue N [--run-id ID] [--model-profile NAME] [--dry-run]
   node autopilot.mjs summary --report FILE
   node autopilot.mjs migrate [--policy PATH] [--triage-model-profile NAME] [--output FILE] [--confirm]
-  node autopilot.mjs convert-labels [--dry-run] [--confirm] [--delete-labels]
+  node autopilot.mjs convert-labels [--dry-run] [--confirm] [--delete-labels] [--no-comment]
   node autopilot.mjs backfill-legacy-issues [--dry-run] [--confirm] [--legacy-backfill open|closed] [--completed]
   node autopilot.mjs audit [--strict]
   node autopilot.mjs assert-admitted (--ticket REF | --issue N)

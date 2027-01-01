@@ -68,7 +68,9 @@ export function planLegacyLabelMigration({
   issues = [],
   labels = [],
   at = new Date().toISOString(),
+  noComment = false,
 } = {}) {
+  const commentsSkipped = noComment === true;
   const planned = [];
   const labelNames = new Set();
   for (const issue of issues ?? []) {
@@ -81,7 +83,7 @@ export function planLegacyLabelMigration({
       title: issue.title ?? '',
       state: issue.state ?? 'OPEN',
       labels_to_remove: retired,
-      comment: migrationComment(issue, retired, at),
+      ...(commentsSkipped ? {} : { comment: migrationComment(issue, retired, at) }),
     });
   }
   for (const label of labels ?? []) {
@@ -97,6 +99,7 @@ export function planLegacyLabelMigration({
     labels_to_delete: labelsToRemove,
     definitions_delete_ready: labelsToRemove.length > 0 && planned.length === 0,
     historical_comments: 'unchanged',
+    ...(commentsSkipped ? { comments_skipped: true } : {}),
   };
 }
 
@@ -107,32 +110,72 @@ export function applyLegacyLabelMigration({
   dryRun = false,
   confirm = false,
   deleteLabels = false,
+  noComment = false,
   at = new Date().toISOString(),
 } = {}) {
-  const plan = planLegacyLabelMigration({ issues, labels, at });
+  const commentsSkipped = noComment === true;
+  const plan = planLegacyLabelMigration({ issues, labels, at, noComment: commentsSkipped });
   if (dryRun) return { ...plan, confirmed: confirm === true };
   if (!confirm) throw new Error('legacy label migration requires explicit confirm');
   if (!github) throw new Error('legacy label migration requires a GitHub adapter');
+  if (plan.issues.length > 0 && typeof github.editIssue !== 'function') {
+    throw new Error('legacy label migration requires a GitHub adapter with editIssue');
+  }
+  if (!commentsSkipped && plan.issues.length > 0 && typeof github.comment !== 'function') {
+    throw new Error('legacy label migration requires a GitHub adapter with comment');
+  }
+  const needsReferenceCheck = deleteLabels && plan.labels_to_delete.length > 0;
+  if (
+    needsReferenceCheck &&
+    (typeof github.listIssues !== 'function' || typeof github.deleteLabel !== 'function')
+  ) {
+    throw new Error(
+      'legacy label deletion requires a GitHub adapter with listIssues and deleteLabel',
+    );
+  }
   const commentsAdded = [];
   const labelsRemoved = [];
   for (const item of plan.issues) {
-    github.comment(item.issue, item.comment);
-    commentsAdded.push(item.issue);
+    if (!commentsSkipped) {
+      github.comment(item.issue, item.comment);
+      commentsAdded.push(item.issue);
+    }
     github.editIssue(item.issue, { removeLabels: item.labels_to_remove });
     labelsRemoved.push({ issue: item.issue, labels: item.labels_to_remove });
   }
   let refreshedIssues = issues;
+  let refreshError = null;
   if (typeof github.listIssues === 'function') {
     try {
-      refreshedIssues = github.listIssues();
-    } catch {
+      refreshedIssues = needsReferenceCheck
+        ? github.listIssues({ refresh: true })
+        : github.listIssues();
+      if (!Array.isArray(refreshedIssues)) {
+        throw new Error('GitHub issue list refresh must return an array');
+      }
+    } catch (error) {
       refreshedIssues = issues;
+      if (needsReferenceCheck) refreshError = error;
     }
   }
   const remaining = [];
   for (const issue of refreshedIssues ?? []) {
     const retired = issueLabels(issue).filter((label) => isRetiredInternalLabel(label));
     if (retired.length > 0) remaining.push({ issue: Number(issue.number), labels: retired });
+  }
+  if (needsReferenceCheck && refreshError) {
+    return {
+      schema_version: 1,
+      ok: false,
+      dry_run: false,
+      reason: 'reference_check_failed',
+      comments_added: commentsAdded,
+      labels_removed: labelsRemoved,
+      labels_deleted: [],
+      remaining_references: remaining,
+      historical_comments: 'unchanged',
+      ...(commentsSkipped ? { comments_skipped: true } : {}),
+    };
   }
   const deleted = [];
   if (deleteLabels && remaining.length === 0 && typeof github.deleteLabel === 'function') {
@@ -151,6 +194,7 @@ export function applyLegacyLabelMigration({
       labels_deleted: [],
       remaining_references: remaining,
       historical_comments: 'unchanged',
+      ...(commentsSkipped ? { comments_skipped: true } : {}),
     };
   }
   return {
@@ -162,6 +206,7 @@ export function applyLegacyLabelMigration({
     labels_deleted: deleted,
     remaining_references: remaining,
     historical_comments: 'unchanged',
+    ...(commentsSkipped ? { comments_skipped: true } : {}),
   };
 }
 
