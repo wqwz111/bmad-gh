@@ -158,3 +158,4 @@ risk: high
 - Decision (2027-01-01): 本仓 dogfood 策略由维护者显式保留 `intake.mode = "auto"`、`consume.mode = "auto"` 与 `auto_merge = true`；安装模板继续保持 `observe`、`auto_merge = false`、外部反馈关闭与 `intake.triage.mode = "off"`，迁移工具不得扩散本仓高权限。
 - Completion (2026-12-29): Epic 9（独立仓库 Issue 源支持）已完成，Story 9.1–9.4（#62–#65，PR #68–#71）均已合并并完成；OKR-9 达到 Passable，E09-REQ-01 至 E09-REQ-17 全部覆盖，收尾回顾见 [epic-cross-repo-issues-retro.md](tickets/epic-cross-repo-issues/epic-cross-repo-issues-retro.md)。
 - Completion (2027-01-01): Epics 10–12（#73–#75）与 PR #91 实际交付的 Stories 10.1–13.2（#77、#79–#89）已完成本地交付对账；Epic 13（#76）与 Story 13.3（#90）保留为 dogfood 迁移与最终交付收尾项，#78 保持已关闭重复项。
+- Completion (2027-01-01): Epic 13 的 Story 13.3（#90）完成 triage 密钥回退兼容、skills/模板/docs 同步、dogfood 迁移证据、旧标签引用清零与历史评论未改写核对、TEA gate、独立评审与最终 PR 交付；安装模板继续保守默认，本仓 dogfood 继续显式保留 `auto` 与 `auto_merge = true`。
