@@ -47,8 +47,8 @@ PR #91（merge commit `59abb0b8f97c2affc5379bd4d9ece7f5b597f0f6`）已完成统�
 | `node .github/scripts/bmad-gh-autopilot.mjs assert-admitted --ticket 13.3`（本次对账实跑） | exit 0；`ok=true`，保留 #90 为有效已接纳 Story |
 | 14 对 `skills/` → `.github/` 安装副本比较 | 14/14 逐字节一致；本对账未改变实现文件 |
 | `node .github/scripts/bmad-gh-autopilot.mjs audit --strict`（提交前预检） | exit 0；`checked=49`、`ok=true`、`violations=[]`；#92 被识别为 `legacy_backfill` |
-| `audit --strict`（干净工作树提交后） | 待提交后复跑并补记 |
-| GitHub 状态 / PR closing references 核对 | 待 PR 创建后补记 |
+| `audit --strict`（干净工作树，提交 `4223bf22a3ab52b43b09dd8df32aa068b576b3e1` 后） | exit 0；`checked=49`、`ok=true`、`violations=[]`；#92 被识别为 `legacy_backfill` |
+| GitHub 状态 / PR closing references 核对（PR #93） | 本地映射与 GitHub 一致：#73–#75、#77、#79–#89 在合并前仍 open 且全部由 PR closing references 覆盖（15/15）；#76、#90 open；#78 closed |
 
 ### 需求与验收映射
 
@@ -57,8 +57,8 @@ PR #91（merge commit `59abb0b8f97c2affc5379bd4d9ece7f5b597f0f6`）已完成统�
 | REQ-1 | 从 `main` 创建 `fix/intake-ticket-delivery-reconciliation`，保留 #92 工作树修改 | `git status`、`audit --strict` 识别 #92 | 已完成 |
 | REQ-2 | Epic #73–#75 `status: done`；12 个 Story `tracker_status: done` 与结果文档 | GREEN 检查、`tickets.py status/trace` | 已完成 |
 | REQ-3 | Epic #76 与 Story #90 保持未完成；#78 无本地映射 | `tickets.py status`、GitHub issue 列表 | 已完成 |
-| REQ-4 | PR 正文包含 15 行独立 `Closes #NN`，只覆盖 #73–#75、#77、#79–#89 | PR 创建后核对正文 | 待 PR 创建 |
-| REQ-5 | 全量检查、严格审计与本地/GitHub 核对 | 上表命令实跑与 PR 状态核对 | 进行中 |
+| REQ-4 | PR 正文包含 15 行独立 `Closes #NN`，只覆盖 #73–#75、#77、#79–#89 | PR #93 正文与 GitHub `closingIssuesReferences` 均为 15/15 匹配 | 已完成 |
+| REQ-5 | 全量检查、严格审计与本地/GitHub 核对 | 上表命令实跑、干净工作树 `audit --strict` 与 PR #93 状态核对 | 已完成 |
 
 ## TEA Gate
 
@@ -79,7 +79,7 @@ PR #91（merge commit `59abb0b8f97c2affc5379bd4d9ece7f5b597f0f6`）已完成统�
   - 12 份 Story 结果文档的 `## Review` 字段不完整：已补充执行等级、目标/fallback、`Checked`、发现分类、覆盖缺口与结论，并链接本总体结果。
   - 两条 live GitHub 命令未在评审输入中列出：经核实为本对账实际执行的 `admission-guard --ticket 10.3` 与 `assert-admitted --ticket 13.3`，均返回 exit 0 / `ok=true`；该疑点 REFUTED。
 - **REFUTED：** #76/#90 被误标完成、#78 被重新映射或纳入关闭范围、#92 元数据遗漏、closing reference 范围错误、`tickets.toml`/leaf/result/plan_coverage 不一致、引用路径错误均不成立。
-- **覆盖缺口：** 评审者未独立访问 live GitHub 或已创建 PR；远端 #78 当前状态、#92 实时内容哈希、提交后干净工作树 `audit --strict` 与 PR closing references 由本会话在提交/建 PR 后核对。
+- **覆盖缺口：** 评审者未独立访问 live GitHub 或已创建 PR；本会话已在提交后干净工作树复核 `audit --strict`（49/0），并核对 PR #93 的 15 个 closing references 与期望范围一致；远端 issue 在合并前仍保持 open，合并后由 GitHub 关闭。
 
 ## Unverified Risks
 
@@ -94,7 +94,8 @@ PR #91（merge commit `59abb0b8f97c2affc5379bd4d9ece7f5b597f0f6`）已完成统�
 
 - 分支：`fix/intake-ticket-delivery-reconciliation`。
 - 基线：`59abb0b8f97c2affc5379bd4d9ece7f5b597f0f6`（`main` / PR #91 merge commit）。
-- 提交与 PR：完成后补记。
+- 内容提交：`4223bf22a3ab52b43b09dd8df32aa068b576b3e1`。
+- PR：[wqwz111/bmad-gh#93](https://github.com/wqwz111/bmad-gh/pull/93)，面向 `main`，保持 open，不自动合并。
 - 交付边界：不直接推送 `main`，不自动合并 PR。
 
 ## Rulings
