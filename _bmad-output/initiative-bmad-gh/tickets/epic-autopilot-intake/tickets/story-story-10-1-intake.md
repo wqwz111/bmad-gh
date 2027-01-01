@@ -7,7 +7,7 @@ after: []
 hitl: false
 tracker_id: "77"
 remote: "https://github.com/wqwz111/bmad-gh/issues/77"
-tracker_status: in-progress
+tracker_status: backlog
 ---
 
 # Story 10.1: 统一 Intake 领域模型、库存与不变量
