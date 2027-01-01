@@ -475,6 +475,31 @@ describe('autopilot policy schema', () => {
     expect(computePolicyHash(loaded.policy)).toBe(loaded.hash);
   });
 
+  it('keeps triage on its dedicated secret name when the workflow supports a missing-secret fallback', () => {
+    for (const policyPath of [TEMPLATE, LOCAL_POLICY]) {
+      const loaded = loadPolicy(policyPath, { projectRoot: REPO_ROOT });
+      expect(loaded.policy.models.profiles.triage.api_key_env).toBe('TRIAGE_API_KEY');
+      expect(loaded.policy.models.profiles.deepseek.api_key_env).toBe('DEEPSEEK_API_KEY');
+      expect(loaded.policy.models.profiles.feedback.api_key_env).toBe('EXTERNAL_FEEDBACK_API_KEY');
+    }
+
+    const overlap = baseV2Policy();
+    overlap.intake.triage.mode = 'proposal';
+    overlap.models.profiles.fast.api_key_env = 'TRIAGE_API_KEY';
+    expectPolicyError(
+      overlap,
+      /intake\.triage\.model_profile: api_key_env TRIAGE_API_KEY must be separate from consume role plan/,
+    );
+
+    const collapsedTriage = baseV2Policy();
+    collapsedTriage.intake.triage.mode = 'proposal';
+    collapsedTriage.models.profiles.triage.api_key_env = 'OPENAI_API_KEY';
+    expectPolicyError(
+      collapsedTriage,
+      /intake\.triage\.model_profile: api_key_env OPENAI_API_KEY must be separate from consume role plan/,
+    );
+  });
+
   it('protects the installed shared GitHub core when a policy omits forbid_paths', () => {
     const consume = { ...basePolicy().consume };
     delete consume.forbid_paths;

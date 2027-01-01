@@ -2,6 +2,7 @@ name: BMAD Intake
 
 # Installed by bmad-gh as the unified issue-first Intake workflow.
 # 规范配置为 _bmad/custom/gh-intake.toml；模型分析、写回与 consume 按 job 分离权限和密钥。
+# triage-analyze 优先读取独立 TRIAGE_API_KEY，缺失时仅在该隔离 job 内回退已有 DEEPSEEK_API_KEY；策略环境名不变。
 # 安装模板保持 intake/consume observe、不自动合并、外部反馈关闭，不创建任何内部状态标签。
 
 on:
@@ -574,7 +575,8 @@ jobs:
           path: ${{ runner.temp }}/triage-input
       - name: Analyze triage input in isolation
         env:
-          TRIAGE_API_KEY: ${{ secrets.TRIAGE_API_KEY }}
+          # 优先使用独立 secret；缺失时仅在本 job 内回退，并继续以策略要求的 TRIAGE_API_KEY 环境名传给隔离分析器。
+          TRIAGE_API_KEY: ${{ secrets.TRIAGE_API_KEY || secrets.DEEPSEEK_API_KEY }}
         run: |
           env -i \
             PATH="$PATH" \

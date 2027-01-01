@@ -2336,7 +2336,9 @@ printf '${tool} %s\\n' "$*" >> "$FAKE_TOOL_LOG"
     );
     const triageAnalyze = section('triage-analyze');
     expect(triageAnalyze).toContain('permissions: {}');
-    expect(triageAnalyze).toContain(`TRIAGE_API_KEY: ${ghExpr('secrets.TRIAGE_API_KEY')}`);
+    expect(triageAnalyze).toContain(
+      `TRIAGE_API_KEY: ${ghExpr('secrets.TRIAGE_API_KEY || secrets.DEEPSEEK_API_KEY')}`,
+    );
     expect(triageAnalyze).not.toContain('actions/checkout');
     expect(triageAnalyze).not.toMatch(/GH_TOKEN|GITHUB_TOKEN|TICKET_ISSUE_TOKEN/);
     const feedbackAnalyze = section('feedback-analyze');
@@ -2346,6 +2348,72 @@ printf '${tool} %s\\n' "$*" >> "$FAKE_TOOL_LOG"
     );
     expect(feedbackAnalyze).not.toContain('actions/checkout');
     expect(feedbackAnalyze).not.toMatch(/GH_TOKEN|GITHUB_TOKEN|TICKET_ISSUE_TOKEN/);
+  });
+
+  it('prefers the dedicated triage secret and falls back only inside triage-analyze', () => {
+    const installed = readFileSync(
+      join(REPO_ROOT, '.github/workflows/bmad-gh-autopilot.yml'),
+      'utf-8',
+    );
+    expect(installed).toBe(template);
+
+    const section = (name) => {
+      const start = installed.search(new RegExp(`^  ${name}:\\s*$`, 'm'));
+      if (start < 0) return '';
+      const rest = installed.slice(start + name.length + 3);
+      const next = rest.search(/^ {2}[a-z][a-z0-9-]*:\s*$/m);
+      return next < 0 ? rest : rest.slice(0, next);
+    };
+    const triageAnalyze = section('triage-analyze');
+    const fallback = ghExpr('secrets.TRIAGE_API_KEY || secrets.DEEPSEEK_API_KEY');
+    expect(triageAnalyze).toContain(`TRIAGE_API_KEY: ${fallback}`);
+    expect(triageAnalyze).not.toContain(
+      ghExpr('secrets.DEEPSEEK_API_KEY || secrets.TRIAGE_API_KEY'),
+    );
+    expect(triageAnalyze.match(/secrets\.TRIAGE_API_KEY/g)).toHaveLength(1);
+    expect(triageAnalyze.match(/secrets\.DEEPSEEK_API_KEY/g)).toHaveLength(1);
+    expect(triageAnalyze).toContain('permissions: {}');
+    expect(triageAnalyze).not.toContain('actions/checkout');
+    expect(triageAnalyze).not.toMatch(
+      /GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|TICKET_ISSUE_TOKEN|AUTOPILOT_GITHUB_TOKEN/,
+    );
+    expect(triageAnalyze).toContain('env -i');
+    expect(triageAnalyze).toContain('TRIAGE_API_KEY="$TRIAGE_API_KEY"');
+    expect(triageAnalyze).not.toContain('DEEPSEEK_API_KEY="$DEEPSEEK_API_KEY"');
+
+    for (const job of [
+      'plan',
+      'consume',
+      'triage-collect',
+      'triage-writeback',
+      'feedback-collect',
+      'feedback-analyze',
+      'feedback-writeback',
+    ]) {
+      expect(section(job), job).not.toContain('secrets.TRIAGE_API_KEY');
+    }
+    expect(section('feedback-analyze')).not.toContain('secrets.DEEPSEEK_API_KEY');
+  });
+
+  it('documents triage secret precedence and single-job fallback across skills and docs', () => {
+    for (const relativePath of [
+      'AGENTS.md',
+      'CONTRIBUTING.md',
+      'skills/bmad-gh-autopilot/SKILL.md',
+      'skills/bmad-gh-story-setup-autopilot/SKILL.md',
+      'docs/reference/autopilot.md',
+      'docs/reference/configuration.md',
+      'docs/development/development.md',
+      'docs/development/testing.md',
+      'docs/development/review.md',
+      'docs/guides/getting-started.md',
+      'docs/architecture.md',
+    ]) {
+      const content = readFileSync(join(REPO_ROOT, relativePath), 'utf-8');
+      expect(content, relativePath).toContain('TRIAGE_API_KEY');
+      expect(content, relativePath).toContain('DEEPSEEK_API_KEY');
+      expect(content, relativePath).toMatch(/回退/);
+    }
   });
 
   it('routes cross-repo Autopilot issue tokens only to issue operations and keeps the bridge token out of code workflows', () => {

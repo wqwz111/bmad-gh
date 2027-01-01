@@ -94,10 +94,10 @@ TEA 门禁独立于 review depth：即使代码评审使用 `medium`（v7.3+）�
 | `consume.allowed_paths`、`forbid_paths`、`max_changed_files` | 限制可自动修改的范围与规模；违反时本次交付失败并进入失败恢复，无法自动重试时转人工。 |
 | `consume.max_parallel`、`max_daily_runs`、`max_attempts`、`lease_ttl_minutes`、`implement_timeout_minutes`、`review_timeout_minutes`、`execution_timeout_minutes` | 限制并发、每日真实 consume 尝试（lease/run 按 `run_id` 去重，排除 `pr-*` 合成失败 marker）、重试、租约与独立阶段预算。各阶段有效预算取配置与“当前租约剩余时间减清理余量”的较小值（清理余量为租约预算 10%，限制在 2 秒至 2 分钟）；旧 `execution_timeout_minutes` 仅作为未显式配置阶段字段时的回退。恢复现场只进入独立 `autopilot-recovery/` 分支，不进入 PR/main。 |
 | `consume.exclude_labels`、`intake.control.human_gate_labels` | 仅允许公开可见 gate 标签（模板包含 `needs-human`）；失败/暂停/内容漂移由评论事件派生，不使用内部标签。 |
-| `models.roles`、`models.profiles` | 指定 `triage/plan/implement/review` 与可选 `feedback_analysis` profile；triage 模型只在隔离分析 job 使用，密钥必须与 consume 角色分离；反馈模型使用独立 `EXTERNAL_FEEDBACK_API_KEY`；consume 模型密钥只注入 consume；子进程使用清理后的环境。 |
+| `models.roles`、`models.profiles` | 指定 `triage/plan/implement/review` 与可选 `feedback_analysis` profile；triage 模型只在隔离分析 job 使用，策略中的密钥环境名必须与 consume 角色分离；`triage-analyze` 优先读取独立 `TRIAGE_API_KEY`，缺失时仅在该 job 内回退已有 `DEEPSEEK_API_KEY` 并仍以 `TRIAGE_API_KEY` 传给分析器；反馈模型使用独立 `EXTERNAL_FEEDBACK_API_KEY`；consume 模型密钥只注入 consume；子进程使用清理后的环境。 |
 | `intake.external_feedback` | 默认 `enabled = false`、`require_human_acceptance = true`；仅显式关闭人工闸门时允许低风险自动接纳；`feedback:*` 保留为用户可见状态族，模型失败/校验失败保持未接纳且不回退规则。 |
 | `schedule` | 限制自动执行的时间窗、周期与窗口外动作；高峰或窗口外按策略暂停。 |
 | `hitl`（工单属性，不在 `gh-intake.toml`） | 为 `true` 时该 issue 需要授权 `/bmad run` 才能消费；不是全局模式开关。 |
 | `risk`（工单属性，不在 `gh-intake.toml`） | 引擎本身不读取工单 `risk` 字段；高风险人工闸门必须通过 `hitl=true`、排除标签、暂停策略或人工批准执行。 |
 
-安装模板保持保守默认：`intake.mode = "observe"`、`consume.mode = "observe"`、`auto_merge = false`、`require_ci_green = true`、外部反馈关闭；`observe` 下不会运行 triage 收集、分析或写回。维护者必须先审阅 `--check` 与 `plan --dry-run`、配置模型密钥和 guardrails，再显式调整 intake/consume mode 与 `auto_merge`；本仓 dogfood 的高权限由维护者显式保留，不复制到模板。
+安装模板保持保守默认：`intake.mode = "observe"`、`consume.mode = "observe"`、`auto_merge = false`、`require_ci_green = true`、外部反馈关闭；`observe` 下不会运行 triage 收集、分析或写回。`triage-analyze` 优先读取独立 `TRIAGE_API_KEY`，缺失时仅在该隔离 job 内回退已有 `DEEPSEEK_API_KEY`，不改变策略校验，也不扩展到外部反馈分析。维护者必须先审阅 `--check` 与 `plan --dry-run`、配置模型密钥和 guardrails，再显式调整 intake/consume mode 与 `auto_merge`；本仓 dogfood 的高权限由维护者显式保留，不复制到模板。
