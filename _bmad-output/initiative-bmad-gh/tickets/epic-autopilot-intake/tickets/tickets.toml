@@ -21,3 +21,24 @@ type = "story"
 title = "story: 优化 README 结构与快速开始"
 description = "README 目前内容较多，快速开始、安装步骤和文档入口不够集中，希望做一次结构优化，减少重复说明。\n\n## 验收标准\n\n- 快速开始部分能清楚说明安装与首个验证命令\n- 长说明迁到 docs/，README 只保留入口与核心概览\n- 相关链接可解析，不引入重复文档\n"
 notes = ["GitHub issue: https://github.com/wqwz111/bmad-gh/issues/22"]
+
+[[entry]]
+id = 4
+type = "story"
+title = "Story 10.2: Issue-first admit/materialize 核心"
+description = "## 范围\n\n实现唯一  事务入口：重新读取 live Issue，校验仓库/类型/决策哈希/提案哈希，创建本地工单并写入 、、、、，失败回滚。\n\n## 验收\n\n- 普通 Issue 与外部反馈共用同一接纳核心。\n- 重复调用幂等，部分失败不留不可恢复状态，Issue 缺失或仓库不匹配零写入。\n- 原始本地  在 GitHub store 下不能被当作正式准入路径。"
+notes = ["GitHub issue: https://github.com/wqwz111/bmad-gh/issues/78"]
+
+[[entry]]
+id = 5
+type = "story"
+title = "Story 10.1: 统一 Intake 领域模型、库存与不变量"
+description = "## 范围\n\n定义仓库限定 Issue 身份、来源字段、生命周期状态与证据表；盘点所有创建、接纳与消费入口；落地 `Ticket ⇒ live GitHub Issue` 结构校验和仓库身份不变量。\n\n## 验收\n\n- 提供共享身份/来源/不变量模块与行为测试。\n- 正式工单缺少 live Issue 身份时从 ready/consume/PR 路径 fail-closed。\n- 纯本地 scratch/planning 草稿不被视为正式工单。"
+notes = ["GitHub issue: https://github.com/wqwz111/bmad-gh/issues/77"]
+
+[[entry]]
+id = 6
+type = "story"
+title = "Story 10.2: Issue-first admit/materialize 核心"
+description = "## 范围\n\n实现唯一 `admit/materialize` 事务入口：重新读取 live Issue，校验仓库/类型/决策哈希/提案哈希，创建本地工单并写入 `tracker_id`、`remote`、`origin`、`admitted_at`、`admitted_from_hash`，失败回滚。\n\n## 验收\n\n- 普通 Issue 与外部反馈共用同一接纳核心。\n- 重复调用幂等，部分失败不留不可恢复状态，Issue 缺失或仓库不匹配零写入。\n- 原始本地 `tickets.py add` 在 GitHub store 下不能被当作正式准入路径。"
+notes = ["GitHub issue: https://github.com/wqwz111/bmad-gh/issues/79"]
