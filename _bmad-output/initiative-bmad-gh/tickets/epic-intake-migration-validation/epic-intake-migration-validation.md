@@ -46,3 +46,4 @@ risk: high
 
 - GitHub issue: https://github.com/wqwz111/bmad-gh/issues/76
 - Admission: issue-first；创建 Issue 后才物化本地 epic 容器。
+- Delivery status (2027-01-01): Stories 13.1–13.2（#88–#89）已由 PR #91 交付并对账为完成；Story 13.3（#90）的 dogfood 迁移、文档/标签收尾与交付仍待完成，本 Epic 保持 `in-progress`。
