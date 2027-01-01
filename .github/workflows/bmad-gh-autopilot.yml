@@ -2,6 +2,7 @@ name: BMAD Intake
 
 # Installed by bmad-gh as the unified issue-first Intake workflow.
 # 规范配置为 _bmad/custom/gh-intake.toml；模型分析、写回与 consume 按 job 分离权限和密钥。
+# triage-analyze 优先读取独立 TRIAGE_API_KEY；仅官方 DeepSeek profile 缺失独立 secret 时，才在该隔离 job 内回退已有 DEEPSEEK_API_KEY。
 # 安装模板保持 intake/consume observe、不自动合并、外部反馈关闭，不创建任何内部状态标签。
 
 on:
@@ -493,6 +494,7 @@ jobs:
     outputs:
       has_requests: ${{ steps.collect.outputs.has_requests }}
       matrix: ${{ steps.collect.outputs.matrix }}
+      deepseek_fallback: ${{ steps.collect.outputs.deepseek_fallback }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -540,10 +542,12 @@ jobs:
             "$INPUT_DIR/runner/"
           REQUESTS=$(jq '.requests | length' "$INPUT_DIR/manifest.json")
           MATRIX=$(jq -c '{include: [.requests[] | {issue}]}' "$INPUT_DIR/manifest.json")
+          DEEPSEEK_FALLBACK=$(jq -r '.deepseek_api_key_fallback // false' "$INPUT_DIR/manifest.json")
           if [ "$REQUESTS" -gt 0 ]; then HAS_REQUESTS=true; else HAS_REQUESTS=false; fi
           {
             echo "has_requests=$HAS_REQUESTS"
             echo "matrix=$MATRIX"
+            echo "deepseek_fallback=$DEEPSEEK_FALLBACK"
           } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
@@ -574,7 +578,8 @@ jobs:
           path: ${{ runner.temp }}/triage-input
       - name: Analyze triage input in isolation
         env:
-          TRIAGE_API_KEY: ${{ secrets.TRIAGE_API_KEY }}
+          # 独立 secret 优先；仅当所选 triage profile 为官方 DeepSeek 端点时才在本 job 内回退已有密钥。
+          TRIAGE_API_KEY: ${{ secrets.TRIAGE_API_KEY || (needs.triage-collect.outputs.deepseek_fallback == 'true' && secrets.DEEPSEEK_API_KEY) || '' }}
         run: |
           env -i \
             PATH="$PATH" \
