@@ -7,7 +7,7 @@ after: []
 hitl: false
 tracker_id: "78"
 remote: "https://github.com/wqwz111/bmad-gh/issues/78"
-tracker_status: backlog
+tracker_status: dropped
 ---
 
 # Story 10.2: Issue-first admit/materialize 核心
