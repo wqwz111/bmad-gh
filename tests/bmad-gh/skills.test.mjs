@@ -191,6 +191,65 @@ function workflowStepBlock(workflow, marker) {
   return workflow.slice(lineStart, next);
 }
 
+function runTriageAnalyzeStep(
+  workflow,
+  { triageKey = '', deepseekKey = '', deepseekFallback = false } = {},
+) {
+  const step = workflowStepBlock(workflow, '- name: Analyze triage input in isolation');
+  const expression = step.match(/^\s*TRIAGE_API_KEY:\s*\$\{\{\s*(.+?)\s*\}\}\s*$/m)?.[1] ?? '';
+  expect(expression).toBe(
+    "secrets.TRIAGE_API_KEY || (needs.triage-collect.outputs.deepseek_fallback == 'true' && secrets.DEEPSEEK_API_KEY) || ''",
+  );
+  const resolvedKey = triageKey || (deepseekFallback && deepseekKey) || '';
+  const root = mkdtempSync(join(tmpdir(), 'bmad-triage-analyze-'));
+  try {
+    const bin = join(root, 'bin');
+    const inputPath = join(root, 'triage-input/issues/7.json');
+    const runnerPath = join(root, 'triage-input/runner');
+    const childEnvPath = join(root, 'child-env.json');
+    const scriptPath = join(root, 'analyze.sh');
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(dirname(inputPath), { recursive: true });
+    mkdirSync(runnerPath, { recursive: true });
+    writeFileSync(inputPath, '{}\n');
+    writeFileSync(
+      join(bin, 'node'),
+      `#!${process.execPath}\n` +
+        `const fs = require('node:fs');\n` +
+        `fs.writeFileSync(${JSON.stringify(childEnvPath)}, JSON.stringify({ args: process.argv.slice(2), env: process.env }));\n`,
+      { mode: 0o755 },
+    );
+    const matrixExpression = ['$', '{{ matrix.issue }}'].join('');
+    writeFileSync(
+      scriptPath,
+      stepRunScript(workflow, 'Analyze triage input in isolation').replaceAll(
+        matrixExpression,
+        '7',
+      ),
+    );
+    const result = spawnSync('bash', ['-e', scriptPath], {
+      cwd: root,
+      env: {
+        ...process.env,
+        PATH: [bin, process.env.PATH].join(delimiter),
+        HOME: root,
+        RUNNER_TEMP: root,
+        TRIAGE_API_KEY: resolvedKey,
+        DEEPSEEK_API_KEY: deepseekKey,
+        GH_TOKEN: 'outer-gh-token-sentinel',
+        GITHUB_TOKEN: 'outer-github-token-sentinel',
+        TICKET_ISSUE_TOKEN: 'outer-issue-token-sentinel',
+      },
+      encoding: 'utf-8',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(existsSync(childEnvPath)).toBe(true);
+    return JSON.parse(readFileSync(childEnvPath, 'utf-8'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 function runGitAuthSelectionStep(workflow, name, remoteUrl) {
   const root = mkdtempSync(join(tmpdir(), 'bmad-git-auth-'));
   try {
@@ -2337,7 +2396,7 @@ printf '${tool} %s\\n' "$*" >> "$FAKE_TOOL_LOG"
     const triageAnalyze = section('triage-analyze');
     expect(triageAnalyze).toContain('permissions: {}');
     expect(triageAnalyze).toContain(
-      `TRIAGE_API_KEY: ${ghExpr('secrets.TRIAGE_API_KEY || secrets.DEEPSEEK_API_KEY')}`,
+      `TRIAGE_API_KEY: ${ghExpr("secrets.TRIAGE_API_KEY || (needs.triage-collect.outputs.deepseek_fallback == 'true' && secrets.DEEPSEEK_API_KEY) || ''")}`,
     );
     expect(triageAnalyze).not.toContain('actions/checkout');
     expect(triageAnalyze).not.toMatch(/GH_TOKEN|GITHUB_TOKEN|TICKET_ISSUE_TOKEN/);
@@ -2350,7 +2409,7 @@ printf '${tool} %s\\n' "$*" >> "$FAKE_TOOL_LOG"
     expect(feedbackAnalyze).not.toMatch(/GH_TOKEN|GITHUB_TOKEN|TICKET_ISSUE_TOKEN/);
   });
 
-  it('prefers the dedicated triage secret and falls back only inside triage-analyze', () => {
+  it('prefers the dedicated triage secret and safely falls back only inside triage-analyze', () => {
     const installed = readFileSync(
       join(REPO_ROOT, '.github/workflows/bmad-gh-autopilot.yml'),
       'utf-8',
@@ -2365,10 +2424,15 @@ printf '${tool} %s\\n' "$*" >> "$FAKE_TOOL_LOG"
       return next < 0 ? rest : rest.slice(0, next);
     };
     const triageAnalyze = section('triage-analyze');
-    const fallback = ghExpr('secrets.TRIAGE_API_KEY || secrets.DEEPSEEK_API_KEY');
+    const fallback = ghExpr(
+      "secrets.TRIAGE_API_KEY || (needs.triage-collect.outputs.deepseek_fallback == 'true' && secrets.DEEPSEEK_API_KEY) || ''",
+    );
     expect(triageAnalyze).toContain(`TRIAGE_API_KEY: ${fallback}`);
-    expect(triageAnalyze).not.toContain(
-      ghExpr('secrets.DEEPSEEK_API_KEY || secrets.TRIAGE_API_KEY'),
+    expect(installed).toContain(
+      `deepseek_fallback: ${ghExpr('steps.collect.outputs.deepseek_fallback')}`,
+    );
+    expect(installed).toContain(
+      `DEEPSEEK_FALLBACK=$(jq -r '.deepseek_api_key_fallback // false' "$INPUT_DIR/manifest.json")`,
     );
     expect(triageAnalyze.match(/secrets\.TRIAGE_API_KEY/g)).toHaveLength(1);
     expect(triageAnalyze.match(/secrets\.DEEPSEEK_API_KEY/g)).toHaveLength(1);
@@ -2392,7 +2456,50 @@ printf '${tool} %s\\n' "$*" >> "$FAKE_TOOL_LOG"
     ]) {
       expect(section(job), job).not.toContain('secrets.TRIAGE_API_KEY');
     }
-    expect(section('feedback-analyze')).not.toContain('secrets.DEEPSEEK_API_KEY');
+    for (const job of [
+      'plan',
+      'triage-collect',
+      'triage-writeback',
+      'feedback-collect',
+      'feedback-analyze',
+      'feedback-writeback',
+    ]) {
+      expect(section(job), job).not.toContain('secrets.DEEPSEEK_API_KEY');
+    }
+
+    const dedicatedOnly = runTriageAnalyzeStep(installed, {
+      triageKey: 'dedicated-triage-sentinel',
+      deepseekKey: 'deepseek-fallback-sentinel',
+      deepseekFallback: true,
+    });
+    expect(dedicatedOnly.env.TRIAGE_API_KEY).toBe('dedicated-triage-sentinel');
+
+    const fallbackOnly = runTriageAnalyzeStep(installed, {
+      deepseekKey: 'deepseek-fallback-sentinel',
+      deepseekFallback: true,
+    });
+    expect(fallbackOnly.env.TRIAGE_API_KEY).toBe('deepseek-fallback-sentinel');
+
+    const fallbackBlocked = runTriageAnalyzeStep(installed, {
+      deepseekKey: 'deepseek-fallback-sentinel',
+      deepseekFallback: false,
+    });
+    expect(fallbackBlocked.env.TRIAGE_API_KEY).toBe('');
+
+    for (const child of [dedicatedOnly, fallbackOnly, fallbackBlocked]) {
+      expect(child.args).toEqual(
+        expect.arrayContaining(['analyze', '--input', '--output', '--now']),
+      );
+      expect(Object.keys(child.env).sort()).toEqual(['HOME', 'PATH', 'TMPDIR', 'TRIAGE_API_KEY']);
+      for (const forbidden of [
+        'DEEPSEEK_API_KEY',
+        'GH_TOKEN',
+        'GITHUB_TOKEN',
+        'TICKET_ISSUE_TOKEN',
+      ]) {
+        expect(child.env[forbidden]).toBeUndefined();
+      }
+    }
   });
 
   it('documents triage secret precedence and single-job fallback across skills and docs', () => {
@@ -2413,6 +2520,7 @@ printf '${tool} %s\\n' "$*" >> "$FAKE_TOOL_LOG"
       expect(content, relativePath).toContain('TRIAGE_API_KEY');
       expect(content, relativePath).toContain('DEEPSEEK_API_KEY');
       expect(content, relativePath).toMatch(/回退/);
+      expect(content, relativePath).toContain('官方 DeepSeek');
     }
   });
 

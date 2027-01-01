@@ -188,6 +188,36 @@ function analysisConfig(policy) {
   };
 }
 
+function officialDeepSeekBaseUrl(value) {
+  const raw =
+    typeof value === 'string' && value.trim() ? value.trim() : 'https://api.deepseek.com/';
+  try {
+    const url = new URL(raw);
+    const path = url.pathname.replace(/\/+$/, '');
+    return (
+      url.protocol === 'https:' &&
+      url.hostname.toLowerCase() === 'api.deepseek.com' &&
+      !url.port &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash &&
+      (path === '' || path === '/v1')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function deepseekSecretFallbackAllowed(config) {
+  return Boolean(
+    config?.ok &&
+      config.apiKeyEnv === 'TRIAGE_API_KEY' &&
+      config.profile?.provider === 'deepseek' &&
+      officialDeepSeekBaseUrl(config.profile.base_url),
+  );
+}
+
 function sanitizedPolicy(policy) {
   return {
     max_body_chars: policy?.external_feedback?.max_body_chars ?? 12000,
@@ -248,6 +278,7 @@ function collectTriageInputs({ projectRoot, policyPath, planReportPath, outputDi
   const issueRepo = issueRepoFor(projectRoot, report);
   const codeRepo = report?.code_repo || process.env.GITHUB_REPOSITORY || issueRepo;
   const policyHash = autopilot.computePolicyHash(loaded.policy);
+  const deepseekFallback = deepseekSecretFallbackAllowed(analysisConfig(loaded.policy));
   if (
     !loaded.policy.intake.triage.mode ||
     loaded.policy.intake.triage.mode === 'off' ||
@@ -261,6 +292,7 @@ function collectTriageInputs({ projectRoot, policyPath, planReportPath, outputDi
       issue_repo: issueRepo,
       code_repo: codeRepo,
       policy_hash: policyHash,
+      deepseek_api_key_fallback: false,
       requests: [],
       skipped: [],
       reason,
@@ -313,6 +345,7 @@ function collectTriageInputs({ projectRoot, policyPath, planReportPath, outputDi
     issue_repo: issueRepo,
     code_repo: codeRepo,
     policy_hash: policyHash,
+    deepseek_api_key_fallback: deepseekFallback,
     requests: requests.filter((item) => !item.skipped),
     skipped: requests.filter((item) => item.skipped),
   };

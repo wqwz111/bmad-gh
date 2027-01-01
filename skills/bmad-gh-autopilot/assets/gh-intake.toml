@@ -132,7 +132,7 @@ feedback_analysis = "feedback"
 provider = "deepseek"
 model = "deepseek-flash"
 base_url = "https://api.deepseek.com/"
-# 策略严格校验要求专用环境名；workflow 仅在独立 secret 缺失时于隔离 triage-analyze job 回退已有密钥。
+# 策略严格校验要求专用环境名；workflow 仅在官方 DeepSeek profile 缺失独立 secret 时于隔离 triage-analyze job 回退已有密钥。
 api_key_env = "TRIAGE_API_KEY"
 reasoning_effort = "high"
 wire_api = "responses"

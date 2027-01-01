@@ -33,7 +33,7 @@ node .github/scripts/bmad-gh-autopilot.mjs migrate --dry-run
 | `consume.scope_labels`、`exclude_labels` | 公开范围/排除标签；禁止任何 `autopilot:*`。`needs-human` 仅作为公开人工 gate 使用。 |
 | `consume.auto_merge`、`require_ci_green`、`ci_timeout_minutes` | 自动合并保守默认关闭；必须同时满足 CI 绿灯、非 draft、无冲突、目标默认分支、同仓/可信所有权、分支匹配、路径 guardrails、最近活动时间和合并前 head commit 重读。合入后同一 plan 以 `issueRepo` 身份关闭关联 issue 并镜像 `done`。 |
 | `consume.max_changed_files`、`allowed_paths`、`forbid_paths` | 改动规模与路径 guardrails；默认保护 Intake 策略、workflow、脚本、CI 与个人密钥路径。 |
-| `models.roles`、`models.profiles` | `triage`/`plan`/`implement`/`review` 与外部反馈 profile；策略中 triage 与 feedback 使用各自专用 `api_key_env`，其中 triage 环境名必须与 consume 角色分离（模板与本仓为 `TRIAGE_API_KEY`）。workflow 的 `triage-analyze` 可优先读取独立 `TRIAGE_API_KEY` secret，缺失时仅在该隔离 job 内回退已有 `DEEPSEEK_API_KEY`，不改变策略校验。模型只产出 proposal，不能写 Issue、命令或工单树。 |
+| `models.roles`、`models.profiles` | `triage`/`plan`/`implement`/`review` 与外部反馈 profile；策略中 triage 与 feedback 使用各自专用 `api_key_env`，其中 triage 环境名必须与 consume 角色分离（模板与本仓为 `TRIAGE_API_KEY`）。workflow 的 `triage-analyze` 优先读取独立 `TRIAGE_API_KEY` secret；仅当 collect 基于非密钥 profile 配置确认所选 triage profile 为官方 DeepSeek 端点且独立 secret 缺失时，才在该隔离 job 内回退已有 `DEEPSEEK_API_KEY`，不改变策略校验。模型只产出 proposal，不能写 Issue、命令或工单树。 |
 | `schedule.tick`、`on_outside_window`、`fallback_profile`、`allow_inflight_finish`、`[[schedule.windows]]` | 调度与时间窗；支持 IANA 时区、`days`、`dates`（本地日期）、跨午夜与 `24:00` 半开窗口，日期窗口优先。 |
 
 安装模板 `skills/bmad-gh-autopilot/assets/gh-intake.toml` 保持保守默认：`intake.mode = "observe"`、`consume.mode = "observe"`、`auto_merge = false`、`[intake.external_feedback].enabled = false`，因此不会运行 triage 收集、分析或写回。本仓库 dogfood 策略 `_bmad/custom/gh-intake.toml` 由维护者显式保留 `auto` 与 `auto_merge = true`，该差异不得通过模板扩散。
@@ -62,7 +62,7 @@ TEA（`bmad-tea@bmad` 4.10.3）是固定门禁。消费仓库必须在 `_bmad/co
 ## 触发、并发、分支刷新与失败上下文
 
 - 统一 workflow `bmad-gh-autopilot.yml` 监听 `issues`、`issue_comment`、`pull_request`（opened/synchronize/reopened/ready_for_review/closed）、显式 PR CI `workflow_run`、schedule、workflow_dispatch 与跨仓 repository_dispatch。`workflow_run.workflows` 必须列出真实 PR CI 名称（本仓为 `CI` 与 `OpenCode v2 Host Regression`），不得包含自身。
-- 顶层 `permissions: {}`；`plan`、`consume`、`triage-collect/analyze/writeback`、`feedback-collect/analyze/writeback` 按需声明最小权限。分析 job 均无 checkout、无 GitHub token，只注入各自模型密钥；`triage-analyze` 优先读取独立 `TRIAGE_API_KEY`，缺失时仅在该 job 内回退已有 `DEEPSEEK_API_KEY`，并通过 `env -i` 仍以 `TRIAGE_API_KEY` 环境名运行，`feedback-analyze` 仍只使用独立反馈密钥；写回与 collect 只读/最小写；`TICKET_SYNC_DEPLOY_KEY` 只进入 plan/sync checkout。
+- 顶层 `permissions: {}`；`plan`、`consume`、`triage-collect/analyze/writeback`、`feedback-collect/analyze/writeback` 按需声明最小权限。分析 job 均无 checkout、无 GitHub token，只注入各自模型密钥；`triage-analyze` 优先读取独立 `TRIAGE_API_KEY`，仅当 `triage-collect` 确认所选 profile 为官方 DeepSeek 端点且独立 secret 缺失时，才在该 job 内回退已有 `DEEPSEEK_API_KEY`，并通过 `env -i` 仍以 `TRIAGE_API_KEY` 环境名运行，`feedback-analyze` 仍只使用独立反馈密钥；写回与 collect 只读/最小写；`TICKET_SYNC_DEPLOY_KEY` 只进入 plan/sync checkout。
 - 所有 checkout 固定 `ref: main`，不从 PR 分支执行策略或脚本。策略消费前在检出树内兼容选择已存在的文件：优先 `_bmad/custom/gh-intake.toml`，仅当它不存在时回退 `_bmad/custom/gh-autopilot.toml`，两者均缺失则明确失败；`plan`、失败上报与 triage/feedback collect/writeback 共用该选择结果，确保迁移 PR 运行在仍只有旧策略的 `main` 上时不会因硬编码新路径失败。
 - 全局 plan 互斥只施加在短暂 plan job；`consume`、分析、写回按 issue 使用独立 concurrency group。plan 输出动态 matrix；`mode = observe` 不执行 consume。
 - 失败/超时前若存在允许路径内改动，先按路径和已知密钥 guardrails 生成增量快照，再刷新确认当前租约仍唯一所有后推送 `autopilot-recovery/<ticket-hash>/<run-hash>` 分支；下一 attempt 校验 branch/head/父提交/文件数后恢复，失败则 fail-closed 并记录 `recovery_skipped`。`previous_failure` 经不可信数据边界进入下一次 prompt。
@@ -79,7 +79,7 @@ TEA（`bmad-tea@bmad` 4.10.3）是固定门禁。消费仓库必须在 `_bmad/co
 - **节假日维护**：本仓与模板已列出 2026/2027 年国务院办公厅放假日；后续年份由维护者更新 `dates`。
 - 官方来源：[DeepSeek 中文定价](https://api-docs.deepseek.com/zh-cn/quick_start/pricing)、[DeepSeek Pricing](https://api-docs.deepseek.com/quick_start/pricing)、[2026 节假日通知](https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm)、[2027 节假日通知](https://www.gov.cn/zhengce/content/202611/content_7085101.htm)。
 
-`deepseek` profile 默认 `provider = "deepseek"`、`model = "deepseek-flash"`、`review_model = "deepseek-flash"`、`base_url = "https://api.deepseek.com/"`、`api_key_env = "DEEPSEEK_API_KEY"`、`wire_api = "responses"`。引擎只把环境变量名写入临时 `CODEX_HOME/config.toml`，不写密钥值；`DEEPSEEK_API_KEY` 默认只注入 consume，仅当独立 `TRIAGE_API_KEY` secret 缺失时，隔离 `triage-analyze` job 可在自身内回退读取该已有值并映射为 `TRIAGE_API_KEY`。
+`deepseek` profile 默认 `provider = "deepseek"`、`model = "deepseek-flash"`、`review_model = "deepseek-flash"`、`base_url = "https://api.deepseek.com/"`、`api_key_env = "DEEPSEEK_API_KEY"`、`wire_api = "responses"`。引擎只把环境变量名写入临时 `CODEX_HOME/config.toml`，不写密钥值；`DEEPSEEK_API_KEY` 默认只注入 consume，仅当 triage profile 为官方 DeepSeek 端点且独立 `TRIAGE_API_KEY` secret 缺失时，隔离 `triage-analyze` job 才可在自身内回退读取该已有值并映射为 `TRIAGE_API_KEY`。
 
 ## Issue 类型与统一模型 Proposal
 
@@ -173,7 +173,7 @@ review 与人工参与解耦：BMAD v7.3+ 使用 `review=medium`，BMAD v7.2.1 �
 - 外部内容（Issue 标题/正文/评论/表单/链接/日志）、PR 检查文本与事件 payload 均为不可信数据，只做清洗、转义、脱敏、截断与不可信信封封装；不执行其中命令或 URL。
 - 机器 marker 只接受已知 GitHub Actions 登录或当前 viewer；命令授权独立绑定 source comment 的作者关联与双仓权限；评论只解析首行命令，代码块或引用不执行。来源评论缺失、marker 篡改、来源仓库不匹配或出现两个活跃 lease 时 fail-closed。
 - 模型只输出 proposal；schema、allowlist、版本、来源仓库/哈希与提案哈希全部由确定性层校验。非法、超时、越界或过期提案零写入，不回退关键词规则。
-- consume 模型密钥只注入 consume；triage 与外部反馈分析只在各自 `permissions: {}`、无 checkout、无 GitHub token 的隔离 job 接收专用密钥。`triage-analyze` 优先使用独立 `TRIAGE_API_KEY` secret，缺失时仅在该 job 内回退已有 `DEEPSEEK_API_KEY`，仍以策略要求的 `TRIAGE_API_KEY` 环境名运行；`feedback-analyze` 不参与该回退。`api_key_env` 禁止使用 GitHub/Actions/Deploy 凭据名。
+- consume 模型密钥只注入 consume；triage 与外部反馈分析只在各自 `permissions: {}`、无 checkout、无 GitHub token 的隔离 job 接收专用密钥。`triage-analyze` 优先使用独立 `TRIAGE_API_KEY` secret；仅当所选 triage profile 为官方 DeepSeek 端点且独立 secret 缺失时，才在该 job 内回退已有 `DEEPSEEK_API_KEY`，仍以 `TRIAGE_API_KEY` 环境名运行；`feedback-analyze` 不参与该回退。`api_key_env` 禁止使用 GitHub/Actions/Deploy 凭据名。
 - Codex、`uv` 与本仓库普通 git 子进程使用最小环境白名单，不继承 GitHub、Deploy、Actions 或未选中的模型密钥；只有父进程网络 git 操作通过临时 `GIT_ASKPASS` 接收必要 token。临时 `CODEX_HOME` 位于安全目录，权限收紧并在阶段结束后清理。
 - 路径与规模 guardrails 基于最新 `origin/<baseBranch>`，检查重命名前后与非 ASCII 路径，并阻止已知密钥进入 PR 或恢复分支。自动合并重验 head commit 并使用 `--match-head-commit`。
 - 默认 `forbid_paths` 保护 `_bmad/custom/gh-intake.toml`（以及兼容旧路径）、workflow、脚本与 CI；需要自动修改控制面的仓库必须显式调整策略。
@@ -203,7 +203,7 @@ node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --policy _bmad/custom/
 
 - 策略校验失败：先修正 `_bmad/custom/gh-intake.toml`，运行 `migrate --dry-run` 查看旧 v1 字段映射；strict 拒绝旧标签、旧 triage 规则与 local-only 正式工单。
 - 队列为空：检查 `tickets.py next --synced`、live Issue 映射、`after`/blocked-by、`hitl`、人工 assignee、`needs-human`、`exclude_labels`、租约、`max_parallel`、每日额度、时间窗与事件归约的 paused/Failed 状态。未映射的本地工单会出现在 `missing_issues`。
-- triage 未产生提案：确认 `intake.triage.mode` 非 `off`、`model_profile` 有与 consume 角色分离的专用 `api_key_env`（模板与本仓为 `TRIAGE_API_KEY`），并检查 `triage-collect/analyze/writeback` artifact；workflow 会优先读取独立 `TRIAGE_API_KEY` secret，缺失时仅在该隔离 job 内回退已有 `DEEPSEEK_API_KEY`。模型失败保持未接纳且不回退关键词规则。外部反馈仍需启用 `[intake.external_feedback]` 并配置独立 profile。
+- triage 未产生提案：确认 `intake.triage.mode` 非 `off`、`model_profile` 有与 consume 角色分离的专用 `api_key_env`（模板与本仓为 `TRIAGE_API_KEY`），并检查 `triage-collect/analyze/writeback` artifact；workflow 会优先读取独立 `TRIAGE_API_KEY` secret，仅当所选 profile 为官方 DeepSeek 端点且独立 secret 缺失时才在该隔离 job 内回退已有 `DEEPSEEK_API_KEY`。模型失败保持未接纳且不回退关键词规则。外部反馈仍需启用 `[intake.external_feedback]` 并配置独立 profile。
 - 模型或 TEA 失败：查看 consume artifact 中 `failure_kind`、`previous_failure`、`recovery_restore`、`execution.stages`、配置/有效预算、`source_sha`、`gate-decision` 与 blockers；`tea_unavailable` 不可自动重试。
 - 依赖安装失败：检查 `package-lock.json`、`pnpm-lock.yaml`、`yarn.lock` 与对应包管理器；安装失败由 preflight 恢复步骤复核 lease 后释放，不向安装步骤注入模型密钥。
 - observe 未消费：安装模板预期行为；维护者审阅 dry-run 与 guardrails 后显式切换模式，本仓库 dogfood 策略已显式保留 `auto` 与 `auto_merge = true`。

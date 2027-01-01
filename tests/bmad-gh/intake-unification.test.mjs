@@ -1622,6 +1622,85 @@ describe('收尾修复回归：真实行、事务、模式与严格校验', () =
     }
   });
 
+  it('allows the DeepSeek secret fallback only for the official triage profile', () => {
+    const root = mkdtempSync(join(tmpdir(), 'bmad-triage-fallback-gate-'));
+    try {
+      const project = join(root, 'project');
+      mkdirSync(join(project, '_bmad/custom'), { recursive: true });
+      mkdirSync(join(project, '_bmad/scripts'), { recursive: true });
+      writeFileSync(
+        join(project, '_bmad/scripts/config_utils.py'),
+        'from pathlib import Path\ndef find_bmad_roots(root):\n    return [Path(root)]\n',
+      );
+      writeFileSync(
+        join(project, '_bmad/custom/ticketing-store-config.toml'),
+        '[tickets]\nstore = "github"\nrepo = "wqwz111/bmad-gh"\n',
+      );
+      const reportPath = join(root, 'plan.json');
+      writeFileSync(
+        reportPath,
+        JSON.stringify({
+          issue_repo: 'wqwz111/bmad-gh',
+          code_repo: 'wqwz111/bmad-gh',
+          intake_triage: { analysis_candidates: [] },
+        }),
+      );
+      const base = baseV2Policy();
+      base.intake.triage.mode = 'proposal';
+      const cases = [
+        {
+          name: 'official-deepseek',
+          mutate: () => {},
+          expected: true,
+        },
+        {
+          name: 'custom-provider',
+          mutate: (policy) => {
+            policy.models.profiles.triage.provider = 'custom';
+            policy.models.profiles.triage.base_url = 'https://models.example/v1/';
+          },
+          expected: false,
+        },
+        {
+          name: 'custom-endpoint',
+          mutate: (policy) => {
+            policy.models.profiles.triage.base_url = 'https://proxy.example/';
+          },
+          expected: false,
+        },
+        {
+          name: 'custom-env-name',
+          mutate: (policy) => {
+            policy.models.profiles.triage.api_key_env = 'CUSTOM_TRIAGE_KEY';
+          },
+          expected: false,
+        },
+      ];
+      for (const testCase of cases) {
+        const policy = structuredClone(base);
+        testCase.mutate(policy);
+        const policyPath = join(project, `gh-intake-${testCase.name}.toml`);
+        writeFileSync(policyPath, api.serializePolicyToml(api.validatePolicy(policy)));
+        const outputDir = join(root, `triage-${testCase.name}`);
+        const collected = triagePipeline.collectTriageInputs({
+          projectRoot: project,
+          policyPath,
+          planReportPath: reportPath,
+          outputDir,
+          now: NOW,
+        });
+        expect(collected.manifest.deepseek_api_key_fallback, testCase.name).toBe(testCase.expected);
+        expect(
+          JSON.parse(readFileSync(join(outputDir, 'manifest.json'), 'utf8'))
+            .deepseek_api_key_fallback,
+          testCase.name,
+        ).toBe(testCase.expected);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('reduces migrated pause, accepted feedback and terminal failure markers fail-closed', () => {
     const policy = api.validatePolicy(baseV2Policy());
     const paused = api.reduceIntakeState({
