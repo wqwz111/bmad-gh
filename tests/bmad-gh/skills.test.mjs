@@ -2798,7 +2798,7 @@ describe('BMad v7 module record (bmod.toml)', () => {
 
   it('is the bmad-gh module, updated from the canonical repository', () => {
     expect(tomlString(record, 'bmod', 'code')).toBe('bmad-gh');
-    expect(tomlString(record, 'bmod', 'version')).toBe('0.2.0');
+    expect(tomlString(record, 'bmod', 'version')).toBe('0.3.0');
     expect(source).toBe('github:wqwz111/bmad-gh/skills');
     expect(tomlString(record, 'bmod', 'changelog_url')).toBe(
       'https://github.com/wqwz111/bmad-gh/blob/main/README.md',
@@ -2893,6 +2893,6 @@ describe('repository identity and versions', () => {
       lock.version,
       lock.packages[''].version,
       tomlString(bmod, 'bmod', 'version'),
-    ]).toEqual(['0.2.0', '0.2.0', '0.2.0', '0.2.0', '0.2.0', '0.2.0']);
+    ]).toEqual(['0.3.0', '0.3.0', '0.3.0', '0.3.0', '0.3.0', '0.3.0']);
   });
 });

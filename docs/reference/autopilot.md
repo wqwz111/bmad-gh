@@ -8,7 +8,7 @@ BMAD Intake 与 Autopilot 共享同一个 issue-first 逻辑控制器：所有�
 
 ## 一仓一策
 
-规范策略路径是 `_bmad/custom/gh-intake.toml`（version 2），属于团队共享配置并应提交到仓库。旧 `_bmad/custom/gh-autopilot.toml` 仍可由兼容加载器读取为 v2 内存策略并输出迁移提示；新仓库和本仓均只写 `gh-intake.toml`。一个 BMAD 项目仍只绑定一个 `issueRepo`，`issueRepo` 来自 Sofia 的 `[tickets] repo`，`codeRepo` 来自当前代码检出，策略不重复声明仓库。
+规范策略路径是 `_bmad/custom/gh-intake.toml`（version 2），属于团队共享配置并应提交到仓库。安装的 workflow 在各 job 优先选择该路径，仅在规范文件不存在且旧 `_bmad/custom/gh-autopilot.toml` 存在时回退旧路径，两者均缺失则失败。旧 `_bmad/custom/gh-autopilot.toml` 仍可由兼容加载器读取为 v2 内存策略并输出迁移提示；新仓库和本仓均只写 `gh-intake.toml`。一个 BMAD 项目仍只绑定一个 `issueRepo`，`issueRepo` 来自 Sofia 的 `[tickets] repo`，`codeRepo` 来自当前代码检出，策略不重复声明仓库。
 
 ```bash
 node .github/scripts/bmad-gh-autopilot.mjs --check --strict --policy _bmad/custom/gh-intake.toml

@@ -14,7 +14,7 @@ npm test
 - `npm test` 运行 Vitest 全部测试文件；测试不访问真实 GitHub，也不写入工单树。
 - `npm run test:opencode-v2` 在隔离 `HOME`/XDG/npm 缓存中驱动真实 OpenCode v2 宿主门禁；缺少宿主或主版本不是 2 时以 `blocked` 非零退出。
 - `npm ci` 按 `package-lock.json` 安装锁定依赖，适用于本地干净复现和 CI。
-- 发布前在干净的发布提交上运行 `npm run release:check`（可追加 `-- --version <version>`）或 `node scripts/release-check.mjs --version <version>`；未指定版本时取 `package.json` 版本。四项必跑命令的单项超时默认 `300000ms`，可用 `--timeout-ms <ms>` 或 `RELEASE_CHECK_TIMEOUT_MS` 覆盖（CLI 优先，非法值非零退出）；低算力环境可运行 `npm run release:check -- --version 0.2.0 --timeout-ms 900000`。检查器只读汇总版本、工作树、尚不存在的目标 tag 与四项必跑命令并输出单个 JSON，任一阻断非零退出，不修改版本、提交、push、创建 tag 或 GitHub Release。
+- 发布前在干净的发布提交上运行 `npm run release:check`（可追加 `-- --version <version>`）或 `node scripts/release-check.mjs --version <version>`；未指定版本时取 `package.json` 版本。四项必跑命令的单项超时默认 `300000ms`，可用 `--timeout-ms <ms>` 或 `RELEASE_CHECK_TIMEOUT_MS` 覆盖（CLI 优先，非法值非零退出）；低算力环境可运行 `npm run release:check -- --version 0.3.0 --timeout-ms 900000`。检查器只读汇总版本、工作树、尚不存在的目标 tag 与四项必跑命令并输出单个 JSON，任一阻断非零退出，不修改版本、提交、push、创建 tag 或 GitHub Release。
 - 推送 `v*` tag 后，`.github/workflows/release.yml` 在 CI 中运行 `node scripts/release-check.mjs --verify-tag "$RELEASE_TAG" --timeout-ms 900000`：从已存在的 tag 推导版本，验证 tag 解析到当前 `HEAD`、五处版本声明一致、工作树干净及四项必跑命令通过，并复核远端 tag ref 在运行期间未移动，成功后才自动创建带生成 release notes 的 GitHub Release；该路径不发布到 npm，不依赖额外 secret。
 
 ## 测试文件与覆盖范围

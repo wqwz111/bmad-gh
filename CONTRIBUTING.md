@@ -79,7 +79,7 @@ npx vitest run tests/bmad-gh/autopilot-policy.test.mjs tests/bmad-gh/autopilot-e
 
 ## 版本号一致性与 0.x 语义化
 
-当前版本是 `0.2.0`。仓库内五处版本声明文件必须保持同一版本：
+当前版本是 `0.3.0`。仓库内五处版本声明文件必须保持同一版本：
 
 - `.codex-plugin/plugin.json` 的 `version`
 - `.agents/plugins/marketplace.json` 中 `plugins[0].version`
@@ -100,8 +100,8 @@ tag 触发 CI 时，目标 tag 已由推送创建且检出工作树应当干净�
 只有维护者在明确安排发布时执行以下流程：
 
 1. 同步更新五处版本声明文件（`package-lock.json` 含两处值），并同步 `skills/bmod-bmad-gh/bmod.toml` 中所需 BMAD skill 版本与文档记录的当前版本。
-2. 在本地提交版本变更，例如 `chore(release): 0.2.0`，确认目标分支工作树干净；先运行 `npm ci` 验证干净安装，再在发布提交上运行 `npm run release:check -- --version 0.2.0`（或 `node scripts/release-check.mjs --version 0.2.0`）并运行 BMAD validators。低算力环境可追加 `--timeout-ms 900000`，或设置 `RELEASE_CHECK_TIMEOUT_MS=900000`。本地预检只读汇总五处版本声明、工作树、尚不存在的 `v0.2.0` tag 与四项必跑命令，向 stdout 输出单个 JSON；只有 `ok: true` 且 `blockers: []` 才可继续，任一阻断都会非零退出并一次列出全部 `blockers`（`version_mismatch`、`dirty_worktree`、`tag_exists`、`required_check_failed`）。
-3. 由维护者显式推送发布提交并创建、推送带 `v` 前缀的 SemVer tag，例如 `v0.2.0`。`release:check` 不会执行 `git push`、创建 tag 或修改版本，也不会把 `ok: true` 当作发布授权。
+2. 在本地提交版本变更，例如 `chore(release): 0.3.0`，确认目标分支工作树干净；先运行 `npm ci` 验证干净安装，再在发布提交上运行 `npm run release:check -- --version 0.3.0`（或 `node scripts/release-check.mjs --version 0.3.0`）并运行 BMAD validators。低算力环境可追加 `--timeout-ms 900000`，或设置 `RELEASE_CHECK_TIMEOUT_MS=900000`。本地预检只读汇总五处版本声明、工作树、尚不存在的 `v0.3.0` tag 与四项必跑命令，向 stdout 输出单个 JSON；只有 `ok: true` 且 `blockers: []` 才可继续，任一阻断都会非零退出并一次列出全部 `blockers`（`version_mismatch`、`dirty_worktree`、`tag_exists`、`required_check_failed`）。
+3. 由维护者显式推送发布提交并创建、推送带 `v` 前缀的 SemVer tag，例如 `v0.3.0`。`release:check` 不会执行 `git push`、创建 tag 或修改版本，也不会把 `ok: true` 当作发布授权。
 4. 推送 `v*` tag 会触发 `.github/workflows/release.yml` 自动发布。workflow 只申请 `contents: write`，所有 action 固定完整提交 SHA；它安装锁定依赖后运行 `node scripts/release-check.mjs --verify-tag "$RELEASE_TAG" --timeout-ms 900000`，确认事件 tag 是合法 SemVer、指向当前发布提交、与五处版本声明一致，并重跑全部必跑检查。校验通过后，workflow 使用内置 `github.token` 查询远端 tag ref，确认运行期间 tag 仍指向本地已校验的同一对象；若 tag 被移动则中止。随后执行：
 
    ```bash

@@ -174,7 +174,7 @@ describe('Codex plugin packaging', () => {
 
   it('declares the Codex compatibility manifest and complete interface metadata', () => {
     expect(pluginJson.name).toBe('bmad-gh');
-    expect(pluginJson.version).toBe('0.2.0');
+    expect(pluginJson.version).toBe('0.3.0');
     expect(pluginJson.skills).toBe('./skills/');
     expect(pluginJson.description).toMatch(/BMad v7/i);
     expect(pluginJson.homepage).toBe('https://github.com/wqwz111/bmad-gh');
@@ -209,7 +209,7 @@ describe('Codex plugin packaging', () => {
     expect(marketplace.plugins).toHaveLength(1);
     const [entry] = marketplace.plugins;
     expect(entry.name).toBe('bmad-gh');
-    expect(entry.version).toBe('0.2.0');
+    expect(entry.version).toBe('0.3.0');
     expect(entry.source).toEqual({ source: 'local', path: './' });
     expect(entry.policy).toEqual({
       installation: 'AVAILABLE',
@@ -225,12 +225,12 @@ describe('Codex plugin packaging', () => {
     expect(manifestEntry.name).toBe('bmad-gh');
     expect(pkg.name).toBe('bmad-gh');
     expect(tomlString(bmod, 'bmod', 'code')).toBe('bmad-gh');
-    expect(pluginJson.version).toBe('0.2.0');
-    expect(manifestEntry.version).toBe('0.2.0');
-    expect(pkg.version).toBe('0.2.0');
-    expect(lock.version).toBe('0.2.0');
-    expect(lock.packages[''].version).toBe('0.2.0');
-    expect(tomlString(bmod, 'bmod', 'version')).toBe('0.2.0');
+    expect(pluginJson.version).toBe('0.3.0');
+    expect(manifestEntry.version).toBe('0.3.0');
+    expect(pkg.version).toBe('0.3.0');
+    expect(lock.version).toBe('0.3.0');
+    expect(lock.packages[''].version).toBe('0.3.0');
+    expect(tomlString(bmod, 'bmod', 'version')).toBe('0.3.0');
   });
 });
 
@@ -241,7 +241,7 @@ describe('OpenCode package packaging', () => {
 
   it('exposes the plugin through package main and exports with the expected metadata', () => {
     expect(pkg.name).toBe('bmad-gh');
-    expect(pkg.version).toBe('0.2.0');
+    expect(pkg.version).toBe('0.3.0');
     expect(pkg.type).toBe('module');
     expect(pkg.main).toBe('./.opencode/plugins/bmad-gh.js');
     expect(pkg.exports).toEqual({ '.': './.opencode/plugins/bmad-gh.js' });
