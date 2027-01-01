@@ -1484,6 +1484,12 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     ).toBe(0);
     expect(
       Buffer.compare(
+        readFileSync(join(REPO_ROOT, '.github/scripts/triage-pipeline.mjs')),
+        readFileSync(join(autopilotRoot, 'scripts/triage-pipeline.mjs')),
+      ),
+    ).toBe(0);
+    expect(
+      Buffer.compare(
         readFileSync(join(REPO_ROOT, '.github/workflows/bmad-gh-autopilot.yml')),
         readFileSync(join(autopilotRoot, 'assets/bmad-gh-autopilot.yml')),
       ),
