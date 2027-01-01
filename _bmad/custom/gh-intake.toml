@@ -1,81 +1,96 @@
-# bmad-gh Autopilot 一仓一策模板。
-# 策略只描述运行规则；issueRepo/codeRepo 由共享解析器读取 [tickets] repo 与当前代码检出，不在此重复配置。
-# 保守默认 observe 且 auto_merge = false：只生成可审计计划与同步，不修改 GitHub issue，不执行 consume，也不自动合并。
-# 维护者必须配置 GitHub Actions secret DEEPSEEK_API_KEY、确认 guardrails 并审阅 dry-run，
-# 再显式切换 mode 并按需开启 auto_merge，才会进入受控无人值守交付。
+# bmad-gh Intake v2 本仓库 dogfood 策略。
+# 策略只描述单项目 Intake/consume 规则；issueRepo/codeRepo 继续由 [tickets] repo 与代码检出解析，不在此重复配置。
+# 本仓库显式保留 auto 与 auto_merge=true；此差异仅用于本仓 dogfood，不复制到安装模板。
+# 受控无人值守仍须遵守 TEA、路径 guardrails、权限与事件 reducer；本仓高权限由维护者显式保留。
+# 所有正式工单必须已有 live GitHub Issue；无效提案保持未接纳/待人工，不回退关键词规则。
 
-version = 1
+version = 2
 enabled = true
-# observe 只计划不改 issue；assist 仅消费授权 /bmad run；auto 在时间窗与 guardrails 内自动消费。
-# 安装模板保持保守默认 observe。
-mode = "observe"
 timezone = "Asia/Shanghai"
 
 [intake]
-# off | labeled | milestone | all
-mode = "labeled"
-# 兼容性 AND 门禁；模板显式清空，改由 type_labels 白名单限制 intake，不依赖自定义 bmad 标签。
-# 旧策略保留 require_labels 时仍按原有 AND 语义工作；要接纳全部叶子类型请使用下方类型映射。
-require_labels = []
-# sync | warn | pause
-issue_edit = "warn"
+# off | observe | assist | auto
+mode = "auto"
+admission = "issue_first"
+default_target = "backlog"
+# record | hold | explicit_sync
+content_drift = "hold"
+# closed | open；open 仅用于一次性历史 local-only 回填，完成后必须恢复 closed。
+legacy_backfill = "closed"
 
 [intake.type_labels]
-# 规范 BMAD 类型到仓库标签别名；解析忽略大小写。story/spike/bug 是叶子类型，epic 是容器类型。
 story = ["story", "type:story"]
 spike = ["spike", "type:spike"]
 bug = ["bug", "type:bug"]
 epic = ["epic", "type:epic"]
 
 [intake.triage]
-# off | opt_in；opt_in 仅在 intake.mode = "labeled" 且显式配置 type_labels 时有效，只对带显式 opt_in_labels、作者关联在白名单内且恰好命中一条规则的无类型 issue 执行确定性分诊。
-# 分诊在 plan 阶段执行，不调用模型；consume 模型密钥与外部反馈分析密钥分别隔离注入各自 job。
-mode = "opt_in"
-opt_in_labels = ["triage"]
+# off | proposal | auto；proposal 只生成经校验 proposal，等待维护者 /bmad admit。
+mode = "proposal"
+model_profile = "triage"
+author_associations = ["OWNER", "MEMBER", "COLLABORATOR"]
+require_human_for = ["external_feedback", "high_risk", "needs_clarification"]
+
+[intake.external_feedback]
+# 外部反馈默认人工接纳；只有显式关闭 require_human_acceptance 才允许低风险自动接纳。
+enabled = false
+require_human_acceptance = true
+auto_accept_low_risk = false
+author_associations = ["NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER"]
+max_body_chars = 12000
+max_comments = 50
+max_per_run = 10
+max_per_author_open = 3
+
+[intake.external_feedback.acceptance]
 author_associations = ["OWNER", "MEMBER"]
 
-[[intake.triage.rules]]
-type = "bug"
-title_contains = ["[bug]", "bug:", "崩溃", "报错"]
-body_contains = ["stack trace"]
+[intake.external_feedback.analysis]
+model_profile = "feedback"
+max_attempts = 2
+timeout_seconds = 60
+max_output_chars = 64000
 
-[[intake.triage.rules]]
-type = "spike"
-title_contains = ["[spike]", "spike:", "调研"]
-body_contains = ["prototype"]
+[intake.external_feedback.status_labels]
+new = "feedback:new"
+proposed = "feedback:proposed"
+needs_clarification = "feedback:needs-clarification"
 
-[[intake.triage.rules]]
-type = "epic"
-title_contains = ["[epic]", "epic:"]
-body_contains = ["epic container"]
+[[intake.external_feedback.templates]]
+id = "bug"
+required_headings = ["复现步骤", "预期行为", "实际行为", "环境 / 版本", "日志 / 堆栈", "严重程度提示"]
 
-[[intake.triage.rules]]
-type = "story"
-title_contains = ["[story]", "story:", "用户故事"]
-body_contains = ["acceptance criteria"]
+[[intake.external_feedback.templates]]
+id = "feature"
+required_headings = ["问题", "建议方案", "预期价值", "替代方案"]
+
+[[intake.external_feedback.templates]]
+id = "spike"
+required_headings = ["问题", "目标", "时间盒", "决策问题"]
+
+[[intake.external_feedback.templates]]
+id = "other"
+required_headings = ["问题", "补充信息"]
+
+[intake.control]
+command_users = "maintainers"
+human_gate_labels = ["needs-human"]
+lease_ttl_minutes = 180
 
 [consume]
-# BMAD tickets 状态语义：ready 表示 tickets.py next 的 ready_to_start。
+# off | observe | assist | auto
+mode = "auto"
 statuses = ["backlog", "ready"]
-# 并发、每日上限、租约与执行超时共同限制受控无人值守的执行预算。
 max_parallel = 3
 max_attempts = 3
-# 独立多代理评审与复杂工单恢复需要更长租约；两个阶段预算都必须严格小于租约 TTL。
-lease_ttl_minutes = 180
-# Codex implement 与 review 各自独立的阶段预算，必须为小于 lease_ttl_minutes 的正整数；
-# 每阶段实际可用时间还受租约剩余时间约束。旧策略仍可用 execution_timeout_minutes 作为回退。
 implement_timeout_minutes = 90
 review_timeout_minutes = 60
 retry_backoff_minutes = 30
-# 已映射工单无需额外范围标签；exclude_labels、状态、assignee 与 hitl 仍生效。
 scope_labels = []
-exclude_labels = ["needs-human", "autopilot:paused", "autopilot:failed"]
-# 默认 false，交付停在 PR 等待人工合并；显式 true 且 CI 绿灯、可信作者、非 draft/无冲突、
-# 路径 guardrails 与合并前 head 重验均通过时，才进入受控无人值守的 PR→auto_merge→关闭关联 issue 并回写 done 路径。
-auto_merge = false
-# 保守默认 true；受控无人值守要求 CI 绿灯，自动合并前会重新读取 CI 与合并状态。
+# 只允许公开 gate 标签；旧内部标签已停写并在严格校验中禁止。
+exclude_labels = ["needs-human"]
+auto_merge = true
 require_ci_green = true
-# 路径与规模 guardrails：违反 allowed_paths/forbid_paths/max_changed_files 时不推送、不创建 PR、不合并。
 max_changed_files = 40
 allowed_paths = []
 forbid_paths = [
@@ -83,11 +98,16 @@ forbid_paths = [
   "_bmad/custom/*.user.toml",
   "_bmad/custom/bmad-state.user.toml",
   "_bmad/render/**",
+  "_bmad/custom/gh-intake.toml",
   "_bmad/custom/gh-autopilot.toml",
   ".github/workflows/ci.yml",
   ".github/workflows/bmad-gh-autopilot.yml",
   ".github/scripts/bmad-gh-autopilot.mjs",
   ".github/scripts/github-core.mjs",
+  ".github/scripts/intake-core.mjs",
+  ".github/scripts/intake-reducer.mjs",
+  ".github/scripts/intake-migrate.mjs",
+  ".github/scripts/triage-pipeline.mjs",
   ".github/scripts/feedback-core.mjs",
   ".github/scripts/feedback-proposal.mjs",
   ".github/scripts/feedback-analysis.mjs",
@@ -97,59 +117,25 @@ forbid_paths = [
   "**/*.key",
 ]
 max_daily_runs = 20
-# maintainers（OWNER/MEMBER）| collaborators | any
-command_users = "maintainers"
 accept_unmerged_close = false
 ci_timeout_minutes = 60
 
-[external_feedback]
-# 外部反馈入口默认关闭；维护者确认作者关联、状态标签、Issue Forms 与限额后再显式启用。
-enabled = false
-author_associations = ["NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER"]
-max_body_chars = 12000
-max_comments = 50
-max_per_run = 10
-max_per_author_open = 3
-
-[external_feedback.acceptance]
-# 显式接纳命令只允许这些仓库作者关联；外部关联在策略校验阶段直接拒绝。
-author_associations = ["OWNER", "MEMBER"]
-
-[external_feedback.analysis]
-# 外部反馈语义分析专用 profile；启用时 profile 与 api_key_env 必须存在且与其他模型角色分离。
-model_profile = "feedback"
-max_attempts = 2
-timeout_seconds = 60
-max_output_chars = 64000
-
-[external_feedback.status_labels]
-new = "feedback:new"
-proposed = "feedback:proposed"
-needs_clarification = "feedback:needs-clarification"
-
-[[external_feedback.templates]]
-id = "bug"
-required_headings = ["复现步骤", "预期行为", "实际行为", "环境 / 版本", "日志 / 堆栈", "严重程度提示"]
-
-[[external_feedback.templates]]
-id = "feature"
-required_headings = ["问题", "建议方案", "预期价值", "替代方案"]
-
-[[external_feedback.templates]]
-id = "spike"
-required_headings = ["问题", "目标", "时间盒", "决策问题"]
-
-[[external_feedback.templates]]
-id = "other"
-required_headings = ["问题", "补充信息"]
-
 [models.roles]
-# triage 角色保留以兼容既有 schema；当前分诊在 plan 阶段确定性执行，不调用模型。
-triage = "deepseek"
+# triage 模型角色始终显式；本仓启用统一模型 proposal。
+triage = "triage"
 plan = "deepseek"
 implement = "deepseek"
 review = "deepseek"
 feedback_analysis = "feedback"
+
+[models.profiles.triage]
+provider = "deepseek"
+model = "deepseek-flash"
+base_url = "https://api.deepseek.com/"
+api_key_env = "TRIAGE_API_KEY"
+reasoning_effort = "high"
+wire_api = "responses"
+supports_standalone_web_search = false
 
 [models.profiles.deepseek]
 provider = "deepseek"

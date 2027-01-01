@@ -94,11 +94,11 @@ function makeEpicTree() {
   );
   writeFileSync(
     join(epic, 'tickets/story-unrefined.md'),
-    '---\nid: 2\ntype: story\ntitle: "未细化工单"\nparent: epic-demo\nrefined: false\n---\n\n# 未细化工单\n',
+    '---\nid: 2\ntype: story\ntitle: "未细化工单"\nparent: epic-demo\nrefined: false\ntracker_id: "2"\ntracker_status: backlog\n---\n\n# 未细化工单\n',
   );
   writeFileSync(
     join(epic, 'tickets/story-blocked.md'),
-    '---\nid: 3\ntype: story\ntitle: "阻塞工单"\nparent: epic-demo\nblocked_at: "2026-12-28"\nblocked_reason: "等待外部依赖"\n---\n\n# 阻塞工单\n',
+    '---\nid: 3\ntype: story\ntitle: "阻塞工单"\nparent: epic-demo\nblocked_at: "2026-12-28"\nblocked_reason: "等待外部依赖"\ntracker_id: "3"\ntracker_status: backlog\n---\n\n# 阻塞工单\n',
   );
   return { root, outputFolder, backlog, initiative, epic };
 }
@@ -353,8 +353,8 @@ describe('Story 8.1 feedback acceptance', () => {
     expect(ctx.github.state.labels.map((item) => item.name)).toContain('backlog');
     expect(ctx.github.state.labels.map((item) => item.name)).not.toContain('feedback:proposed');
     const auditComment = ctx.github.state.comments.at(-1).body;
-    expect(auditComment).toContain('<!-- bmad-gh-autopilot:feedback ');
-    expect(auditComment).toContain('bmad-gh-feedback:accept');
+    expect(auditComment).toContain('<!-- bmad-gh-intake:feedback ');
+    expect(auditComment).toContain('bmad-gh-intake:accept');
     expect(result.audit).toMatchObject({
       actor: 'maintainer',
       author_association: 'OWNER',
@@ -399,10 +399,10 @@ describe('Story 8.1 feedback acceptance', () => {
     const auditComment = crossRepo.github.state.comments.at(-1).body;
     const feedbackMarkerLine = auditComment
       .split('\n')
-      .find((line) => line.startsWith('<!-- bmad-gh-autopilot:feedback '));
+      .find((line) => line.startsWith('<!-- bmad-gh-intake:feedback '));
     const acceptMarkerLine = auditComment
       .split('\n')
-      .find((line) => line.startsWith('<!-- bmad-gh-feedback:accept '));
+      .find((line) => line.startsWith('<!-- bmad-gh-intake:accept '));
     expect(feedbackMarkerLine).toContain('"source_repo":"acme/planning"');
     expect(feedbackMarkerLine).toContain(`"remote":"${planningUrl}"`);
     expect(acceptMarkerLine).toContain('"source_repo":"acme/planning"');
@@ -715,7 +715,7 @@ describe('Story 8.1 feedback acceptance', () => {
     expect(labelFailure.bmad.entries[0].refined).toBe(false);
     expect(
       labelFailure.github.state.comments.some((item) =>
-        item.body.includes('bmad-gh-feedback:accept'),
+        item.body.includes('bmad-gh-intake:accept'),
       ),
     ).toBe(false);
     const retriedLabel = labelFailure.run();
@@ -756,12 +756,12 @@ describe('Story 8.1 feedback acceptance', () => {
         createdAt: '2026-12-28T00:00:02Z',
       },
     ];
-    const runTickets = (args, input) =>
+    const runTickets = (args, input, envOverrides = {}) =>
       JSON.parse(
         execFileSync('uv', ['run', TICKETS_PY, '--project-root', root, ...args], {
           input,
           encoding: 'utf8',
-          env: { ...process.env, UV_CACHE_DIR: '/tmp/uv-cache' },
+          env: { ...process.env, UV_CACHE_DIR: '/tmp/uv-cache', ...envOverrides },
         }),
       );
     const bmad = {
@@ -774,7 +774,14 @@ describe('Story 8.1 feedback acceptance', () => {
         in_progress: [],
         blocked: [],
       }),
-      add: (container, item) => runTickets(['add', container], JSON.stringify(item)),
+      add: (container, item, options = {}) =>
+        runTickets(
+          ['add', container],
+          JSON.stringify(item),
+          options.admittedIssue
+            ? { BMAD_GH_ADMITTED_ISSUE: JSON.stringify(options.admittedIssue) }
+            : {},
+        ),
       mirror: (container, items) => runTickets(['mirror', container], JSON.stringify(items)),
     };
     const github = fakeGithub(issue);
@@ -862,19 +869,26 @@ describe('Story 8.1 feedback acceptance', () => {
         createdAt: '2026-12-28T00:00:02Z',
       },
     ];
-    const runTickets = (args, input) =>
+    const runTickets = (args, input, envOverrides = {}) =>
       JSON.parse(
         execFileSync('uv', ['run', TICKETS_PY, '--project-root', root, ...args], {
           input,
           encoding: 'utf8',
-          env: { ...process.env, UV_CACHE_DIR: '/tmp/uv-cache' },
+          env: { ...process.env, UV_CACHE_DIR: '/tmp/uv-cache', ...envOverrides },
         }),
       );
     const bmad = {
       outputFolder: () => outputFolder,
       status: (container) => runTickets(['status', container]),
       next: () => runTickets(['next', '--synced', epic]),
-      add: (container, item) => runTickets(['add', container], JSON.stringify(item)),
+      add: (container, item, options = {}) =>
+        runTickets(
+          ['add', container],
+          JSON.stringify(item),
+          options.admittedIssue
+            ? { BMAD_GH_ADMITTED_ISSUE: JSON.stringify(options.admittedIssue) }
+            : {},
+        ),
       mirror: (container, items) => runTickets(['mirror', container], JSON.stringify(items)),
     };
     const github = fakeGithub(issue);
@@ -1008,8 +1022,8 @@ describe('Story 8.1 feedback acceptance', () => {
       join(ctx.root, '_bmad/custom/ticketing-store-config.toml'),
       '[tickets]\nstore = "github"\nrepo = "acme/demo"\n',
     );
-    const policyText = readFileSync(join(process.cwd(), '_bmad/custom/gh-autopilot.toml'), 'utf8')
-      .replace(/(\[external_feedback\][\s\S]*?enabled = )false/, '$1true')
+    const policyText = readFileSync(join(process.cwd(), '_bmad/custom/gh-intake.toml'), 'utf8')
+      .replace(/(\[intake\.external_feedback\][\s\S]*?enabled = )false/, '$1true')
       .replace(/^auto_merge = true$/m, 'auto_merge = false');
     const policyPath = join(ctx.root, '_bmad/custom/acceptance.toml');
     writeFileSync(policyPath, policyText);

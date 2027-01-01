@@ -1,22 +1,22 @@
 # 本地工单树与 GitHub Issues
 
-`bmad-gh` 同时使用本地 BMAD v7 工单树与 GitHub Issues。理解两者关系的关键是：**`_bmad-output/initiative-*` 是本地工作副本与事实源，GitHub Issues 是对外协作与状态展示的镜像。**
+`bmad-gh` 同时使用 live GitHub Issues 与本地 BMAD v7 工单树。理解两者关系的关键是：**所有正式工单必须先有 `issueRepo` 中的 live Issue；接纳前以 Issue 和经校验提案为准，接纳后 `_bmad-output/initiative-*` 是规划内容工作副本，Issue 继续承担身份、公开控制面与生命周期入口。**
 
 本地工单树保存在仓库可跟踪目录中，可离线编辑、可做 diff/review，也方便 agent 通过 `tickets.py` 读取需求、依赖和计划。GitHub Issues 把同一结构发布为 milestone、父 issue、子 issue、标签、assignee 与 blocked-by 关系，供多人协作、PR 关联和自动化消费使用。
 
 ## 关系模型
 
 ```text
-_bmad-output/initiative-*（本地工作副本 / 事实源）
+GitHub Issue（identity / public control plane）
         │
-        │ bmad-gh-story-init：发布工单与依赖
+        │ 统一 triage proposal + /bmad admit + admit/materialize
         ▼
-GitHub Issues（协作镜像）
+_bmad-output/initiative-*（接纳后的 BMAD 规划工作副本）
         │
-        │ bmad-gh-story-build / open-pr / review：领取、PR 与标签
+        │ bmad-gh-story-build / open-pr / review：领取、PR 与公开状态标签
         ▼
-bmad-gh-story-sync（手工或 CI）：把远端状态镜像回本地工单树
-bmad-gh-story-sync-content：本地 refine 后的 title/body 安全单向同步到 Issue
+bmad-gh-story-sync（手工或 CI）：把远端生命周期镜像回本地工单树
+bmad-gh-story-sync-content：本地 refine 后的 title/body 按内容漂移策略同步到 Issue
 ```
 
 从本地工单树到 GitHub Issues 的映射由 Sofia 的 GitHub Issues store 决定。完整结构见 [GitHub 布局](#github-布局)，标签与状态映射分别见 [标签](#标签) 与 [状态生命周期](#状态生命周期)，术语见 [术语表](../glossary.md)。
@@ -33,6 +33,7 @@ bmad-gh-story-sync-content：本地 refine 后的 title/body 安全单向同步�
 | `after` 前置依赖 | Blocked-by 关系 |
 | 工单状态 | 打开时使用状态标签；完成后以 completed 关闭；放弃时以 not planned 关闭 |
 | `tracker_id`、`remote` | issue 编号与网页地址 |
+| `origin`、`admitted_at`、`admitted_from_hash` | 接纳来源与来源/提案哈希证明 |
 | `tracker_status`、`assignee` | issue 状态标签、打开/关闭状态与 assignee |
 
 ### 跨仓 Issue 源
@@ -57,6 +58,8 @@ PR 的关闭引用按仓库关系生成：同仓使用 `Closes #N`；跨仓同�
 | `epic`、`story`、`spike`、`bug` | 类型 | BMAD 工单类型 |
 
 打开的 issue 始终只保留一个状态标签。`done` 对应 completed 关闭，`dropped` 对应 not planned 关闭，二者都不再保留状态标签。
+
+公开 gate 标签 `needs-human` 由策略或维护者显式设置，用于阻止自动消费并提示人工决策。引擎不再创建或写入任何 `autopilot:*` 内部标签；暂停、失败、重试与内容漂移均由可信评论事件 reducer 派生。历史 `autopilot:paused`/`autopilot:failed` 仅做兼容双读，并由显式迁移命令转换后删除定义。
 
 外部反馈在显式接纳前不属于本地工单：它只使用单一可配置状态族 `feedback:new`、`feedback:proposed`、`feedback:needs-clarification`（每 issue 至多一个），不会自动带上 `story`/`spike`/`bug`/`epic`/`triage` 类型标签。未接纳外部反馈不写入工单树，因此 `tickets.py next` 与 Story Build 不会把它选为候选；即使存在历史遗留的本地工单，Story Build 也会在 claim 前运行 `feedback-guard.mjs`，发现未接纳 marker、`feedback:*` 标签或表单+外部作者时 HALT，而 Autopilot 同时阻止 triage、intake、选择、命令与工单镜像。维护者可通过 `/bmad accept-feedback <story|spike|bug>` 显式接纳；接纳先在独立 `backlog` 或已映射现有 epic 写入 `refined:false` 暂存工单，完成 `parent`/`covers`/`after`/`tracker_id`/`remote`/`tracker_status`/`assignee` 与 GitHub 父子/blocked-by/milestone/标签镜像后再切换为 `refined:true` 并移除 `feedback:*` 状态标签。独立 `issueRepo` 配置下，Issue Forms、`feedback:*` 标签、可信 marker、评论、提案与写回只落 `issueRepo`；反馈来源身份和接纳审计记录包含规范 `source_repo`/`source_ref`/`remote`，旧版只含数字 `source_issue` 的 marker 仅在 `remote` 匹配当前 `issueRepo` 时兼容。接纳后的本地工单 `tracker_id`/`remote` 指向 `issueRepo`，Story Init 不会重复建 issue；原始 issue 保留为来源，外部编辑/关闭/重开不会静默改写本地工单，内容同步默认保持来源隔离。
 
@@ -85,30 +88,32 @@ PR 的关闭引用按仓库关系生成：同仓使用 `Closes #N`；跨仓同�
 
 同步过程和 CI 还会清理已关闭非工单 issue 上遗留的状态标签。工单树状态通过 Story Sync、CI 或 Sofia 自身的看板同步更新；计划文件的 `status` 仍由 `bmad-build` 独立维护。
 
-## 事实源与镜像的职责
+## 接纳前与接纳后的职责
 
-本地工单树是事实源，因为以下内容只在这里作为可评审的源文件维护：
+接纳前以 live Issue、统一模型 proposal 与可信维护者决策为依据；没有类型标签的 Issue 先走统一 proposal，模型失败保持未接纳且不回退关键词规则。接纳时唯一 `admit/materialize` 路径写入 `tracker_id`、`remote`、`origin`、`admitted_at` 与 `admitted_from_hash`，并镜像父子与 blocked-by。
+
+接纳后本地工单树作为 BMAD 规划内容的工作副本与事实源，以下内容在这里作为可评审的源文件维护：
 
 - initiative、epic、story、spike、bug 的层级、文件名与容器文档。
 - `tickets.toml` 中的顺序、依赖、覆盖关系和工单元数据。
 - 需求、验收条件、边界、计划、invariants、OKR 与上下文文件列表。
 - `context:` 引用的仓库路径、文档路径与本地实现位置。
 
-GitHub Issues 是镜像，因为它服务于协作和自动化：
+GitHub Issue 继续承担共享身份、公开控制面与生命周期入口：
 
 - milestone、父/子 issue、blocked-by、标签和 assignee 是可共享的协作视图。
 - PR 的 `Closes #N`（跨仓为仓库限定关闭引用）与合并事件驱动 `done` 状态。
-- 可选 BMAD Autopilot 通过 issue 标签、评论与租约执行受控消费。
-- Story Sync 将远端状态与 assignee 回写到本地工单的镜像字段，并按 Sofia 约定同步/清理 GitHub 状态标签，但不会把 GitHub issue 正文当作规划内容的事实源。
+- 可选 BMAD Intake/Autopilot 通过公开标签、可信评论命令、assignee、lease marker 与事件 reducer 控制接纳和消费。
+- Story Sync 将远端状态与 assignee 回写到本地工单的镜像字段，标签同步/清理发生在 GitHub 侧，但不会把 GitHub issue 正文当作接纳后规划内容的权威副本。
 
-修改规划内容时应先更新本地工单树，再通过 Sofia 与 `bmad-gh-story-*` 流程让 GitHub 镜像保持一致。不要只修改 GitHub issue 正文而让本地树继续漂移。`tracker_id`、`remote`、`tracker_status` 与 `assignee` 属于镜像元数据，由 Story Init、Story Sync 或 Autopilot 写回；手写工单时应避免覆盖这些字段。
+创建新正式工单时先创建 live GitHub Issue，再通过统一 `admit/materialize` 写入本地树；不存在“先有本地正式工单再补 issue”的正常路径。接纳后修改规划内容时更新本地工单树，再通过 `bmad-gh-story-sync-content` 按 `intake.content_drift` 与基线处理远端漂移；不要静默以 Issue 正文覆盖本地规划。`tracker_id`、`remote`、`tracker_status` 与 `assignee` 属于身份与镜像元数据，由统一 Intake、Story Sync 或 Autopilot 写回；手写工单时应避免覆盖这些字段。
 
 ## 阶段职责
 
 | 阶段 | Sofia（`bmad-agent-po`） | `bmad-build` | bmad-gh |
 |---|---|---|---|
 | 规划、拆分工单 | 负责 |  |  |
-| 发布 milestone、epic issue、子 issue 和依赖关系 | 负责 |  | Story Init 发起并等待 Sofia 完成 |
+| 发布 milestone、epic issue、子 issue 和依赖关系（先有 live Issue），再物化本地工单 | 负责 |  | 统一 `admit/materialize`；Story Init 只校验已有 live Issue，不补发 local-only 工单 |
 | 同步并选择下一个工单 |  | 提供 `tickets.py next` | Story Build 先同步再选择 |
 | 本地 title/body 内容回写 | 负责本地 refine |  | `bmad-gh-story-sync-content` 按 dry-run/check 与冲突检测同步 |
 | 领取 issue |  |  | 加入 `in-progress` 标签和 assignee |
@@ -126,14 +131,14 @@ Story Build 会在实现前固定执行 TEA 测试设计，再通过 `bmad-build
 
 ## 日常流程
 
-1. **在本地规划**：Sofia 在 `_bmad-output/initiative-<slug>/` 创建或更新 initiative、epic、story 与 `tickets.toml`，并把文件纳入 Git 评审。
-2. **发布到 GitHub**：`bmad-gh-story-init` 连接 Sofia 的 GitHub Issues store，发布尚未发布的工单并写回 `tracker_id`/`remote`。
+1. **在 GitHub 创建候选身份**：Sofia 先在 `issueRepo` 为 epic、story、spike 或 bug 创建 live Issue；缺类型时等待统一模型 proposal 与 `/bmad admit` 决策，而不是使用关键词规则。
+2. **接纳并物化**：统一 `admit/materialize` 在确认 live Issue、仓库、来源哈希与提案哈希后，在 `_bmad-output/initiative-<slug>/` 创建本地工作副本并写入 `tracker_id`/`remote`/来源字段；`bmad-gh-story-init` 只校验与初始化 store，不把 local-only 工单补发成 Issue。
 3. **开始开发前校验**：运行 `uv run _bmad/method/scripts/tickets.py --project-root . status` 与 `uv run _bmad/method/scripts/tickets.py --project-root . trace`，确认工单状态、依赖、覆盖关系以及所有 `context:` 路径均有效。
 4. **领取与交付**：Story Build 领取 GitHub issue、准备 worktree 并完成 PR；GitHub 上的状态标签和 assignee 随 PR 生命周期变化。
 5. **同步正文与查看 CI**：本地工单 refine 后用 `bmad-gh-story-sync-content --dry-run` 预览，再按需写回；远端人工编辑或双改会报告冲突而不是覆盖。PR 打开后可用 `bmad-gh-story-pr-check` 查看当前 PR 的 `green|pending|failed|timeout|no-checks` 与安全失败摘要。
 6. **镜像回本地**：PR 合并后由 `bmad-gh-story-sync` 或 Story Sync CI 把 `done` 状态与 assignee 写回本地树，并在 GitHub 侧同步/清理状态标签；Autopilot 自动合并的受信任 PR 会在同一 plan 显式关闭关联 issue 并回写 `done`，随后由 Story Sync 或下一次同步幂等清理。没有已合并 PR 的人工完成关闭会停下等待明确批准，不自动记为完成。
 
-Story Sync 只会写回 `tracker_status` 与 `assignee` 等镜像字段，不会替换本地规划正文，状态同步也永不修改 Issue title/body；标签同步/清理发生在 GitHub 侧。本地工单修改后需要更新镜像时，必须通过 `bmad-gh-story-sync-content` 的基线比较处理：本地变化而远端未变才写回，远端手工编辑或本地/远端同时变化时停下报告冲突。启用 Autopilot 时另按其 `intake.issue_edit` 策略处理冲突。
+Story Sync 只会写回 `tracker_status` 与 `assignee` 等镜像字段，不会替换本地规划正文，状态同步也永不修改 Issue title/body；标签同步/清理发生在 GitHub 侧。本地工单修改后需要更新镜像时，必须通过 `bmad-gh-story-sync-content` 的基线比较处理：本地变化而远端未变才写回，远端手工编辑或本地/远端同时变化时停下报告冲突。启用 Intake 时另按其 `intake.content_drift` 策略处理冲突（旧 `intake.issue_edit` 只由 v1 兼容加载器映射）。
 
 ## 并行 worktree 开发
 

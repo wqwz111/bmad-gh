@@ -21,7 +21,7 @@
 
 - BMAD v7.3+ 的 `bmad-agent-dev`（`BUILD`/auto/`ORCHESTRATE`）与 `bmad-code-review`（`low|medium|high`）统一要求 `review=medium`，包括高风险、安全、迁移、共享契约与治理改动；本仓库最低支持 BMAD v7.2.1。
 - `bmad-gh-story-build` 与 Autopilot 当前调用 `bmad-build`，只接受 `none|quick|thorough|auto`，即 `quick`/`thorough`/`auto`，不要直接传 `medium`/`high`；需要等价完整评审时使用合法兼容映射 `thorough`。BMAD v7.2.1 的 `bmad-code-review` 只接受 `quick|thorough` 并使用 `thorough` 映射。
-- `gh-autopilot.toml` 不设置 review depth；Autopilot 的 implement 阶段只负责计划、实现、验证与提交，review 阶段执行 `bmad-code-review` 的 `medium`（v7.3+）或 `thorough`（v7.2.1 兼容）独立多代理评审，并保留 subagent 能力。`bmad-agent-dev auto` 正常停在 `built`，端到端无人交付需要 Autopilot 显式启用 `auto_merge`，并在合入默认分支后由同一 plan 关闭关联 issue、回写 `done`；人工或外部关闭仍由 Story Sync 同步。
+- v2 `gh-intake.toml` 不设置 review depth；Autopilot 的 implement 阶段只负责计划、实现、验证与提交，review 阶段执行 `bmad-code-review` 的 `medium`（v7.3+）或 `thorough`（v7.2.1 兼容）独立多代理评审，并保留 subagent 能力。`bmad-agent-dev auto` 正常停在 `built`，端到端无人交付需要 Autopilot 显式启用 `auto_merge`，并在合入默认分支后由同一 plan 关闭关联 issue、回写 `done`；人工或外部关闭仍由 Story Sync 同步。
 - **TEA 4.10.3 是固定门禁。** Story Build、Story Review/Open PR 与 Autopilot consume 都必须执行测试设计、TEA 自动化/TDD、`bmad-tea-test-review` 与 `bmad-tea-trace`；产物写入配置的 `{test_artifacts}`，PR 前修复 CONFIRMED 缺口并记录 `## TEA Gate`，手工交付前运行 `validate-tea-gate.mjs`。TEA 未安装/未配置/失败时 fail-closed；人工流程中只有维护者显式 waiver 并记录在 story result/PR 后才可继续，Autopilot 不会自动 waiver。
 - `hitl` 是工单属性，不是 `mode = "auto"` 的全局人工门槛。安装模板默认 `mode = "observe"` 且 `auto_merge = false`；审阅计划、密钥与 guardrails 后显式配置，才进入受控无人值守交付。
 - 配置分层、版本映射、跟踪链、官方来源与各场景细则统一维护在共享场景规范和 Autopilot 自主执行参考中；修改这些规则时先改共享 reference。

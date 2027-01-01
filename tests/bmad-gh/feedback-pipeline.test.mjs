@@ -26,6 +26,55 @@ import {
 } from './feedback-pipeline-fixtures.mjs';
 
 describe('external feedback analysis policy and isolation', () => {
+  it('loads legacy gh-autopilot.toml when the feedback CLI default gh-intake path is absent', async () => {
+    const { root } = writeTicketTree();
+    mkdirSync(join(root, '_bmad/custom'), { recursive: true });
+    writeFileSync(
+      join(root, '_bmad/custom/gh-autopilot.toml'),
+      readFileSync(join(REPO_ROOT, 'skills/bmad-gh-autopilot/assets/gh-intake.toml'), 'utf-8'),
+    );
+    const bin = join(root, 'bin');
+    mkdirSync(bin, { recursive: true });
+    const ghPath = join(bin, 'gh');
+    writeFileSync(ghPath, fakeGhScript());
+    chmodSync(ghPath, 0o755);
+    const statePath = join(root, 'gh-state.json');
+    const callsPath = join(root, 'gh-calls.jsonl');
+    writeFileSync(statePath, JSON.stringify({ issue: null, issues: [] }));
+    const outputDir = join(root, 'legacy-input');
+    await execFileAsync(
+      'node',
+      [
+        PIPELINE_PATH,
+        'collect',
+        '--policy',
+        '_bmad/custom/gh-intake.toml',
+        '--project-root',
+        root,
+        '--issues',
+        '0',
+        '--output-dir',
+        outputDir,
+        '--now',
+        '2027-01-01T00:00:00Z',
+      ],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          HOME: process.env.HOME,
+          LANG: process.env.LANG,
+          FAKE_GH_STATE: statePath,
+          FAKE_GH_CALLS: callsPath,
+        },
+        encoding: 'utf-8',
+      },
+    );
+    const manifest = JSON.parse(readFileSync(join(outputDir, 'manifest.json'), 'utf-8'));
+    expect(manifest.requests).toEqual([]);
+  });
+
   it('resolves model_profile first or the feedback_analysis role with a dedicated key', () => {
     const byProfile = resolvedPolicy();
     expect(byProfile.external_feedback.analysis).toMatchObject({
@@ -312,15 +361,15 @@ describe('isolated workflow, installation copies and OKR-7 reports', () => {
 
   it('keeps external feedback disabled by default and reports OKR-7 metrics without fallback fields', () => {
     const template = readFileSync(
-      join(REPO_ROOT, 'skills/bmad-gh-autopilot/assets/gh-autopilot.toml'),
+      join(REPO_ROOT, 'skills/bmad-gh-autopilot/assets/gh-intake.toml'),
       'utf-8',
     );
-    const repository = readFileSync(join(REPO_ROOT, '_bmad/custom/gh-autopilot.toml'), 'utf-8');
+    const repository = readFileSync(join(REPO_ROOT, '_bmad/custom/gh-intake.toml'), 'utf-8');
     expect(template).toContain('mode = "observe"');
     expect(template).toContain('enabled = false');
-    expect(template).toContain('[external_feedback.analysis]');
+    expect(template).toContain('[intake.external_feedback.analysis]');
     expect(template).toContain('EXTERNAL_FEEDBACK_API_KEY');
-    expect(repository).toContain('[external_feedback.analysis]');
+    expect(repository).toContain('[intake.external_feedback.analysis]');
     expect(repository).toContain('EXTERNAL_FEEDBACK_API_KEY');
 
     const report = pipelineApi.buildOkr7Metrics({
@@ -345,12 +394,12 @@ describe('isolated workflow, installation copies and OKR-7 reports', () => {
 
   it('ships conservative migration defaults and reports shared OKR-8 acceptance metrics', async () => {
     const template = readFileSync(
-      join(REPO_ROOT, 'skills/bmad-gh-autopilot/assets/gh-autopilot.toml'),
+      join(REPO_ROOT, 'skills/bmad-gh-autopilot/assets/gh-intake.toml'),
       'utf-8',
     );
-    const repository = readFileSync(join(REPO_ROOT, '_bmad/custom/gh-autopilot.toml'), 'utf-8');
+    const repository = readFileSync(join(REPO_ROOT, '_bmad/custom/gh-intake.toml'), 'utf-8');
     for (const policy of [template, repository]) {
-      expect(policy).toContain('[external_feedback]');
+      expect(policy).toContain('[intake.external_feedback]');
       expect(policy).toContain('enabled = false');
       expect(policy).not.toMatch(/rule_fallback|fallback_classification|keyword_mode/i);
     }
@@ -436,7 +485,7 @@ describe('CLI end-to-end handoff with fake GitHub and local provider', () => {
     const port = provider.address().port;
     try {
       mkdirSync(join(root, '_bmad/custom'), { recursive: true });
-      let policySource = readFileSync(join(REPO_ROOT, '_bmad/custom/gh-autopilot.toml'), 'utf-8');
+      let policySource = readFileSync(join(REPO_ROOT, '_bmad/custom/gh-intake.toml'), 'utf-8');
       policySource = policySource.replace('enabled = false', 'enabled = true');
       const [beforeFeedback, afterFeedback] = policySource.split('[models.profiles.feedback]');
       const feedbackPolicy = afterFeedback.replace(
@@ -444,7 +493,7 @@ describe('CLI end-to-end handoff with fake GitHub and local provider', () => {
         `base_url = "http://127.0.0.1:${port}/v1"`,
       );
       writeFileSync(
-        join(root, '_bmad/custom/gh-autopilot.toml'),
+        join(root, '_bmad/custom/gh-intake.toml'),
         `${beforeFeedback}[models.profiles.feedback]${feedbackPolicy}`,
       );
       const bin = join(root, 'bin');
@@ -473,7 +522,7 @@ describe('CLI end-to-end handoff with fake GitHub and local provider', () => {
           PIPELINE_PATH,
           'collect',
           '--policy',
-          '_bmad/custom/gh-autopilot.toml',
+          '_bmad/custom/gh-intake.toml',
           '--project-root',
           root,
           '--issues',
@@ -538,7 +587,7 @@ describe('CLI end-to-end handoff with fake GitHub and local provider', () => {
           PIPELINE_PATH,
           'writeback',
           '--policy',
-          '_bmad/custom/gh-autopilot.toml',
+          '_bmad/custom/gh-intake.toml',
           '--project-root',
           root,
           '--proposal',
@@ -564,7 +613,7 @@ describe('CLI end-to-end handoff with fake GitHub and local provider', () => {
           PIPELINE_PATH,
           'writeback',
           '--policy',
-          '_bmad/custom/gh-autopilot.toml',
+          '_bmad/custom/gh-intake.toml',
           '--project-root',
           root,
           '--proposal',

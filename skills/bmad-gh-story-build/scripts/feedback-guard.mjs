@@ -198,7 +198,11 @@ async function evaluateGuard({ projectRoot, policyPath, issue }) {
     ? isAbsolute(policyPath)
       ? policyPath
       : resolve(projectRoot, policyPath)
-    : join(projectRoot, '_bmad/custom/gh-autopilot.toml');
+    : (() => {
+        const canonical = join(projectRoot, '_bmad/custom/gh-intake.toml');
+        const legacy = join(projectRoot, '_bmad/custom/gh-autopilot.toml');
+        return existsSync(canonical) ? canonical : legacy;
+      })();
   if (!existsSync(resolvedPolicy)) {
     if (policyPath) return { ok: false, blocked: true, issue, reason: 'policy_missing' };
     return { ok: true, blocked: false, issue, reason: null };

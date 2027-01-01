@@ -5,13 +5,13 @@ description: 'Safely sync local BMad ticket title/body to GitHub Issue content w
 
 # Story Sync Content：本地 title/body → GitHub Issue 的单向安全同步
 
-本地 `_bmad-output/initiative-*` 工单树是事实源；本 skill 只把已发布工单的 title/body 安全同步到 Sofia GitHub Issues store。它不改变状态标签、assignee、父子关系或 blocked-by，也不替代 Story Sync 的 GitHub → 工单树状态回写。
+接纳前以 live GitHub Issue 与经校验的 proposal/决策为准；接纳后本地 `_bmad-output/initiative-*` 工单树继续作为规划内容工作副本。本 skill 只把已接纳且已映射工单的 title/body 安全同步到 Sofia GitHub Issues store，不改变状态标签、assignee、父子关系或 blocked-by，也不替代 Story Sync 的 GitHub → 工单树状态回写；未接纳候选或缺少 live Issue 的草稿不得写回或伪装为正式工单。
 
 ## 前置核对
 
 - 上游 Sofia GitHub store 只有 `gh issue edit --body-file` 写回能力，没有安全正文更新或冲突检测接口。因此本动作通过 `tickets.py body` 取目标 title/body，再与远端和上次同步基线比较；不得复制或改写正文格式。
 - 仓库边界由 `bmad-gh-story-context` 的共享解析器给出 `issueRepo` 与 `codeRepo`：issue 读取、写回和冲突检测只针对 `issueRepo`；`codeRepo` 只用于确认当前代码仓库与报告上下文。当 store repo 指向其他 GitHub 仓库时，所有 `gh issue` 调用都带 `-R <issueRepo>`，并拒绝与本地 `remote` 不匹配的工单；已发布工单缺少 `remote` 时返回 `remote_missing`，指向其他仓库时返回 `remote_repo_mismatch`。
-- 仅处理已发布工单（存在 `tracker_id`）。未发布工单在批量范围中报告为 `skipped/unpublished`。
+- 仅处理已接纳工单（同时存在 `tracker_id` 与匹配 `issueRepo` 的 live `remote`）。未接纳或缺失 live Issue 的工单在批量范围中报告为 `skipped/unadmitted` 或错误，绝不补建 Issue。
 
 ## 执行步骤
 
@@ -29,7 +29,7 @@ description: 'Safely sync local BMad ticket title/body to GitHub Issue content w
    - `update`：本地相对基线变化且远端仍等于基线，可按同一计划写回；
    - `noop`：本地与远端一致，仅按需记录基线；
    - `conflict`：出现 `remote_edited`、`both_changed`、`baseline_missing` 或 `external_feedback_source_isolated` 时停止，展示冲突并请用户人工合并后重新运行；已接纳外部反馈的原始 issue 默认保持来源记录，只有维护者显式使用 `--allow-external-update` 才允许人工写回；
-   - `skipped`/`error`：未发布工单跳过，缺失 Issue 等错误不会被静默当成成功。
+   - `skipped`/`error`：未接纳工单跳过，缺失 Issue、remote 不匹配等错误不会被静默当成成功。
 4. 确认无冲突后执行写回：
 
    ```bash

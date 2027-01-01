@@ -317,8 +317,8 @@ function validateAnalysisInput(input) {
     schemaVersion: input.schema_version ?? FEEDBACK_PROPOSAL_SCHEMA_VERSION,
   });
   errors.push(...identity.errors.map((item) => ({ ...item, code: 'invalid_context' })));
-  if ((analysis.model_role ?? FEEDBACK_PROPOSAL_ROLE) !== FEEDBACK_PROPOSAL_ROLE) {
-    add('analysis.model_role', `must be ${FEEDBACK_PROPOSAL_ROLE}`);
+  if (!['feedback_analysis', 'triage'].includes(analysis.model_role ?? FEEDBACK_PROPOSAL_ROLE)) {
+    add('analysis.model_role', 'must be feedback_analysis or triage');
   }
   if (typeof analysis.api_key_env !== 'string' || !ENV_NAME_RE.test(analysis.api_key_env)) {
     add('analysis.api_key_env', 'analysis api_key_env must be an uppercase environment name');

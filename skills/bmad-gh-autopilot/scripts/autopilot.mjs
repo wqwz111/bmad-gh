@@ -72,6 +72,24 @@ async function loadSharedFeedbackCore() {
 
 const sharedFeedback = await loadSharedFeedbackCore();
 
+async function loadSharedFeedbackProposal() {
+  for (const specifier of [
+    './feedback-proposal.mjs',
+    '../../bmad-gh-feedback-intake/scripts/feedback-proposal.mjs',
+  ]) {
+    try {
+      return await import(specifier);
+    } catch (error) {
+      if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+    }
+  }
+  throw new Error(
+    'feedback-proposal.mjs was not found beside the Autopilot script or in the shared feedback skill.',
+  );
+}
+
+const sharedFeedbackProposal = await loadSharedFeedbackProposal();
+
 async function loadSharedFeedbackAcceptance() {
   for (const specifier of [
     './feedback-acceptance.mjs',
@@ -90,7 +108,23 @@ async function loadSharedFeedbackAcceptance() {
 
 const sharedFeedbackAcceptance = await loadSharedFeedbackAcceptance();
 
-const DEFAULT_POLICY_PATH = '_bmad/custom/gh-autopilot.toml';
+async function loadLocalModule(name) {
+  for (const specifier of [`./${name}`, `../../bmad-gh-autopilot/scripts/${name}`]) {
+    try {
+      return await import(specifier);
+    } catch (error) {
+      if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+    }
+  }
+  throw new Error(`${name} was not found beside the Autopilot script.`);
+}
+
+const intakeCore = await loadLocalModule('intake-core.mjs');
+const intakeReducer = await loadLocalModule('intake-reducer.mjs');
+const intakeMigrate = await loadLocalModule('intake-migrate.mjs');
+
+const DEFAULT_POLICY_PATH = '_bmad/custom/gh-intake.toml';
+const LEGACY_POLICY_PATH = '_bmad/custom/gh-autopilot.toml';
 const DEFAULT_STATUS_LABELS = sharedGithub.DEFAULT_STATUS_LABELS;
 const ROLES = ['triage', 'plan', 'implement', 'review'];
 const OPTIONAL_MODEL_ROLES = ['feedback_analysis'];
@@ -106,15 +140,15 @@ const CONSUMABLE_STATUSES = new Set([
   'blocked',
 ]);
 const COMMAND_USERS = new Set(['maintainers', 'collaborators', 'any']);
-const MODES = new Set(['observe', 'assist', 'auto']);
+const MODES = new Set(['off', 'observe', 'assist', 'auto']);
 const OUTSIDE_ACTIONS = new Set(['pause', 'fallback', 'run']);
 const EDIT_ACTIONS = new Set(['sync', 'warn', 'pause']);
-const INTAKE_MODES = new Set(['off', 'labeled', 'milestone', 'all']);
+const INTAKE_MODES = new Set(['off', 'observe', 'assist', 'auto']);
 const LEAF_ISSUE_TYPES = ['story', 'spike', 'bug'];
 const CONTAINER_ISSUE_TYPES = ['epic'];
 const ISSUE_TYPES = [...LEAF_ISSUE_TYPES, ...CONTAINER_ISSUE_TYPES];
 const TYPE_PRIORITY = ['bug', 'spike', 'story'];
-const TRIAGE_MODES = new Set(['off', 'opt_in']);
+const TRIAGE_MODES = new Set(['off', 'proposal', 'auto']);
 const AUTHOR_ASSOCIATIONS = new Set([
   'OWNER',
   'MEMBER',
@@ -131,17 +165,10 @@ const DEFAULT_TYPE_LABELS = {
   bug: ['bug'],
   epic: ['epic'],
 };
-const DEFAULT_TRIAGE_OPT_IN_LABELS = ['triage'];
 const DEFAULT_TRIAGE_AUTHOR_ASSOCIATIONS = ['OWNER', 'MEMBER'];
 const EFFORT_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'ultra', 'max']);
-const INTERNAL_PAUSED_LABEL = 'autopilot:paused';
-const INTERNAL_FAILED_LABEL = 'autopilot:failed';
-const INTERNAL_LABELS = new Set([
-  INTERNAL_PAUSED_LABEL,
-  INTERNAL_FAILED_LABEL,
-  'autopilot:approved',
-  'autopilot:retry',
-]);
+const CONTENT_DRIFT_ACTIONS = new Set(['record', 'hold', 'explicit_sync']);
+const HUMAN_GATE_REASONS = new Set(['external_feedback', 'high_risk', 'needs_clarification']);
 const KNOWN_AUTOPILOT_LOGINS = new Set(['github-actions', 'github-actions[bot]']);
 const TEA_REQUIRED_SKILLS = [
   'bmad-tea-test-design',
@@ -165,6 +192,7 @@ const TICKETS_MIRROR_KEYS = new Set([
   'after',
 ]);
 const NORMALIZED_INTAKE_OBJECTS = new WeakSet();
+const NORMALIZED_POLICY_OBJECTS = new WeakSet();
 const RESERVED_GITHUB_ENV_RE =
   /^(?:GH_TOKEN|GH_REPO|GH_HOST|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|AUTOPILOT_GITHUB_TOKEN|TICKET_ISSUE_TOKEN|TICKET_BRIDGE_TOKEN|TICKET_SYNC_DEPLOY_KEY|BMAD_GH_GIT_TOKEN|ACTIONS_)/i;
 const PREFLIGHT_FAILURE_KINDS = new Set(['dependency_install_failed']);
@@ -188,6 +216,9 @@ const CROSS_REPO_CODE_COMMANDS = new Set([
   'retry',
   'drop',
   'accept',
+  'admit',
+  'reject',
+  'clarify',
   'accept-feedback',
 ]);
 
@@ -745,9 +776,7 @@ function defaultPolicyObject() {
       enforce_type_labels: false,
       triage: {
         mode: 'off',
-        opt_in_labels: [...DEFAULT_TRIAGE_OPT_IN_LABELS],
         author_associations: [...DEFAULT_TRIAGE_AUTHOR_ASSOCIATIONS],
-        rules: [],
       },
     },
     consume: {
@@ -775,7 +804,15 @@ function defaultPolicyObject() {
         '.github/workflows/bmad-gh-autopilot.yml',
         '.github/scripts/bmad-gh-autopilot.mjs',
         '.github/scripts/github-core.mjs',
+        '.github/scripts/intake-core.mjs',
+        '.github/scripts/intake-reducer.mjs',
+        '.github/scripts/intake-migrate.mjs',
+        '.github/scripts/triage-pipeline.mjs',
         '.github/scripts/feedback-core.mjs',
+        '.github/scripts/feedback-proposal.mjs',
+        '.github/scripts/feedback-analysis.mjs',
+        '.github/scripts/feedback-pipeline.mjs',
+        '.github/scripts/feedback-acceptance.mjs',
         '**/*.pem',
         '**/*.key',
       ],
@@ -903,7 +940,7 @@ function validateRepoRelativePattern(pattern) {
   return !normalized.split('/').includes('..');
 }
 
-function validatePolicy(raw) {
+function validateInternalPolicy(raw) {
   if (!isObject(raw)) {
     throw new PolicyError('策略校验失败 / policy validation failed: root must be a TOML table');
   }
@@ -968,15 +1005,13 @@ function validatePolicy(raw) {
     if (normalizedIntakeInput) allowedKeys.push('enforce_type_labels');
     checkKeys(intakeRaw, allowedKeys, 'intake');
   }
-  const intakeMode = isObject(intakeRaw) ? (intakeRaw.mode ?? 'labeled') : 'labeled';
+  const intakeMode = isObject(intakeRaw) ? (intakeRaw.mode ?? 'observe') : 'observe';
   if (!INTAKE_MODES.has(intakeMode))
-    add('intake.mode', 'must be one of off, labeled, milestone, all');
+    add('intake.mode', 'must be one of off, observe, assist, auto');
   const requireLabels =
     isObject(intakeRaw) && intakeRaw.require_labels !== undefined
       ? stringArray(intakeRaw.require_labels, 'intake.require_labels')
-      : intakeMode === 'labeled'
-        ? ['story']
-        : [];
+      : [];
   const issueEdit = isObject(intakeRaw) ? (intakeRaw.issue_edit ?? 'warn') : 'warn';
   if (!EDIT_ACTIONS.has(issueEdit)) add('intake.issue_edit', 'must be one of sync, warn, pause');
 
@@ -1012,7 +1047,7 @@ function validatePolicy(raw) {
   for (const type of ISSUE_TYPES) {
     for (const alias of typeLabels[type]) {
       const key = alias.toLowerCase();
-      if (INTERNAL_LABELS.has(key)) {
+      if (intakeCore.isRetiredInternalLabel(alias)) {
         add(
           `intake.type_labels.${type}`,
           `label ${JSON.stringify(alias)} cannot be an internal label`,
@@ -1038,27 +1073,17 @@ function validatePolicy(raw) {
 
   const triageDefaults = defaultPolicyObject().intake.triage;
   const triage = {
-    mode: triageDefaults.mode,
-    opt_in_labels: [...triageDefaults.opt_in_labels],
+    mode: 'off',
     author_associations: [...triageDefaults.author_associations],
-    rules: [],
   };
   const triageRaw = isObject(intakeRaw) ? intakeRaw.triage : undefined;
   if (triageRaw !== undefined) {
     if (!isObject(triageRaw)) {
       add('intake.triage', 'must be a table');
     } else {
-      checkKeys(
-        triageRaw,
-        ['mode', 'opt_in_labels', 'author_associations', 'rules'],
-        'intake.triage',
-      );
-      triage.mode = triageRaw.mode ?? 'off';
-      if (!TRIAGE_MODES.has(triage.mode)) {
-        add('intake.triage.mode', 'must be one of off, opt_in');
-      }
-      if (triageRaw.opt_in_labels !== undefined) {
-        triage.opt_in_labels = stringArray(triageRaw.opt_in_labels, 'intake.triage.opt_in_labels');
+      checkKeys(triageRaw, ['mode', 'author_associations'], 'intake.triage');
+      if (triageRaw.mode !== undefined && triageRaw.mode !== 'off') {
+        add('intake.triage.mode', 'internal triage mode must be off');
       }
       if (triageRaw.author_associations !== undefined) {
         const rawAssociations = stringArray(
@@ -1079,89 +1104,6 @@ function validatePolicy(raw) {
         }
         triage.author_associations = associations;
       }
-      if (triage.mode === 'opt_in') {
-        if (intakeMode !== 'labeled') {
-          add('intake.triage.mode', 'requires intake.mode = "labeled" when mode = "opt_in"');
-        }
-        if (!enforceTypeLabels) {
-          add('intake.type_labels', 'is required when intake.triage.mode = "opt_in"');
-        }
-        if (triage.opt_in_labels.length === 0) {
-          add(
-            'intake.triage.opt_in_labels',
-            'must contain at least one label when mode = "opt_in"',
-          );
-        }
-        if (triage.author_associations.length === 0) {
-          add(
-            'intake.triage.author_associations',
-            'must contain at least one association when mode = "opt_in"',
-          );
-        }
-      }
-      for (const label of triage.opt_in_labels) {
-        if (INTERNAL_LABELS.has(label.toLowerCase())) {
-          add(
-            'intake.triage.opt_in_labels',
-            `label ${JSON.stringify(label)} cannot be an internal label`,
-          );
-        }
-        if (defaultStatusLabelNames.has(label.toLowerCase())) {
-          add(
-            'intake.triage.opt_in_labels',
-            `label ${JSON.stringify(label)} cannot overlap ticket status label`,
-          );
-        }
-        if (typeAliasOwners.has(label.toLowerCase())) {
-          add(
-            'intake.triage.opt_in_labels',
-            `label ${JSON.stringify(label)} overlaps intake.type_labels`,
-          );
-        }
-      }
-      const rulesRaw = triageRaw.rules ?? [];
-      if (!Array.isArray(rulesRaw)) {
-        add('intake.triage.rules', 'must be an array of tables');
-      } else {
-        for (let index = 0; index < rulesRaw.length; index++) {
-          const ruleRaw = rulesRaw[index];
-          const path = `intake.triage.rules[${index}]`;
-          if (!isObject(ruleRaw)) {
-            add(path, 'must be a table');
-            continue;
-          }
-          checkKeys(ruleRaw, ['type', 'title_contains', 'body_contains'], path);
-          const type = ruleRaw.type;
-          if (!ISSUE_TYPES.includes(type)) {
-            add(`${path}.type`, `must be one of ${ISSUE_TYPES.join(', ')}`);
-          }
-          const titleContains =
-            ruleRaw.title_contains === undefined
-              ? []
-              : stringArray(ruleRaw.title_contains, `${path}.title_contains`);
-          const bodyContains =
-            ruleRaw.body_contains === undefined
-              ? []
-              : stringArray(ruleRaw.body_contains, `${path}.body_contains`);
-          if (titleContains.length === 0 && bodyContains.length === 0) {
-            add(
-              `${path}.title_contains`,
-              'must set at least one non-empty title_contains or body_contains keyword',
-            );
-            continue;
-          }
-          if (ISSUE_TYPES.includes(type)) {
-            triage.rules.push({
-              type,
-              ...(titleContains.length ? { title_contains: titleContains } : {}),
-              ...(bodyContains.length ? { body_contains: bodyContains } : {}),
-            });
-          }
-        }
-      }
-      if (triage.mode === 'opt_in' && Array.isArray(rulesRaw) && triage.rules.length === 0) {
-        add('intake.triage.rules', 'must contain at least one rule when mode = "opt_in"');
-      }
     }
   }
 
@@ -1177,12 +1119,9 @@ function validatePolicy(raw) {
   }
   if (externalFeedback.enabled) {
     const feedbackStatusValues = Object.entries(externalFeedback.status_labels);
-    const triageOptInNames = new Set(
-      (triage.opt_in_labels ?? []).map((label) => String(label).toLowerCase()),
-    );
     for (const [state, label] of feedbackStatusValues) {
       const key = String(label).toLowerCase();
-      if (INTERNAL_LABELS.has(key)) {
+      if (intakeCore.isRetiredInternalLabel(label)) {
         add(
           `external_feedback.status_labels.${state}`,
           `label ${JSON.stringify(label)} cannot be an internal label`,
@@ -1198,12 +1137,6 @@ function validatePolicy(raw) {
         add(
           `external_feedback.status_labels.${state}`,
           `label ${JSON.stringify(label)} overlaps intake.type_labels`,
-        );
-      }
-      if (triageOptInNames.has(key)) {
-        add(
-          `external_feedback.status_labels.${state}`,
-          `label ${JSON.stringify(label)} overlaps intake.triage.opt_in_labels`,
         );
       }
     }
@@ -1738,13 +1671,416 @@ function validatePolicy(raw) {
   };
 }
 
+function clonePolicyValue(value) {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+
+function preparePolicyV2(raw, options = {}) {
+  const shapeErrors = [];
+  if (!isObject(raw)) {
+    return { shapeErrors: ['policy: root must be a TOML table'] };
+  }
+  const sourceVersion = raw.version ?? 1;
+  const compatibility = { source_version: sourceVersion, warnings: [] };
+  let v2;
+  if (sourceVersion === 1) {
+    if (raw.mode !== undefined && !['observe', 'assist', 'auto'].includes(raw.mode)) {
+      shapeErrors.push('mode: must be one of observe, assist, auto');
+    }
+    if (
+      isObject(raw.intake) &&
+      raw.intake.mode !== undefined &&
+      !['off', 'labeled', 'milestone', 'all'].includes(raw.intake.mode)
+    ) {
+      shapeErrors.push('intake.mode: must be one of off, labeled, milestone, all');
+    }
+    const allowedV1Keys = [
+      'version',
+      'enabled',
+      'mode',
+      'timezone',
+      'intake',
+      'consume',
+      'models',
+      'schedule',
+      'external_feedback',
+    ];
+    for (const key of Object.keys(raw)) {
+      if (!allowedV1Keys.includes(key)) {
+        shapeErrors.push(`policy.${key}: unknown key (未知字段)`);
+      }
+    }
+    if (isObject(raw.intake)) {
+      for (const key of Object.keys(raw.intake)) {
+        if (!['mode', 'require_labels', 'issue_edit', 'type_labels', 'triage'].includes(key)) {
+          shapeErrors.push(`intake.${key}: unknown key (未知字段)`);
+        }
+      }
+    }
+    const migrated = intakeCore.migratePolicyV1ToV2(raw, {
+      triageModelProfile: options.triageModelProfile,
+      enableProposal: options.enableProposal,
+    });
+    v2 = migrated.policy;
+    compatibility.warnings = migrated.warnings;
+    compatibility.legacy_policy = true;
+    compatibility.warnings = [
+      ...compatibility.warnings,
+      'loaded legacy v1 policy; migrate to version 2 _bmad/custom/gh-intake.toml',
+    ];
+    if (options.strict) {
+      shapeErrors.push('policy.version: strict validation requires version 2 (gh-intake.toml)');
+    }
+  } else if (sourceVersion === 2) {
+    const shape = intakeCore.normalizePolicyV2Shape(raw);
+    shapeErrors.push(...shape.errors);
+    v2 = clonePolicyValue(raw);
+  } else {
+    return {
+      shapeErrors: ['policy.version: must be integer 1 or 2'],
+      compatibility,
+    };
+  }
+  if (!isObject(v2)) return { shapeErrors, compatibility };
+  if (!isObject(v2.intake)) {
+    shapeErrors.push('intake: is required and must be a table');
+    v2.intake = {};
+  }
+  if (!isObject(v2.consume)) {
+    shapeErrors.push('consume: is required and must be a table');
+    v2.consume = {};
+  }
+  const intake = v2.intake;
+  if (!INTAKE_MODES.has(intake.mode ?? 'observe')) {
+    shapeErrors.push('intake.mode: must be one of off, observe, assist, auto');
+  }
+  const intakeMode = INTAKE_MODES.has(intake.mode) ? intake.mode : 'observe';
+  if (intake.admission !== 'issue_first') {
+    shapeErrors.push('intake.admission: must be "issue_first"');
+  }
+  const defaultTarget = intake.default_target ?? 'backlog';
+  if (typeof defaultTarget !== 'string' || !defaultTarget.trim()) {
+    shapeErrors.push('intake.default_target: must be a non-empty string');
+  }
+  const contentDrift = intake.content_drift ?? 'hold';
+  if (!CONTENT_DRIFT_ACTIONS.has(contentDrift)) {
+    shapeErrors.push('intake.content_drift: must be one of record, hold, explicit_sync');
+  }
+  const typeLabels = isObject(intake.type_labels)
+    ? clonePolicyValue(intake.type_labels)
+    : {
+        story: ['story', 'type:story'],
+        spike: ['spike', 'type:spike'],
+        bug: ['bug', 'type:bug'],
+        epic: ['epic', 'type:epic'],
+      };
+  const triageRaw = isObject(intake.triage) ? intake.triage : {};
+  if (triageRaw.rules !== undefined) {
+    shapeErrors.push('intake.triage.rules: unknown key (keyword triage has been removed)');
+  }
+  const triageMode = triageRaw.mode ?? 'off';
+  if (!TRIAGE_MODES.has(triageMode)) {
+    shapeErrors.push('intake.triage.mode: must be one of off, proposal, auto');
+  }
+  const triageAuthorAssociations = Array.isArray(triageRaw.author_associations)
+    ? triageRaw.author_associations.map((value) => String(value).toUpperCase())
+    : [...DEFAULT_TRIAGE_AUTHOR_ASSOCIATIONS];
+  for (const association of triageAuthorAssociations) {
+    if (!AUTHOR_ASSOCIATIONS.has(association)) {
+      shapeErrors.push(`intake.triage.author_associations: unsupported value ${association}`);
+    }
+  }
+  const requireHumanFor = Array.isArray(triageRaw.require_human_for)
+    ? triageRaw.require_human_for
+    : ['external_feedback', 'high_risk', 'needs_clarification'];
+  for (const reason of requireHumanFor) {
+    if (!HUMAN_GATE_REASONS.has(reason)) {
+      shapeErrors.push(`intake.triage.require_human_for: unsupported value ${reason}`);
+    }
+  }
+  if (triageRaw.model_profile !== undefined) {
+    if (typeof triageRaw.model_profile !== 'string' || !triageRaw.model_profile.trim()) {
+      shapeErrors.push('intake.triage.model_profile: must name a model profile');
+    }
+  }
+  const controlRaw = isObject(intake.control) ? intake.control : {};
+  const commandUsers = controlRaw.command_users ?? v2.consume.command_users ?? 'maintainers';
+  if (!COMMAND_USERS.has(commandUsers)) {
+    shapeErrors.push(
+      'intake.control.command_users: must be one of maintainers, collaborators, any',
+    );
+  }
+  const humanGateLabels = Array.isArray(controlRaw.human_gate_labels)
+    ? controlRaw.human_gate_labels
+    : ['needs-human'];
+  const leaseTtl = controlRaw.lease_ttl_minutes ?? v2.consume.lease_ttl_minutes ?? 180;
+  if (!Number.isInteger(leaseTtl) || leaseTtl <= 0) {
+    shapeErrors.push('intake.control.lease_ttl_minutes: must be a positive integer');
+  }
+  const legacyBackfill = intake.legacy_backfill ?? 'closed';
+  if (!['open', 'closed'].includes(legacyBackfill)) {
+    shapeErrors.push('intake.legacy_backfill: must be open or closed');
+  }
+  const externalFeedbackRaw = isObject(intake.external_feedback)
+    ? clonePolicyValue(intake.external_feedback)
+    : { enabled: false };
+  const requireHumanAcceptance = externalFeedbackRaw.require_human_acceptance ?? true;
+  const autoAcceptLowRisk =
+    externalFeedbackRaw.auto_accept_low_risk === true ||
+    externalFeedbackRaw.require_human_acceptance === false;
+  if (typeof requireHumanAcceptance !== 'boolean') {
+    shapeErrors.push('intake.external_feedback.require_human_acceptance: must be a boolean');
+  }
+  if (
+    typeof externalFeedbackRaw.auto_accept_low_risk !== 'undefined' &&
+    typeof externalFeedbackRaw.auto_accept_low_risk !== 'boolean'
+  ) {
+    shapeErrors.push('intake.external_feedback.auto_accept_low_risk: must be a boolean');
+  }
+  const feedbackForValidation = clonePolicyValue(externalFeedbackRaw) ?? { enabled: false };
+  delete feedbackForValidation.require_human_acceptance;
+  delete feedbackForValidation.auto_accept_low_risk;
+  const consumeMode = v2.consume.mode ?? 'observe';
+  if (!MODES.has(consumeMode)) {
+    shapeErrors.push('consume.mode: must be one of off, observe, assist, auto');
+  }
+  const consumeForInternal = clonePolicyValue(v2.consume) ?? {};
+  delete consumeForInternal.mode;
+  consumeForInternal.command_users = commandUsers;
+  consumeForInternal.lease_ttl_minutes = leaseTtl;
+
+  const retiredLabelChecks = [
+    ...Object.entries(typeLabels).flatMap(([type, aliases]) =>
+      (Array.isArray(aliases) ? aliases : []).map((label) => [`intake.type_labels.${type}`, label]),
+    ),
+    ...humanGateLabels.map((label) => ['intake.control.human_gate_labels', label]),
+    ...(consumeForInternal.exclude_labels ?? []).map((label) => ['consume.exclude_labels', label]),
+    ...(consumeForInternal.scope_labels ?? []).map((label) => ['consume.scope_labels', label]),
+    ...Object.entries(feedbackForValidation.status_labels ?? {}).map(([state, label]) => [
+      `intake.external_feedback.status_labels.${state}`,
+      label,
+    ]),
+  ];
+  for (const [path, label] of retiredLabelChecks) {
+    if (intakeCore.isRetiredInternalLabel(label)) {
+      shapeErrors.push(
+        `${path}: retired internal label ${JSON.stringify(label)} is forbidden; use comment control events and public gate labels`,
+      );
+    }
+  }
+
+  const internalRaw = {
+    version: 1,
+    enabled: v2.enabled,
+    mode: consumeMode === 'off' ? 'observe' : consumeMode,
+    timezone: v2.timezone,
+    intake: {
+      mode: intakeMode,
+      require_labels: [],
+      issue_edit:
+        contentDrift === 'explicit_sync' ? 'sync' : contentDrift === 'hold' ? 'pause' : 'warn',
+      type_labels: typeLabels,
+      triage: {
+        mode: 'off',
+        author_associations: triageAuthorAssociations,
+      },
+    },
+    consume: consumeForInternal,
+    models: clonePolicyValue(v2.models),
+    schedule: clonePolicyValue(v2.schedule),
+    external_feedback: feedbackForValidation,
+  };
+  return {
+    shapeErrors,
+    compatibility,
+    v2,
+    internalRaw,
+    meta: {
+      intakeMode,
+      consumeMode,
+      defaultTarget,
+      contentDrift,
+      triageMode,
+      triageModelProfile: triageRaw.model_profile ?? null,
+      triageAuthorAssociations,
+      requireHumanFor,
+      commandUsers,
+      humanGateLabels,
+      leaseTtl,
+      legacyBackfill,
+      externalFeedbackRaw,
+      requireHumanAcceptance,
+      autoAcceptLowRisk,
+    },
+  };
+}
+
+function validatePolicy(raw, options = {}) {
+  if (
+    isObject(raw) &&
+    (NORMALIZED_POLICY_OBJECTS.has(raw) ||
+      (raw.version === 2 &&
+        raw.intake?.admission === 'issue_first' &&
+        isObject(raw.intake?.control) &&
+        raw.consume?.mode &&
+        raw.compatibility &&
+        raw.intake?.require_labels !== undefined &&
+        raw.consume?.lease_ttl_minutes !== undefined))
+  ) {
+    const normalized = clonePolicyValue(raw);
+    NORMALIZED_POLICY_OBJECTS.add(normalized);
+    return normalized;
+  }
+  const prepared = preparePolicyV2(raw, options);
+  const issues = [...(prepared.shapeErrors ?? [])];
+  let internalPolicy = null;
+  if (prepared.internalRaw) {
+    try {
+      internalPolicy = validateInternalPolicy(prepared.internalRaw);
+    } catch (error) {
+      if (!(error instanceof PolicyError)) throw error;
+      issues.push(...(error.issues?.length ? error.issues : [error.message]));
+    }
+  }
+  if (!internalPolicy) {
+    const header = `策略校验失败 / policy validation failed (${issues.length} issue${issues.length === 1 ? '' : 's'}):`;
+    throw new PolicyError([header, ...issues.map((issue) => `- ${issue}`)].join('\n'), issues);
+  }
+  const meta = prepared.meta;
+  const models = internalPolicy.models;
+  let triageProfile = meta.triageModelProfile;
+  let triageSelectedBy = meta.triageModelProfile ? 'model_profile' : 'role';
+  if (!triageProfile) {
+    triageProfile = models.roles.triage ?? null;
+    triageSelectedBy = 'role';
+  }
+  if (meta.triageMode !== 'off') {
+    if (!triageProfile) {
+      issues.push(
+        'intake.triage.model_profile: triage mode requires a model profile or models.roles.triage',
+      );
+    } else if (!Object.hasOwn(models.profiles, triageProfile)) {
+      issues.push(
+        `intake.triage.model_profile: references missing profile ${JSON.stringify(triageProfile)}`,
+      );
+    } else {
+      const selected = models.profiles[triageProfile];
+      const triageKey =
+        selected.api_key_env ?? (selected.provider === 'openai' ? 'OPENAI_API_KEY' : null);
+      if (!triageKey) {
+        issues.push('intake.triage.model_profile: selected triage profile must define api_key_env');
+      } else {
+        const consumeRoles = ['plan', 'implement', 'review'];
+        const overlapping = consumeRoles.find((role) => {
+          const profile = models.profiles[models.roles[role]];
+          const key =
+            profile?.api_key_env ?? (profile?.provider === 'openai' ? 'OPENAI_API_KEY' : null);
+          return key === triageKey;
+        });
+        if (overlapping) {
+          issues.push(
+            `intake.triage.model_profile: api_key_env ${triageKey} must be separate from consume role ${overlapping}`,
+          );
+        }
+      }
+    }
+  }
+  const statusLabelNames = new Set(
+    Object.values(DEFAULT_STATUS_LABELS).map((label) => String(label).toLowerCase()),
+  );
+  for (const label of meta.humanGateLabels) {
+    const key = String(label).toLowerCase();
+    if (statusLabelNames.has(key)) {
+      issues.push(
+        `intake.control.human_gate_labels: ${JSON.stringify(label)} cannot overlap ticket status label`,
+      );
+    }
+    if (
+      Object.values(prepared.v2?.intake?.type_labels ?? {})
+        .flat()
+        .some((item) => String(item).toLowerCase() === key)
+    ) {
+      issues.push(
+        `intake.control.human_gate_labels: ${JSON.stringify(label)} overlaps intake.type_labels`,
+      );
+    }
+  }
+  if (issues.length > 0) {
+    const header = `策略校验失败 / policy validation failed (${issues.length} issue${issues.length === 1 ? '' : 's'}):`;
+    throw new PolicyError([header, ...issues.map((issue) => `- ${issue}`)].join('\n'), issues);
+  }
+  const externalFeedback = {
+    ...internalPolicy.external_feedback,
+    require_human_acceptance: meta.requireHumanAcceptance,
+    auto_accept_low_risk: meta.autoAcceptLowRisk,
+  };
+  const normalized = {
+    version: 2,
+    enabled: internalPolicy.enabled,
+    mode: meta.consumeMode,
+    timezone: internalPolicy.timezone,
+    intake: {
+      ...internalPolicy.intake,
+      mode: meta.intakeMode,
+      admission: 'issue_first',
+      default_target: meta.defaultTarget,
+      content_drift: meta.contentDrift,
+      require_labels: [],
+      issue_edit:
+        meta.contentDrift === 'explicit_sync'
+          ? 'sync'
+          : meta.contentDrift === 'hold'
+            ? 'pause'
+            : 'warn',
+      enforce_type_labels: true,
+      triage: {
+        mode: meta.triageMode,
+        ...(meta.triageModelProfile ? { model_profile: meta.triageModelProfile } : {}),
+        author_associations: meta.triageAuthorAssociations,
+        require_human_for: meta.requireHumanFor,
+        selected_profile: meta.triageMode === 'off' ? null : triageProfile,
+        selected_by: meta.triageMode === 'off' ? null : triageSelectedBy,
+      },
+      control: {
+        command_users: meta.commandUsers,
+        human_gate_labels: [...meta.humanGateLabels],
+        lease_ttl_minutes: meta.leaseTtl,
+      },
+      legacy_backfill: meta.legacyBackfill,
+    },
+    consume: {
+      ...internalPolicy.consume,
+      mode: meta.consumeMode,
+      lease_ttl_minutes: meta.leaseTtl,
+      command_users: meta.commandUsers,
+    },
+    external_feedback: externalFeedback,
+    models: internalPolicy.models,
+    schedule: internalPolicy.schedule,
+    compatibility: prepared.compatibility,
+  };
+  NORMALIZED_POLICY_OBJECTS.add(normalized);
+  return normalized;
+}
+
 function loadPolicy(policyPath, options = {}) {
   const projectRoot = resolve(options.projectRoot ?? process.cwd());
-  const path = isAbsolute(policyPath)
+  let path = isAbsolute(policyPath)
     ? policyPath
     : resolve(options.absoluteBase ?? projectRoot, policyPath);
+  const fallbackWarnings = [];
   if (!existsSync(path)) {
-    throw new PolicyError(`策略文件不存在 / policy file not found: ${path}`);
+    const legacyCandidate = isAbsolute(policyPath)
+      ? join(dirname(path), basename(LEGACY_POLICY_PATH))
+      : resolve(options.absoluteBase ?? projectRoot, LEGACY_POLICY_PATH);
+    if (basename(path) === basename(DEFAULT_POLICY_PATH) && existsSync(legacyCandidate)) {
+      path = legacyCandidate;
+      fallbackWarnings.push(
+        'gh-intake.toml is missing; loaded legacy gh-autopilot.toml in compatibility mode. Run migrate to create _bmad/custom/gh-intake.toml.',
+      );
+    } else {
+      throw new PolicyError(`策略文件不存在 / policy file not found: ${path}`);
+    }
   }
   let raw;
   try {
@@ -1753,8 +2089,32 @@ function loadPolicy(policyPath, options = {}) {
     if (error instanceof PolicyError) throw error;
     throw new PolicyError(`策略 TOML 解析失败 / policy TOML parse failed: ${error.message}`);
   }
-  const policy = validatePolicy(raw);
-  return { policy, hash: computePolicyHash(policy), raw, path, projectRoot };
+  const policy = validatePolicy(raw, {
+    strict: options.strict === true,
+    triageModelProfile: options.triageModelProfile,
+    enableProposal: options.enableProposal,
+  });
+  const compatibility = {
+    ...(policy.compatibility ?? { source_version: raw.version ?? 1, warnings: [] }),
+    warnings: [...(policy.compatibility?.warnings ?? []), ...fallbackWarnings],
+  };
+  if (
+    basename(path) === basename(LEGACY_POLICY_PATH) &&
+    !compatibility.warnings.some((warning) => warning.includes('gh-intake.toml'))
+  ) {
+    compatibility.warnings.push(
+      'legacy gh-autopilot.toml path is deprecated; migrate to _bmad/custom/gh-intake.toml',
+    );
+  }
+  policy.compatibility = compatibility;
+  return {
+    policy,
+    hash: computePolicyHash(policy),
+    raw,
+    path,
+    projectRoot,
+    compatibility,
+  };
 }
 
 // --- Time zones and schedules --------------------------------------------
@@ -2084,7 +2444,8 @@ function buildCodexInvocation({
 
 // --- Commands, audit markers, and policy helpers -------------------------
 
-const MARKER_PREFIX = '<!-- bmad-gh-autopilot:';
+const MARKER_PREFIX = intakeCore.INTAKE_MARKER_PREFIX;
+const LEGACY_MARKER_PREFIX = intakeCore.LEGACY_AUTOPILOT_MARKER_PREFIX;
 
 function serializeAutopilotMarker(data) {
   return JSON.stringify(data)
@@ -2098,10 +2459,13 @@ function leadingAutopilotMarkers(body) {
   const markers = [];
   while (true) {
     rest = rest.replace(/^\s+/, '');
-    if (!rest.startsWith(MARKER_PREFIX)) break;
-    let cursor = MARKER_PREFIX.length;
+    let prefixLength = 0;
+    if (rest.startsWith(MARKER_PREFIX)) prefixLength = MARKER_PREFIX.length;
+    else if (rest.startsWith(LEGACY_MARKER_PREFIX)) prefixLength = LEGACY_MARKER_PREFIX.length;
+    else break;
+    let cursor = prefixLength;
     while (cursor < rest.length && /[a-z-]/.test(rest[cursor])) cursor++;
-    const kind = rest.slice(MARKER_PREFIX.length, cursor);
+    const kind = rest.slice(prefixLength, cursor);
     if (!kind) break;
     while (cursor < rest.length && /\s/.test(rest[cursor])) cursor++;
     if (rest[cursor] !== '{') break;
@@ -2152,7 +2516,7 @@ function parseBmadCommand(body) {
     .find(Boolean);
   if (!firstLine) return null;
   const match = firstLine.match(
-    /^\/bmad\s+(status|run|pause|resume|retry|drop|accept-feedback|accept|model)(?:\s+(\S+))?\s*$/,
+    /^\/bmad\s+(status|run|pause|resume|retry|drop|accept-feedback|accept|admit|reject|clarify|model)(?:\s+(\S+))?\s*$/,
   );
   if (!match) return null;
   if (match[1] === 'model' && !match[2]) return null;
@@ -2191,6 +2555,15 @@ function readAutopilotMarkers(comments = [], options = {}) {
     triage: [],
     audits: [],
     feedback: [],
+    failures: [],
+    proposals: [],
+    pauses: [],
+    resumes: [],
+    legacyConversions: [],
+    contentDrifts: [],
+    closeConflicts: [],
+    admits: [],
+    decisions: [],
   };
   for (const comment of comments ?? []) {
     const body = typeof comment?.body === 'string' ? comment.body : '';
@@ -2199,15 +2572,19 @@ function readAutopilotMarkers(comments = [], options = {}) {
     if (!trustedAuthor) continue;
     for (const { kind, data } of leadingAutopilotMarkers(body)) {
       const sourceCommentId = data.comment_id ?? null;
-      const binding = { approved: 'run', retry: 'retry', accepted: 'accept', model: 'model' }[kind];
-      if (binding || kind === 'command') {
+      const binding = { approved: 'run', retry: 'retry', model: 'model' }[kind];
+      if (
+        (binding || kind === 'command' || (kind === 'accepted' && sourceCommentId)) &&
+        sourceCommentId
+      ) {
         const original = sourceCommentId ? commentsById.get(String(sourceCommentId)) : null;
         if (!original) continue;
         const originalCommand = parseBmadCommand(original.body);
         const authorized = isCommandAuthorized(original.authorAssociation ?? 'NONE', commandUsers);
         if (
           !authorized ||
-          (binding && originalCommand?.command !== binding) ||
+          ((binding || kind === 'accepted') &&
+            originalCommand?.command !== (binding ?? 'accept')) ||
           (kind === 'command' && originalCommand?.command !== data.command)
         ) {
           continue;
@@ -2238,13 +2615,23 @@ function readAutopilotMarkers(comments = [], options = {}) {
       else if (kind === 'meta') result.metas.push(entry);
       else if (kind === 'model') result.models.push(entry);
       else if (kind === 'command') result.commands.push(entry);
-      else if (kind === 'accepted') result.accepted.push(entry);
+      else if (kind === 'accepted' || kind === 'accept' || kind === 'feedback-accept')
+        result.accepted.push(entry);
       else if (kind === 'approved') result.approvals.push(entry);
       else if (kind === 'retry') result.retries.push(entry);
       else if (kind === 'ignored') result.ignored.push(entry);
       else if (kind === 'triage') result.triage.push(entry);
       else if (kind === 'audit') result.audits.push(entry);
       else if (kind === 'feedback') result.feedback.push(entry);
+      else if (kind === 'failure') result.failures.push(entry);
+      else if (kind === 'proposal') result.proposals.push(entry);
+      else if (kind === 'pause') result.pauses.push(entry);
+      else if (kind === 'resume') result.resumes.push(entry);
+      else if (kind === 'legacy_label_converted') result.legacyConversions.push(entry);
+      else if (kind === 'content-drift') result.contentDrifts.push(entry);
+      else if (kind === 'close-conflict') result.closeConflicts.push(entry);
+      else if (kind === 'admit') result.admits.push(entry);
+      else if (kind === 'decision') result.decisions.push(entry);
     }
   }
   return result;
@@ -2258,9 +2645,10 @@ function issueLabels(issue) {
 
 function hasExcludedAutopilotLabel(issue, policy) {
   const excluded = new Set(
-    [...INTERNAL_LABELS, ...(policy?.consume?.exclude_labels ?? [])].map((label) =>
-      String(label).toLowerCase(),
-    ),
+    [
+      ...(policy?.intake?.control?.human_gate_labels ?? []),
+      ...(policy?.consume?.exclude_labels ?? []),
+    ].map((label) => String(label).toLowerCase()),
   );
   return issueLabels(issue).some((label) => excluded.has(label.toLowerCase()));
 }
@@ -2298,43 +2686,6 @@ function resolveIssueType(issue, policy) {
   return { type: null, conflict: false, matched: [...matched] };
 }
 
-function matchTriageRules(issue, rules = []) {
-  const title = String(issue?.title ?? '').toLowerCase();
-  const body = String(issue?.body ?? '').toLowerCase();
-  const matched = [];
-  for (const rule of rules) {
-    const titleHit = (rule.title_contains ?? []).some((keyword) =>
-      title.includes(String(keyword).toLowerCase()),
-    );
-    const bodyHit = (rule.body_contains ?? []).some((keyword) =>
-      body.includes(String(keyword).toLowerCase()),
-    );
-    if (titleHit || bodyHit) matched.push(rule.type);
-  }
-  return matched;
-}
-
-function triageCommentText(type, label) {
-  const renderedType = inlineCodeText(type, 40, 'story');
-  const renderedLabel = inlineCodeText(label, 80, 'type');
-  if (type === 'epic') {
-    return [
-      '### 已识别为 Epic 容器',
-      '',
-      `这个 issue 已按仓库分诊规则识别为 ${renderedType}，Autopilot 将补充容器类型标签 ${renderedLabel}，但不会自动创建叶子工单。`,
-      '',
-      '请维护者使用 Sofia 将其拆分为 `story`、`spike` 或 `bug` 子工单。',
-    ].join('\n');
-  }
-  return [
-    '### 已识别类型标签',
-    '',
-    `这个 issue 已按仓库分诊规则识别为 ${renderedType}，Autopilot 将补充类型标签 ${renderedLabel} 并按该类型继续处理。`,
-    '',
-    '如果类型不准确，请维护者调整类型标签；已建立工单时还需同步更新对应工单类型（或移除工单后重新运行 intake）。Autopilot 不会覆盖人工设置的类型标签或 issue 正文。',
-  ].join('\n');
-}
-
 function feedbackMarkerText(statusLabel) {
   const renderedLabel = inlineCodeText(statusLabel, 80, 'feedback:new');
   return [
@@ -2346,29 +2697,115 @@ function feedbackMarkerText(statusLabel) {
 
 function shouldIntake(issue, policy, context = {}) {
   if (!issue || issue.state === 'CLOSED') return false;
-  if (policy.external_feedback?.enabled) {
-    if (context?.externalFeedback === true) return false;
-    if (
-      (context?.feedbackMarkers ?? []).some(
-        (marker) => marker?.external !== false && marker?.accepted !== true,
-      )
-    ) {
-      return false;
-    }
+  const labels = normalizedLabelSet(issue);
+  const hasFeedbackLabel = [...labels].some((label) => label.startsWith('feedback:'));
+  if (context?.externalFeedback === true || hasFeedbackLabel) {
+    return context?.externalAutoAccepted === true && (policy.intake.mode ?? policy.mode) === 'auto';
+  }
+  if (
+    (context?.feedbackMarkers ?? []).some(
+      (marker) => marker?.external !== false && marker?.accepted !== true,
+    )
+  ) {
+    return false;
   }
   const intake = policy.intake;
-  if (intake.mode === 'off') return false;
-  const labels = normalizedLabelSet(issue);
-  if (intake.require_labels.some((name) => !labels.has(name.toLowerCase()))) return false;
+  const mode = intake.mode ?? policy.mode;
+  if (mode === 'off') return false;
   const resolved = resolveIssueType(issue, policy);
   if (resolved.conflict || resolved.type === 'epic') return false;
-  if (intake.mode === 'all') return true;
-  if (intake.mode === 'milestone') return Boolean(issue.milestone);
   if (resolved.type) return true;
-  if (intake.enforce_type_labels) return false;
-  if (intake.triage?.mode === 'opt_in') return false;
-  if (intake.require_labels.length > 0) return true;
-  return issueLabels(issue).some((name) => !INTERNAL_LABELS.has(name.toLowerCase()));
+  if (context?.proposalAccepted === true) return true;
+  return (
+    context?.proposalValid === true && context?.proposalAutoAccepted === true && mode === 'auto'
+  );
+}
+
+function evaluateIntakeProposal({
+  issue,
+  comments,
+  policy,
+  issueRepo = '',
+  trustedLogins = [],
+  viewerLogin = null,
+}) {
+  const entries = sharedFeedbackProposal.parseFeedbackProposalMarkers(
+    comments ?? issue?.comments ?? [],
+    {
+      viewerLogin,
+      trustedLogins,
+      commandUsers: policy?.consume?.command_users ?? 'maintainers',
+      policy,
+      issue,
+      issueRepo,
+    },
+  );
+  const valid = (entries.entries ?? []).filter((entry) => entry.valid);
+  if (valid.length === 0) {
+    return { valid: false, reason: 'proposal_missing', proposal: null };
+  }
+  const proposals = valid.map((entry) => entry.proposal);
+  const uniqueHashes = new Set(proposals.map((proposal) => proposal.proposal_hash));
+  if (uniqueHashes.size !== 1) {
+    return { valid: false, reason: 'proposal_ambiguous', proposal: null };
+  }
+  const proposal = proposals[0];
+  if (!['story', 'spike', 'bug', 'epic'].includes(proposal.classification)) {
+    return { valid: false, reason: 'proposal_not_actionable', proposal };
+  }
+  const currentPolicyHash = computePolicyHash(policy);
+  const feedbackPolicyHash = policy?.external_feedback
+    ? sharedFeedbackProposal.hashFeedbackPolicy(policy.external_feedback)
+    : null;
+  if (
+    proposal.policy_hash &&
+    proposal.policy_hash !== currentPolicyHash &&
+    proposal.policy_hash !== feedbackPolicyHash
+  ) {
+    return { valid: false, reason: 'policy_changed', proposal };
+  }
+  if (
+    issueRepo &&
+    proposal.source_repo &&
+    !sharedFeedback.sameSourceRepo(proposal.source_repo, issueRepo)
+  ) {
+    return { valid: false, reason: 'source_repo_mismatch', proposal };
+  }
+  const labels = normalizedLabelSet(issue);
+  const externalFeedback =
+    labels.has('feedback:new') ||
+    labels.has('feedback:proposed') ||
+    labels.has('feedback:needs-clarification') ||
+    proposal.external === true;
+  const requireHumanFor = new Set(policy?.intake?.triage?.require_human_for ?? []);
+  let requiresHuman = policy?.intake?.triage?.mode !== 'auto';
+  if (proposal.classification === 'needs_clarification') requiresHuman = true;
+  if (proposal.hitl === true) requiresHuman = true;
+  if (proposal.risk?.level === 'high' && requireHumanFor.has('high_risk')) requiresHuman = true;
+  if (externalFeedback && requireHumanFor.has('external_feedback')) requiresHuman = true;
+  if (externalFeedback && policy?.external_feedback?.require_human_acceptance !== false) {
+    requiresHuman = true;
+  }
+  if (
+    externalFeedback &&
+    policy?.external_feedback?.enabled &&
+    policy.external_feedback.require_human_acceptance === false &&
+    proposal.risk?.level === 'low' &&
+    proposal.hitl !== true &&
+    (proposal.duplicate_candidates?.length ?? 0) === 0
+  ) {
+    requiresHuman = false;
+  }
+  return {
+    valid: true,
+    proposal,
+    classification: proposal.classification,
+    risk: proposal.risk?.level ?? null,
+    hitl: proposal.hitl === true,
+    externalFeedback,
+    requiresHuman,
+    reason: requiresHuman ? 'human_decision_required' : 'policy_auto_accepted',
+  };
 }
 
 function evaluateFeedbackConsumeGate({
@@ -2763,6 +3200,22 @@ function issueRunSummary(issue, nowMs, markerOptions = {}) {
     .filter((run) => String(run.status).toLowerCase() === 'failed')
     .sort((a, b) => new Date(b.started_at ?? 0) - new Date(a.started_at ?? 0));
   const latestFailed = failedRuns[0] ?? null;
+  const runFailureAt = latestFailed?.started_at ? new Date(latestFailed.started_at).getTime() : 0;
+  const latestStandaloneFailure =
+    markers.failures
+      .map((marker) => ({
+        marker,
+        at: new Date(
+          marker.converted_at ??
+            marker.finished_at ??
+            marker.comment_created_at ??
+            marker.created_at ??
+            0,
+        ).getTime(),
+      }))
+      .filter((item) => Number.isFinite(item.at) && item.at > 0)
+      .sort((left, right) => right.at - left.at)[0] ?? null;
+  const latestStandaloneFailureAt = latestStandaloneFailure?.at ?? 0;
   const resultRuns = markers.runs
     .map((run, index) => {
       const timestamps = [run.finished_at, run.started_at, run.comment_created_at, run.at]
@@ -2823,7 +3276,10 @@ function issueRunSummary(issue, nowMs, markerOptions = {}) {
       }
     : null;
   const retryAt = latestFailed?.retry_after ? new Date(latestFailed.retry_after).getTime() : 0;
-  const latestFailedAt = latestFailed?.started_at ? new Date(latestFailed.started_at).getTime() : 0;
+  const latestFailedAt = Math.max(
+    Number.isFinite(runFailureAt) ? runFailureAt : 0,
+    latestStandaloneFailureAt,
+  );
   const modelOverride = markers.models.at(-1)?.profile ?? null;
   const latestAcceptedAt = Math.max(
     0,
@@ -2853,6 +3309,48 @@ function issueRunSummary(issue, nowMs, markerOptions = {}) {
   const commands = markers.commands
     .map((marker) => String(marker.source_comment_id ?? marker.comment_id ?? ''))
     .filter(Boolean);
+  const labelNames = normalizedLabelSet(issue);
+  const legacyPaused = labelNames.has(String(intakeCore.RETIRED_INTERNAL_LABELS[0]).toLowerCase());
+  const legacyFailed = labelNames.has(String(intakeCore.RETIRED_INTERNAL_LABELS[1]).toLowerCase());
+  const pauseTimes = [
+    ...markers.pauses.map((marker) =>
+      new Date(
+        marker.converted_at ?? marker.created_at ?? marker.comment_created_at ?? 0,
+      ).getTime(),
+    ),
+    ...markers.commands
+      .filter((marker) => marker.command === 'pause')
+      .map((marker) => new Date(marker.created_at ?? marker.comment_created_at ?? 0).getTime()),
+  ].filter(Number.isFinite);
+  const resumeTimes = [
+    ...markers.resumes.map((marker) =>
+      new Date(marker.created_at ?? marker.comment_created_at ?? 0).getTime(),
+    ),
+    ...markers.commands
+      .filter((marker) => marker.command === 'resume')
+      .map((marker) => new Date(marker.created_at ?? marker.comment_created_at ?? 0).getTime()),
+  ].filter(Number.isFinite);
+  const latestPauseAt = pauseTimes.length ? Math.max(...pauseTimes) : 0;
+  const latestResumeAt = resumeTimes.length ? Math.max(...resumeTimes) : 0;
+  const paused = legacyPaused
+    ? latestResumeAt <= 0 || latestResumeAt <= latestPauseAt
+    : latestPauseAt > latestResumeAt;
+  const failed =
+    !retryAt || retryAt <= latestFailedAt
+      ? legacyFailed || (latestFailedAt > 0 && latestFailedAt >= latestRetryAt)
+      : false;
+  const latestFailureIsStandalone = latestStandaloneFailureAt > runFailureAt;
+  const terminalFailed = Boolean(
+    latestFailedAt > 0 &&
+      latestFailedAt >= latestRetryAt &&
+      (latestFailureIsStandalone ||
+        latestFailed?.retrying === false ||
+        String(latestFailed?.retrying ?? '').toLowerCase() === 'false' ||
+        latestFailed?.will_retry === false ||
+        String(latestFailed?.will_retry ?? '').toLowerCase() === 'false' ||
+        latestFailed?.recovery_failed === true ||
+        latestFailed?.terminal === true),
+  );
   return {
     markers,
     maxAttempt,
@@ -2871,6 +3369,9 @@ function issueRunSummary(issue, nowMs, markerOptions = {}) {
     modelOverride,
     accepted,
     approved,
+    paused,
+    failed,
+    terminalFailed,
     latestRetryAt,
     processedCommandIds: new Set(commands),
   };
@@ -2899,19 +3400,21 @@ function recoveryRetryEligibility(issue, policy, attempt, leaseAssignees = []) {
     };
   }
   const labels = normalizedLabelSet(issue);
-  if (labels.has(INTERNAL_FAILED_LABEL)) {
+  if (labels.has(String(intakeCore.RETIRED_INTERNAL_LABELS[1]).toLowerCase())) {
     return {
       canRetry: false,
       issue_open: true,
-      reason: 'failed_label',
+      reason: 'legacy_failed_event',
       retry_blockers: [],
     };
   }
   const blockingLabels = [
     ...new Set(
-      [...INTERNAL_LABELS, ...policy.consume.exclude_labels].map((label) => label.toLowerCase()),
+      [...(policy.intake?.control?.human_gate_labels ?? []), ...policy.consume.exclude_labels].map(
+        (label) => label.toLowerCase(),
+      ),
     ),
-  ].filter((label) => labels.has(label) && label !== INTERNAL_FAILED_LABEL);
+  ].filter((label) => labels.has(label));
   const leaseLogins = new Set(leaseAssignees.filter(Boolean).map(normalizeLogin));
   const humanAssignees = (issue.assignees ?? [])
     .map((assignee) => (typeof assignee === 'string' ? assignee : assignee.login))
@@ -2973,6 +3476,16 @@ function selectConsumable({
       commandUsers: consume.command_users,
       trustedLogins,
     });
+    const reduced = intakeReducer.reduceIntakeState({
+      issue: issueData,
+      comments: issueData.comments ?? [],
+      policy,
+      now,
+      ticket: row,
+      approved: approved.has(issueNumber) || summary.approved,
+      externalFeedback: unacceptedExternalFeedback.has(issueNumber),
+      proposalValid: Boolean(row.proposal_valid),
+    });
     const approvalBlock = approvalBlocks.get(issueNumber) ?? null;
     const approvedRun = !approvalBlock && (approved.has(issueNumber) || summary.approved);
     const retryRequested =
@@ -2992,6 +3505,11 @@ function selectConsumable({
     };
 
     if (String(issueData.state).toUpperCase() !== 'OPEN') whyNot('issue_closed');
+    else if (reduced.failClosed) whyNot(reduced.failClosedReasons[0] ?? 'fail_closed');
+    else if (reduced.leaseConflict) whyNot('lease_conflict');
+    else if (summary.paused || reduced.paused) whyNot('paused');
+    else if (reduced.needsHuman) whyNot('needs_human');
+    else if (reduced.contentDriftHold || reduced.closeConflict) whyNot('content_drift_hold');
     else if (unacceptedExternalFeedback.has(issueNumber)) {
       whyNot('unaccepted_external_feedback');
     } else if (
@@ -3003,8 +3521,8 @@ function selectConsumable({
     } else if (!statusAllowed({ ...row, ready_to_start: true }, consume.statuses)) {
       whyNot('status');
     } else if (
-      [...INTERNAL_LABELS, ...consume.exclude_labels].some((label) =>
-        labels.has(label.toLowerCase()),
+      [...(policy.intake?.control?.human_gate_labels ?? []), ...consume.exclude_labels].some(
+        (label) => labels.has(label.toLowerCase()),
       )
     ) {
       whyNot('excluded_label');
@@ -3020,11 +3538,11 @@ function selectConsumable({
       !consume.scope_labels.some((label) => labels.has(label.toLowerCase()))
     ) {
       whyNot('scope_label');
-    } else if (summary.activeLease) {
+    } else if (summary.activeLease || reduced.activeLease) {
       whyNot('active_lease');
     } else if (approvalBlock) {
       whyNot(approvalBlock.reason ?? 'code_permission_denied');
-    } else if (row.hitl && !approvedRun) {
+    } else if ((row.hitl || reduced.hitlUnapproved) && !approvedRun) {
       whyNot('hitl');
     } else if (
       !approvedRun &&
@@ -3041,13 +3559,18 @@ function selectConsumable({
       whyNot('max_attempts');
     } else if (!retryRequested && summary.retryAt > nowMs) {
       whyNot('backoff');
-    } else if (policy.mode === 'observe') {
+    } else if ((summary.terminalFailed || reduced.terminalFailed) && !retryRequested) {
+      whyNot('terminal_failed');
+    } else if (
+      (consume.mode ?? policy.mode) === 'observe' ||
+      (consume.mode ?? policy.mode) === 'off'
+    ) {
       whyNot('observe');
     } else if (schedule?.tick_due === false) {
       whyNot('tick_not_due');
     } else if (!schedule?.consume_allowed || schedule.action === 'pause') {
       whyNot('outside_window');
-    } else if (policy.mode === 'assist' && !approvedRun) {
+    } else if ((consume.mode ?? policy.mode) === 'assist' && !approvedRun) {
       whyNot('assist_approval_required');
     }
 
@@ -3250,10 +3773,10 @@ function assertIssueLabelsAvoidStatusLabels(policy, statusLabels) {
       }
     }
   }
-  for (const label of policy.intake.triage?.opt_in_labels ?? []) {
+  for (const label of policy.intake.control?.human_gate_labels ?? []) {
     if (statusNames.has(String(label).toLowerCase())) {
       throw new Error(
-        `Policy intake.triage.opt_in_labels label ${JSON.stringify(label)} overlaps configured ticket status label.`,
+        `Policy intake.control.human_gate_labels label ${JSON.stringify(label)} overlaps configured ticket status label.`,
       );
     }
   }
@@ -3375,10 +3898,11 @@ function createBmad(root, { sensitiveEnvNames = [] } = {}) {
     const value = resolved()['modules.tea.test_artifacts'];
     return typeof value === 'string' ? value.trim() : '';
   };
-  const call = (args, input) =>
+  const call = (args, input, options = {}) =>
     parseJson(
       runCommand('uv', ['run', tickets, '--project-root', root, ...args], {
         input,
+        env: options.env,
         sensitiveEnvNames,
       }),
       `tickets.py ${args[0]}`,
@@ -3410,13 +3934,387 @@ function createBmad(root, { sensitiveEnvNames = [] } = {}) {
     mirror(container, items) {
       return call(['mirror', container], JSON.stringify(ticketsMirrorPayload(items)));
     },
-    add(container, item) {
-      return call(['add', container], JSON.stringify(item));
+    add(container, item, options = {}) {
+      const admitted = options.admittedIssue ?? null;
+      return call(['add', container], JSON.stringify(item), {
+        env: admitted ? { BMAD_GH_ADMITTED_ISSUE: JSON.stringify(admitted) } : undefined,
+      });
     },
     pull(container, id) {
       return call(['pull', container, String(id)]);
     },
   };
+}
+
+function annotateAdmissionFrontmatter(targetPath, file, metadata) {
+  if (!targetPath || !file) return false;
+  const candidate = isAbsolute(file) ? file : join(targetPath, file);
+  if (!existsSync(candidate)) return false;
+  const original = readFileSync(candidate, 'utf-8');
+  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(original);
+  if (!match) return false;
+  let frontmatter = match[1];
+  for (const [key, value] of Object.entries({
+    origin: metadata.origin,
+    admitted_at: metadata.admitted_at,
+    admitted_from_hash: metadata.admitted_from_hash,
+    issue_repo: metadata.issue_repo,
+  })) {
+    if (!value) continue;
+    const line = `${key}: ${JSON.stringify(String(value))}`;
+    frontmatter = new RegExp(`^${key}:.*$`, 'm').test(frontmatter)
+      ? frontmatter.replace(new RegExp(`^${key}:.*$`, 'm'), line)
+      : `${frontmatter}\n${line}`;
+  }
+  const updated = original.replace(match[0], `---\n${frontmatter}\n---`);
+  const temp = `${candidate}.${process.pid}.intake.tmp`;
+  writeFileSync(temp, updated);
+  renameSync(temp, candidate);
+  return true;
+}
+
+function admissionLock(targetDir, fn) {
+  if (!targetDir || !existsSync(targetDir)) return fn();
+  const lockDir = join(targetDir, '.bmad-gh-intake.lock');
+  const deadline = Date.now() + 30_000;
+  while (true) {
+    try {
+      mkdirSync(lockDir);
+      break;
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error;
+      if (Date.now() >= deadline) {
+        throw new Error('timed out waiting for the Intake admission store lock');
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      rmSync(lockDir, { recursive: true, force: true });
+    } catch {
+      // The lock may already be gone after a failed filesystem operation.
+    }
+  }
+}
+
+function fileSnapshot(path) {
+  if (!path) return null;
+  try {
+    return readFileSync(path);
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null;
+    throw error;
+  }
+}
+
+function restoreFileSnapshot(path, snapshot) {
+  if (!path) return;
+  if (snapshot === null) {
+    rmSync(path, { force: true });
+    return;
+  }
+  const temp = `${path}.${process.pid}.rollback.tmp`;
+  writeFileSync(temp, snapshot);
+  renameSync(temp, path);
+}
+
+function hasTicketFrontmatter(path) {
+  if (!path || !existsSync(path)) return false;
+  try {
+    return /^---\r?\n/.test(readFileSync(path, 'utf-8'));
+  } catch {
+    return false;
+  }
+}
+
+function admitMaterialize(options = {}) {
+  const issue = options.liveIssue ?? options.issue;
+  const live = intakeCore.validateLiveIssue(issue, {
+    issueRepo: options.issueRepo ?? '',
+    issueNumber: options.issue?.number ?? issue?.number ?? null,
+    expectedType: options.type ?? null,
+    typeLabels: options.typeLabels ?? options.policy?.intake?.type_labels,
+    allowRetiredLabels: options.allowRetiredLabels ?? true,
+  });
+  if (!live.ok) {
+    return { ok: false, status: 'rejected', reason: live.code, message: live.message };
+  }
+  const requestedType = options.type ?? live.type ?? null;
+  if (!requestedType || !ISSUE_TYPES.includes(requestedType)) {
+    return {
+      ok: false,
+      status: 'rejected',
+      reason: 'admission_type_required',
+      message: 'admission requires a valid story, spike, bug or epic type',
+    };
+  }
+  if (options.proposal) {
+    const validation = sharedFeedbackProposal.validateFeedbackProposal(options.proposal, {
+      requireHash: true,
+    });
+    if (!validation.ok) {
+      return {
+        ok: false,
+        status: 'rejected',
+        reason: 'proposal_invalid',
+        message: 'proposal failed schema, allowlist or hash validation',
+        errors: validation.errors,
+      };
+    }
+    const proposal = validation.proposal;
+    if (Number(proposal.issue) !== Number(issue.number)) {
+      return {
+        ok: false,
+        status: 'rejected',
+        reason: 'proposal_issue_mismatch',
+        message: 'proposal issue does not match the live issue',
+      };
+    }
+    const issueRepo = options.issueRepo ?? live.identity.repo;
+    if (proposal.source_repo && !sharedFeedback.sameSourceRepo(proposal.source_repo, issueRepo)) {
+      return {
+        ok: false,
+        status: 'rejected',
+        reason: 'proposal_source_repo_mismatch',
+        message: 'proposal source repository does not match issueRepo',
+      };
+    }
+    if (
+      proposal.remote &&
+      issue.url &&
+      !sharedFeedback.remoteMatchesSourceRepo(proposal.remote, issueRepo, Number(issue.number))
+    ) {
+      return {
+        ok: false,
+        status: 'rejected',
+        reason: 'proposal_remote_mismatch',
+        message: 'proposal remote does not match the live issue',
+      };
+    }
+    const proposalSourceHash = String(proposal.source_hash ?? '');
+    if (proposalSourceHash && Array.isArray(issue.comments)) {
+      const currentSourceHash = sharedFeedbackProposal.computeFeedbackSourceHash(
+        issue,
+        issue.comments,
+        { sourceRepo: issueRepo },
+      );
+      if (proposalSourceHash !== currentSourceHash) {
+        return {
+          ok: false,
+          status: 'rejected',
+          reason: 'proposal_stale',
+          message: 'proposal source hash does not match the live issue snapshot',
+        };
+      }
+    }
+    const expectedHash = String(options.proposalHash ?? '').replace(/^sha256:/i, '');
+    const proposalHash = String(proposal.proposal_hash ?? '').replace(/^sha256:/i, '');
+    if (expectedHash && expectedHash.toLowerCase() !== proposalHash.toLowerCase()) {
+      return {
+        ok: false,
+        status: 'rejected',
+        reason: 'proposal_hash_mismatch',
+        message: 'validated proposal hash does not match admission decision',
+      };
+    }
+    const actionable = ['story', 'spike', 'bug', 'epic'].includes(proposal.classification);
+    if (!actionable && !options.manualOverride) {
+      return {
+        ok: false,
+        status: 'rejected',
+        reason: 'proposal_not_actionable',
+        message: 'proposal classification requires clarification, duplication or rejection',
+      };
+    }
+    if (actionable && proposal.classification !== requestedType && !options.manualOverride) {
+      return {
+        ok: false,
+        status: 'rejected',
+        reason: 'proposal_type_mismatch',
+        message: `requested type ${requestedType} does not match proposal ${proposal.classification}`,
+      };
+    }
+  }
+  const admission = intakeCore.admissionMetadata({
+    liveIssue: issue,
+    issueRepo: options.issueRepo ?? live.identity.repo,
+    source: options.source ?? 'planned_issue',
+    admittedAt: options.now ?? new Date().toISOString(),
+    admittedFromHash: options.admittedFromHash,
+    proposalHash: options.proposalHash ?? options.proposal?.proposal_hash,
+    typeLabels: options.typeLabels ?? options.policy?.intake?.type_labels,
+  });
+  if (!admission.ok) {
+    return { ok: false, status: 'rejected', reason: admission.code, message: admission.message };
+  }
+  if (options.dryRun) {
+    return {
+      ok: true,
+      status: 'dry_run',
+      admission,
+      ticket: {
+        type: options.type ?? live.type ?? 'story',
+        title: issue.title,
+        target: options.target ?? 'backlog',
+      },
+    };
+  }
+  const bmad = options.bmad;
+  if (!bmad || typeof bmad.add !== 'function') {
+    return {
+      ok: false,
+      status: 'blocked',
+      reason: 'bmad_adapter_unavailable',
+      message: 'tickets.py adapter is unavailable',
+    };
+  }
+  const targetTicketsDir = options.targetPath ? bmadTicketsDir(options.targetPath) : null;
+  const breakdownPath = targetTicketsDir ? join(targetTicketsDir, 'tickets.toml') : null;
+  const breakdownBefore = fileSnapshot(breakdownPath);
+  const existingLeafFiles =
+    targetTicketsDir && existsSync(targetTicketsDir)
+      ? new Set(readdirSync(targetTicketsDir))
+      : new Set();
+  const lockRoot =
+    targetTicketsDir && existsSync(targetTicketsDir) ? targetTicketsDir : options.targetPath;
+  const type = requestedType;
+  const item = {
+    type,
+    title: issue.title,
+    description: issue.body ?? `GitHub issue #${issue.number}`,
+    notes: [`GitHub issue: ${issue.url ?? admission.remote}`],
+    ...(Array.isArray(options.after) && options.after.length ? { after: options.after } : {}),
+    ...(options.covers?.length ? { covers: [...options.covers] } : {}),
+  };
+  try {
+    return admissionLock(lockRoot, () => {
+      let existingRows = [];
+      if (typeof bmad.status === 'function') {
+        const status = bmad.status(options.targetPath ?? undefined);
+        existingRows = Array.isArray(status?.tickets) ? status.tickets : [];
+      }
+      const existingRowsWithRemote = existingRows.map((row) => {
+        let remote = String(row?.remote ?? '');
+        if (!remote && row?.file && options.targetPath) {
+          const leaf = bmadTicketFilePath(options.targetPath, row.epic ?? row.container, row.file);
+          if (existsSync(leaf)) remote = String(frontmatterFields(leaf).remote ?? '');
+        }
+        return { ...row, remote };
+      });
+      const sameTracker = existingRowsWithRemote.find(
+        (row) => String(row?.tracker_id ?? '') === String(admission.tracker_id),
+      );
+      if (sameTracker) {
+        if (sameTracker.remote && String(sameTracker.remote) !== String(admission.remote)) {
+          return {
+            ok: false,
+            status: 'rejected',
+            reason: 'tracker_remote_mismatch',
+            message: 'existing local tracker_id is bound to a different GitHub issue URL',
+            admission,
+          };
+        }
+        const annotated = annotateAdmissionFrontmatter(
+          targetTicketsDir,
+          sameTracker.file,
+          admission,
+        );
+        const existingLeafPath =
+          targetTicketsDir && sameTracker.file
+            ? isAbsolute(sameTracker.file)
+              ? sameTracker.file
+              : join(targetTicketsDir, sameTracker.file)
+            : null;
+        if (hasTicketFrontmatter(existingLeafPath) && !annotated) {
+          return {
+            ok: false,
+            status: 'blocked',
+            reason: 'admission_annotation_failed',
+            message: 'existing ticket leaf could not be annotated with admission provenance',
+            admission,
+          };
+        }
+        return {
+          ok: true,
+          status: 'noop',
+          reason: 'already_materialized',
+          admission,
+          ticket: sameTracker,
+        };
+      }
+      let leafFile = null;
+      try {
+        const added = bmad.add(options.targetPath, item, { admittedIssue: admission });
+        const ref = added?.ref ?? added?.id;
+        let mirrorResult = null;
+        if (typeof bmad.mirror === 'function') {
+          mirrorResult = bmad.mirror(options.targetPath, [
+            {
+              ref,
+              tracker_id: admission.tracker_id,
+              remote: admission.remote,
+              tracker_status: DEFAULT_STATUS_LABELS.backlog,
+              assignee: issue.assignees?.[0]?.login ?? issue.assignees?.[0] ?? '',
+              ...(Array.isArray(options.after) && options.after.length
+                ? { after: options.after.map(String) }
+                : {}),
+            },
+          ]);
+        }
+        leafFile = mirrorResult?.mirrored?.[0]?.file ?? added?.entry?.file ?? added?.file ?? null;
+        const annotated = annotateAdmissionFrontmatter(targetTicketsDir, leafFile, admission);
+        const leafPath =
+          targetTicketsDir && leafFile
+            ? isAbsolute(leafFile)
+              ? leafFile
+              : join(targetTicketsDir, leafFile)
+            : null;
+        if (hasTicketFrontmatter(leafPath) && !annotated) {
+          throw new Error('ticket leaf could not be annotated with admission provenance');
+        }
+        return {
+          ok: true,
+          status: 'admitted',
+          admission,
+          ticket: {
+            ref: String(ref ?? ''),
+            id: added?.id ?? null,
+            container: added?.folder ?? null,
+            file: leafFile,
+            type,
+            title: issue.title,
+          },
+          mirror_result: mirrorResult,
+        };
+      } catch (error) {
+        restoreFileSnapshot(breakdownPath, breakdownBefore);
+        if (targetTicketsDir && existsSync(targetTicketsDir)) {
+          for (const name of readdirSync(targetTicketsDir)) {
+            if (name === '.bmad-gh-intake.lock' || existingLeafFiles.has(name)) continue;
+            rmSync(join(targetTicketsDir, name), { recursive: true, force: true });
+          }
+        }
+        return {
+          ok: false,
+          status: 'failed',
+          reason: error?.code ?? 'materialize_failed',
+          message: error?.message ?? String(error),
+          admission,
+        };
+      }
+    });
+  } catch (error) {
+    return {
+      ok: false,
+      status: 'failed',
+      reason: error?.code ?? 'materialize_failed',
+      message: error?.message ?? String(error),
+      admission,
+    };
+  }
 }
 
 function teaUnavailableError(message) {
@@ -4204,8 +5102,8 @@ function createGitHub({
       : {}),
   });
   return {
-    listIssues() {
-      if (allIssues) return allIssues;
+    listIssues({ refresh = false } = {}) {
+      if (allIssues && !refresh) return allIssues;
       const data = parseJson(
         ghIssue([
           'issue',
@@ -4339,6 +5237,51 @@ function createGitHub({
           existing.add(name.toLowerCase());
         }
       }
+    },
+    listLabels() {
+      return parseJson(
+        ghIssue(['label', 'list', ...issueRepoArgs(), '--limit', '1000', '--json', 'name']),
+        'gh label list',
+      ).map((label) => String(label.name));
+    },
+    createIssue({ title, body = '', labels = [] }) {
+      const args = [
+        'issue',
+        'create',
+        ...issueRepoArgs(),
+        '--title',
+        String(title),
+        '--body',
+        String(body),
+      ];
+      if (labels.length > 0) args.push('--label', labels.join(','));
+      const output = ghIssue(args).trim();
+      const match = /\/issues\/([1-9]\d*)\b/.exec(output);
+      const number = match ? Number(match[1]) : null;
+      if (!number) throw new Error(`gh issue create returned no issue number: ${output}`);
+      const url = output.split(/\s+/).at(-1);
+      const issue = normalizeIssue({
+        number,
+        title: String(title),
+        body: String(body),
+        state: 'OPEN',
+        stateReason: null,
+        labels: labels.map((name) => ({ name })),
+        assignees: [],
+        author: { login: 'github-actions[bot]' },
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        url,
+        milestone: null,
+        comments: [],
+      });
+      issuesCache.set(number, issue);
+      allIssues = allIssues ? [...allIssues, issue] : allIssues;
+      return issue;
+    },
+    deleteLabel(name) {
+      ghIssue(['label', 'delete', String(name), ...issueRepoArgs(), '--yes']);
+      return true;
     },
     editIssue(number, changes, { labelsEnsured = false } = {}) {
       const addLabels = [...new Set(changes.addLabels ?? [])];
@@ -5273,7 +6216,6 @@ function describeMode(mode) {
 }
 
 function buildStatusComment({ issue, ticket, summary, policy, schedule }) {
-  const labels = normalizedLabelSet(issue);
   const state = String(issue.state ?? '').toUpperCase();
   const reason = String(issue.stateReason ?? '').toUpperCase();
   const issueLine =
@@ -5287,9 +6229,9 @@ function buildStatusComment({ issue, ticket, summary, policy, schedule }) {
     ? `当前位于允许自动处理的时间窗${schedule.window?.name ? `（\`${schedule.window.name}\`）` : ''}。`
     : '当前时间窗不允许启动新的自动处理。';
   let processingLine = '当前没有运行中的自动处理任务。';
-  if (labels.has(INTERNAL_PAUSED_LABEL)) {
+  if (summary.paused) {
     processingLine = '自动处理已暂停；需要继续时，请维护者评论 `/bmad resume`。';
-  } else if (labels.has(INTERNAL_FAILED_LABEL)) {
+  } else if (summary.failed) {
     processingLine =
       '自动处理当前已停止并标记为需要人工检查；请按最近的失败评论或工作流日志处理后，再评论 `/bmad retry` 重新排队。';
   } else if (summary.activeLease) {
@@ -5344,7 +6286,7 @@ function leaseComment({
       ? '这是最后一次自动尝试；如果超时仍未完成，系统会自动收回本次处理，超时后不会自动重试。需要维护者检查后评论 `/bmad retry` 重新排队。'
       : '如果超过预计时间仍未完成，系统会自动收回本次处理并重试；达到尝试上限后需要维护者确认。';
   return [
-    `<!-- bmad-gh-autopilot:lease ${serializeAutopilotMarker(metadata)} -->`,
+    `${MARKER_PREFIX}lease ${serializeAutopilotMarker(metadata)} -->`,
     '### 已开始自动处理',
     '',
     `BMAD Autopilot 已开始处理这个 issue（第 ${attempt}/${max_attempts} 次尝试），预计在 ${formatCommentTime(expires_at, time_zone)} 前完成。`,
@@ -5353,7 +6295,18 @@ function leaseComment({
   ].join('\n');
 }
 
-function claimIssueWithLease({ github, issueNumber, statusLabels, lease, policyHash }) {
+function claimIssueWithLease({
+  github,
+  issueNumber,
+  statusLabels,
+  lease,
+  policyHash,
+  policy = null,
+  issueRepo = '',
+  ticket = null,
+  trustedLogins = [],
+  viewerLogin = null,
+}) {
   let assignee = null;
   try {
     assignee = github.viewerLogin();
@@ -5387,6 +6340,36 @@ function claimIssueWithLease({ github, issueNumber, statusLabels, lease, policyH
         assignee: assignee ?? null,
       }),
     );
+    if (typeof github.issue !== 'function') {
+      throw new Error('GitHub issue refresh is unavailable for post-claim lease verification');
+    }
+    const refreshed = github.issue(issueNumber, { refresh: true });
+    const after = intakeReducer.reduceIntakeState({
+      issue: refreshed,
+      comments: refreshed?.comments ?? [],
+      policy,
+      now: lease.now,
+      issueRepo,
+      ticket,
+      approved: lease.approved === true,
+      viewerLogin,
+      trustedLogins,
+    });
+    const own = after.activeLeases.find(
+      (item) => String(item.data?.run_id ?? '') === String(lease.run_id),
+    );
+    if (
+      after.leaseConflict ||
+      after.failClosed ||
+      !own ||
+      String(after.activeLease?.data?.run_id ?? '') !== String(lease.run_id)
+    ) {
+      throw new Error(
+        after.leaseConflict
+          ? 'competing active lease detected after claim writeback'
+          : 'lease claim was not confirmed after issue reread',
+      );
+    }
     return assignee ?? null;
   } catch (error) {
     if (labelsEdited) {
@@ -5623,10 +6606,8 @@ function describeRetryBlockers(blockers = []) {
     .filter((item) => String(item).startsWith('assignee:'))
     .map((item) => String(item).slice('assignee:'.length));
   const parts = [];
-  if (labels.includes(INTERNAL_PAUSED_LABEL)) parts.push('自动处理暂停状态');
-  const excludedLabels = labels.filter((label) => label !== INTERNAL_PAUSED_LABEL);
-  if (excludedLabels.length > 0) {
-    parts.push(`排除标签 ${excludedLabels.map((label) => `\`${label}\``).join('、')}`);
+  if (labels.length > 0) {
+    parts.push(`排除标签 ${labels.map((label) => `\`${label}\``).join('、')}`);
   }
   if (assignees.length > 0) {
     parts.push(`人工 assignee ${assignees.map((login) => `\`${login}\``).join('、')}`);
@@ -5662,6 +6643,7 @@ function runFailureComment({
     version: 1,
     run_id,
     status: 'failed',
+    retrying: Boolean(retrying),
     failure_kind,
     attempt,
     started_at: now,
@@ -5714,7 +6696,7 @@ function runFailureComment({
       ]
     : [];
   return [
-    `<!-- bmad-gh-autopilot:run ${serializeAutopilotMarker(metadata)} -->`,
+    `${MARKER_PREFIX}run ${serializeAutopilotMarker(metadata)} -->`,
     retrying ? '### 本次自动处理未完成' : '### 自动处理失败，需要人工处理',
     '',
     `本次自动处理没有完成：${failureCauseText(failure_kind, pr)}`,
@@ -5761,7 +6743,7 @@ function runSuccessComment({
     : 'PR';
   const branchNote = branchRefreshCommentText(branch_refresh);
   return [
-    `<!-- bmad-gh-autopilot:run ${serializeAutopilotMarker(metadata)} -->`,
+    `${MARKER_PREFIX}run ${serializeAutopilotMarker(metadata)} -->`,
     '### 自动处理完成',
     '',
     pr?.number
@@ -5774,13 +6756,13 @@ function runSuccessComment({
 }
 
 function markerComment(kind, data, text) {
-  return [`<!-- bmad-gh-autopilot:${kind} ${serializeAutopilotMarker(data)} -->`, text].join('\n');
+  return [`${MARKER_PREFIX}${kind} ${serializeAutopilotMarker(data)} -->`, text].join('\n');
 }
 
 function multiMarkerComment(markers, text) {
   return [
     ...markers.map(
-      ([kind, data]) => `<!-- bmad-gh-autopilot:${kind} ${serializeAutopilotMarker(data)} -->`,
+      ([kind, data]) => `${MARKER_PREFIX}${kind} ${serializeAutopilotMarker(data)} -->`,
     ),
     text,
   ].join('\n');
@@ -5815,6 +6797,21 @@ function loadBmadRows(bmad) {
         container: identifier,
         container_path: row.container_path ?? resolvedPath,
       };
+      const leafPath =
+        copy.file && copy.container_path
+          ? bmadTicketFilePath(copy.container_path, copy.epic ?? copy.container, copy.file)
+          : null;
+      const leafFields = leafPath && existsSync(leafPath) ? frontmatterFields(leafPath) : {};
+      copy.remote = String(copy.remote || leafFields.remote || '');
+      copy.origin = String(copy.origin || leafFields.origin || '');
+      copy.admitted_at = String(copy.admitted_at || leafFields.admitted_at || '');
+      copy.admitted_from_hash = String(
+        copy.admitted_from_hash || leafFields.admitted_from_hash || '',
+      );
+      copy.issue_repo = String(copy.issue_repo || leafFields.issue_repo || '');
+      if (copy.feedback_accepted === undefined && leafFields.feedback_accepted !== undefined) {
+        copy.feedback_accepted = String(leafFields.feedback_accepted).toLowerCase() === 'true';
+      }
       const key = copy.tracker_id
         ? `tracker:${copy.tracker_id}`
         : `ref:${copy.container_path}:${copy.ref}`;
@@ -5905,17 +6902,6 @@ function countDailyRuns(issues, nowDate, timeZone, markerOptions = {}) {
     }
   }
   return count;
-}
-
-function inferIssueType(issue, policy = null) {
-  if (policy) {
-    const resolved = resolveIssueType(issue, policy);
-    if (resolved.type) return resolved.type;
-  }
-  const labels = normalizedLabelSet(issue);
-  if (labels.has('bug')) return 'bug';
-  if (labels.has('spike')) return 'spike';
-  return 'story';
 }
 
 function relativeTo(root, file) {
@@ -6079,8 +7065,15 @@ function executePlan(options = {}) {
   const selectionSchedule =
     options.eventType === 'schedule' ? schedule : { ...schedule, tick_due: true };
   const dryRun = Boolean(options.dryRun);
-  const canMutateGitHub = !dryRun && policy.mode !== 'observe';
-  const canMutateTickets = !dryRun;
+  const policyEnabled = policy.enabled !== false;
+  const canMutateIntake =
+    !dryRun && policyEnabled && ['assist', 'auto'].includes(policy.intake.mode ?? policy.mode);
+  const canMutateConsume =
+    !dryRun && policyEnabled && ['assist', 'auto'].includes(policy.consume.mode ?? policy.mode);
+  const canMutateCommands = canMutateIntake || canMutateConsume;
+  // Consume/lifecycle writes must never be authorized by intake.mode alone.
+  const canMutateGitHub = canMutateConsume;
+  const canMutateTickets = !dryRun && policyEnabled;
   const shouldSelect =
     options.select ??
     (options.eventType === 'schedule' ||
@@ -6097,8 +7090,20 @@ function executePlan(options = {}) {
     timezone: policy.timezone,
     enabled: policy.enabled,
     mode: policy.mode,
+    intake_mode: policy.intake.mode,
+    consume_mode: policy.consume.mode,
     max_parallel: policy.consume.max_parallel,
     dry_run: dryRun,
+    intake_triage: {
+      mode: policy.intake.triage.mode,
+      analysis_configured:
+        policy.intake.triage.mode !== 'off' &&
+        Boolean(
+          policy.intake.triage.selected_profile &&
+            policy.models.profiles[policy.intake.triage.selected_profile]?.api_key_env,
+        ),
+      analysis_candidates: [],
+    },
     issue_repo: null,
     code_repo: null,
     same_repo: null,
@@ -6357,6 +7362,9 @@ function executePlan(options = {}) {
       issues.push(wanted);
   }
   const issuesByNumber = new Map(issues.map((issue) => [Number(issue.number), issue]));
+  let bmadState = loadBmadRows(bmad);
+  let { nextView, activeFolder, outputFolder, rows } = bmadState;
+  let ticketsByTracker = linkIssueToTickets(rows);
   const externalFeedbackNumbers = new Set();
   const acceptedFeedbackNumbers = new Set();
   for (const issue of issues) {
@@ -6544,7 +7552,7 @@ function executePlan(options = {}) {
       }
 
       if (evaluation.action === 'label_and_mark' || evaluation.action === 'mark') {
-        const applied = canMutateGitHub;
+        const applied = canMutateIntake;
         processedFeedback += 1;
         if (applied) {
           let labelApplied = !evaluation.should_add_label;
@@ -6731,6 +7739,8 @@ function executePlan(options = {}) {
   const profileNames = new Set(Object.keys(policy.models.profiles));
   const processedInThisRun = new Set();
   const permissionUnavailableIssues = new Set();
+  const manualAdmissionDecisions = new Map();
+  const rejectedIssues = new Set();
 
   for (const issue of issues) {
     const summary = summaryFor(issue);
@@ -6804,7 +7814,7 @@ function executePlan(options = {}) {
           requestedType: parsed.argument,
           commandCommentId: comment.id,
           now: nowIso,
-          mode: policy.mode,
+          mode: policy.intake.mode ?? policy.mode,
           dryRun,
           viewerLogin,
           trustedLogins: markerTrust.trustedLogins,
@@ -6904,7 +7914,7 @@ function executePlan(options = {}) {
           reason: 'unauthorized',
         });
         if (
-          canMutateGitHub &&
+          canMutateCommands &&
           !summary.markers.ignored.some((marker) => String(marker.comment_id) === commentId)
         ) {
           const body = markerComment(
@@ -6981,7 +7991,7 @@ function executePlan(options = {}) {
           reason: 'unknown_profile',
         });
         if (
-          canMutateGitHub &&
+          canMutateCommands &&
           !summary.markers.ignored.some((marker) => String(marker.comment_id) === commentId)
         ) {
           github.comment(
@@ -7005,6 +8015,185 @@ function executePlan(options = {}) {
             command: 'model',
             applied: true,
           });
+        }
+        continue;
+      }
+      if (['admit', 'reject', 'clarify'].includes(parsed.command)) {
+        const proposalInfo = evaluateIntakeProposal({
+          issue,
+          comments,
+          policy,
+          issueRepo: ticketRepo,
+          trustedLogins: markerTrust.trustedLogins,
+          viewerLogin,
+        });
+        if (parsed.command === 'reject') {
+          if (ticketsByTracker.has(Number(issue.number))) {
+            report.commands.ignored.push({
+              issue: Number(issue.number),
+              comment_id: commentId,
+              command: 'reject',
+              argument: null,
+              actor,
+              author_association: association,
+              reason: 'ticket_already_admitted',
+            });
+            continue;
+          }
+          rejectedIssues.add(Number(issue.number));
+          report.commands.accepted.push({
+            issue: Number(issue.number),
+            comment_id: commentId,
+            command: 'reject',
+            argument: null,
+            actor,
+            author_association: association,
+          });
+          processedInThisRun.add(commentId);
+          if (canMutateCommands) {
+            github.comment(
+              issue.number,
+              multiMarkerComment(
+                [
+                  ['command', { comment_id: commentId, command: 'reject', processed_at: nowIso }],
+                  [
+                    'decision',
+                    {
+                      version: 1,
+                      decision: 'reject',
+                      comment_id: commentId,
+                      decided_at: nowIso,
+                      proposal_hash: proposalInfo.proposal?.proposal_hash ?? null,
+                    },
+                  ],
+                ],
+                [
+                  '### 已拒绝该候选',
+                  '',
+                  '维护者已明确拒绝这个候选，不会创建或修改本地工单。该 issue 以“不计划处理”关闭，历史评论与审计记录保持不变。',
+                ].join('\n'),
+              ),
+            );
+            github.close(issue.number, 'not planned');
+          }
+          continue;
+        }
+        if (parsed.command === 'clarify') {
+          report.commands.accepted.push({
+            issue: Number(issue.number),
+            comment_id: commentId,
+            command: 'clarify',
+            argument: null,
+            actor,
+            author_association: association,
+          });
+          processedInThisRun.add(commentId);
+          if (canMutateCommands) {
+            github.comment(
+              issue.number,
+              multiMarkerComment(
+                [
+                  ['command', { comment_id: commentId, command: 'clarify', processed_at: nowIso }],
+                  [
+                    'decision',
+                    {
+                      version: 1,
+                      decision: 'clarify',
+                      comment_id: commentId,
+                      decided_at: nowIso,
+                      proposal_hash: proposalInfo.proposal?.proposal_hash ?? null,
+                    },
+                  ],
+                ],
+                [
+                  '### 需要补充信息',
+                  '',
+                  '维护者已将该候选标记为需要澄清；在补充信息并重新分析前，不会创建工作单。',
+                ].join('\n'),
+              ),
+            );
+          }
+          continue;
+        }
+        const resolvedType = resolveIssueType(issue, policy);
+        const requested = parsed.argument ? String(parsed.argument).toLowerCase() : null;
+        if (requested && !ISSUE_TYPES.includes(requested)) {
+          report.commands.ignored.push({
+            issue: Number(issue.number),
+            comment_id: commentId,
+            command: 'admit',
+            argument: parsed.argument,
+            actor,
+            author_association: association,
+            reason: 'invalid_admission_type',
+          });
+          continue;
+        }
+        const type = requested ?? resolvedType.type ?? proposalInfo.classification ?? null;
+        if (!type || !ISSUE_TYPES.includes(type)) {
+          report.commands.ignored.push({
+            issue: Number(issue.number),
+            comment_id: commentId,
+            command: 'admit',
+            argument: parsed.argument ?? null,
+            actor,
+            author_association: association,
+            reason: 'admission_type_required',
+          });
+          continue;
+        }
+        if (
+          proposalInfo.valid &&
+          proposalInfo.classification &&
+          proposalInfo.classification !== type
+        ) {
+          report.warnings.push(
+            `Maintainer ${actor} admitted issue #${issue.number} as ${type} while proposal classified ${proposalInfo.classification}.`,
+          );
+        }
+        manualAdmissionDecisions.set(Number(issue.number), {
+          type,
+          proposal: proposalInfo.proposal,
+          proposal_hash: proposalInfo.proposal?.proposal_hash ?? null,
+          actor,
+          comment_id: commentId,
+          decision_time: nowIso,
+        });
+        report.commands.accepted.push({
+          issue: Number(issue.number),
+          comment_id: commentId,
+          command: 'admit',
+          argument: type,
+          actor,
+          author_association: association,
+        });
+        processedInThisRun.add(commentId);
+        if (canMutateCommands) {
+          github.comment(
+            issue.number,
+            multiMarkerComment(
+              [
+                ['command', { comment_id: commentId, command: 'admit', processed_at: nowIso }],
+                [
+                  'admit',
+                  {
+                    version: 1,
+                    issue: Number(issue.number),
+                    type,
+                    comment_id: commentId,
+                    admitted_by: actor,
+                    decided_at: nowIso,
+                    proposal_hash: proposalInfo.proposal?.proposal_hash ?? null,
+                  },
+                ],
+              ],
+              [
+                '### 已批准接纳',
+                '',
+                `维护者已批准将该 issue 按 \`${type}\` 类型接纳为正式 BMAD 工单；下一阶段会重新读取 live Issue 并写入准入元数据。`,
+              ].join('\n'),
+            ),
+          );
         }
         continue;
       }
@@ -7041,7 +8230,7 @@ function executePlan(options = {}) {
           : {}),
       });
       processedInThisRun.add(commentId);
-      const applied = canMutateGitHub;
+      const applied = canMutateCommands;
       const commandMarker = {
         comment_id: commentId,
         command: parsed.command,
@@ -7093,16 +8282,17 @@ function executePlan(options = {}) {
         }
       } else if (parsed.command === 'pause') {
         if (applied) {
-          github.editIssue(issue.number, { addLabels: [INTERNAL_PAUSED_LABEL] });
           github.comment(
             issue.number,
-            markerComment(
-              'command',
-              commandMarker,
+            multiMarkerComment(
+              [
+                ['command', commandMarker],
+                ['pause', { version: 1, comment_id: commentId, created_at: nowIso }],
+              ],
               [
                 '### 已暂停自动处理',
                 '',
-                '已暂停这个 issue 的后续自动处理。当前正在运行的任务不会被强制中止；需要继续时，请维护者评论 `/bmad resume`。',
+                '已暂停这个 issue 的后续自动处理；该状态由评论控制事件派生，不会写入任何内部状态标签。当前正在运行的任务不会被强制中止；需要继续时，请维护者评论 `/bmad resume`。',
               ].join('\n'),
             ),
           );
@@ -7115,13 +8305,13 @@ function executePlan(options = {}) {
           );
           github.editIssue(issue.number, {
             addLabels: hasStatus ? [] : [statusLabels.backlog],
-            removeLabels: [INTERNAL_PAUSED_LABEL, INTERNAL_FAILED_LABEL],
           });
           github.comment(
             issue.number,
             multiMarkerComment(
               [
                 ['command', commandMarker],
+                ['resume', { version: 1, comment_id: commentId, created_at: nowIso }],
                 [
                   'meta',
                   {
@@ -7146,12 +8336,7 @@ function executePlan(options = {}) {
         if (applied) {
           github.editIssue(issue.number, {
             addLabels: [statusLabels.backlog],
-            removeLabels: [
-              statusLabels['in-progress'],
-              statusLabels.review,
-              INTERNAL_PAUSED_LABEL,
-              INTERNAL_FAILED_LABEL,
-            ],
+            removeLabels: [statusLabels['in-progress'], statusLabels.review],
             removeAssignees: botAssigneesToRemove(
               issue,
               summary.latestOpenLease?.assignee ? [summary.latestOpenLease.assignee] : [],
@@ -7222,10 +8407,6 @@ function executePlan(options = {}) {
   }
 
   // --- BMAD state and intake --------------------------------------------
-  let bmadState = loadBmadRows(bmad);
-  let { nextView, activeFolder, outputFolder, rows } = bmadState;
-  let ticketsByTracker = linkIssueToTickets(rows);
-
   const intakeTargets = listBmadContainers(outputFolder);
   const issueChoiceTarget = (issue) => {
     const labels = issueLabels(issue);
@@ -7235,6 +8416,14 @@ function executePlan(options = {}) {
       const match = intakeTargets.find((target) => basename(target).toLowerCase() === wanted);
       if (match) return match;
     }
+    const configuredDefault = String(policy.intake.default_target ?? '').trim();
+    if (configuredDefault) {
+      const match = intakeTargets.find(
+        (target) => basename(target).toLowerCase() === configuredDefault.toLowerCase(),
+      );
+      if (match) return match;
+      if (configuredDefault.toLowerCase() !== 'backlog') return null;
+    }
     const backlog = intakeTargets.find((target) => basename(target) === 'backlog');
     if (backlog) return backlog;
     if (intakeTargets.length > 0) return intakeTargets[0];
@@ -7243,20 +8432,40 @@ function executePlan(options = {}) {
 
   let bmadChanged = false;
   const issueOverrides = new Map();
-  const triagePolicy = policy.intake.triage;
+  const issueForIntake = (issue) => issueOverrides.get(Number(issue.number)) ?? issue;
+  const intakeDecisions = new Map();
   for (const issue of issues) {
     const number = Number(issue.number);
-    if (permissionUnavailableIssues.has(number)) continue;
-    if (issue.state !== 'OPEN' || ticketsByTracker.has(number)) continue;
-    if (externalFeedbackNumbers.has(number)) {
-      appendAction(report, {
-        type: 'triage_skip',
-        issue: number,
-        reason: 'unaccepted_external_feedback',
-        applied: false,
-      });
+    if (
+      issue.state !== 'OPEN' ||
+      permissionUnavailableIssues.has(number) ||
+      ticketsByTracker.has(number) ||
+      rejectedIssues.has(number) ||
+      acceptedFeedbackNumbers.has(number)
+    ) {
       continue;
     }
+    const proposalInfo = evaluateIntakeProposal({
+      issue,
+      comments: issue.comments ?? [],
+      policy,
+      issueRepo: ticketRepo,
+      trustedLogins: markerTrust.trustedLogins,
+      viewerLogin,
+    });
+    const markerAdmit = summaryFor(issue).markers.admits.at(-1) ?? null;
+    const manual =
+      manualAdmissionDecisions.get(number) ??
+      (markerAdmit
+        ? {
+            type: markerAdmit.type,
+            actor: markerAdmit.admitted_by ?? null,
+            comment_id: markerAdmit.comment_id ?? null,
+            proposal: proposalInfo.proposal,
+            proposal_hash:
+              markerAdmit.proposal_hash ?? proposalInfo.proposal?.proposal_hash ?? null,
+          }
+        : null);
     const resolved = resolveIssueType(issue, policy);
     if (resolved.conflict) {
       appendAction(report, {
@@ -7278,164 +8487,109 @@ function executePlan(options = {}) {
       });
       continue;
     }
-    if (resolved.type) continue;
-    if (policy.intake.mode !== 'labeled' || triagePolicy.mode !== 'opt_in') continue;
-
-    const labels = normalizedLabelSet(issue);
-    const requireLabelsMet = policy.intake.require_labels.every((name) =>
-      labels.has(name.toLowerCase()),
-    );
-    if (!requireLabelsMet) continue;
-    if (!triagePolicy.opt_in_labels.some((name) => labels.has(name.toLowerCase()))) continue;
-
-    let association = 'NONE';
-    try {
-      association = github.issueAuthorAssociation(number);
-    } catch (error) {
-      report.warnings.push(
-        `Triage author lookup failed for issue #${number}; skipped (${error.message}).`,
-      );
-      appendAction(report, {
-        type: 'triage_skip',
-        issue: number,
-        reason: 'author_lookup_failed',
-        applied: false,
-      });
-      continue;
-    }
-    if (!triagePolicy.author_associations.includes(association)) {
-      appendAction(report, {
-        type: 'triage_skip',
-        issue: number,
-        reason: 'unauthorized_author',
-        author_association: association,
-        applied: false,
-      });
-      continue;
-    }
-
-    const matchedRules = matchTriageRules(issue, triagePolicy.rules);
-    if (matchedRules.length === 0) {
-      appendAction(report, {
-        type: 'triage_skip',
-        issue: number,
-        reason: 'no_matching_rule',
-        applied: false,
-      });
-      continue;
-    }
-    if (matchedRules.length > 1) {
-      appendAction(report, {
-        type: 'triage_skip',
-        issue: number,
-        reason: 'ambiguous_rules',
-        matched_types: [...new Set(matchedRules)],
-        applied: false,
-      });
-      continue;
-    }
-
-    const type = matchedRules[0];
-    const label = policy.intake.type_labels[type]?.[0] ?? DEFAULT_TYPE_LABELS[type]?.[0] ?? null;
-    if (!label) {
-      appendAction(report, {
-        type: 'triage_skip',
-        issue: number,
-        reason: 'no_type_label',
-        applied: false,
-      });
-      continue;
-    }
-
-    const sourceHash = issueSourceHash(issue);
-    let effectiveIssue = issue;
-    if (canMutateGitHub) {
-      const summary = summaryFor(issue);
-      const alreadyAudited = summary.markers.triage.some(
-        (marker) =>
-          Number(marker.issue) === number &&
-          marker.type === type &&
-          marker.source_hash === sourceHash,
-      );
-      if (!alreadyAudited) {
-        try {
-          github.comment(
-            number,
-            markerComment(
-              'triage',
-              {
-                version: 1,
-                issue: number,
-                type,
-                label,
-                source_hash: sourceHash,
-                assigned_at: nowIso,
-              },
-              triageCommentText(type, label),
-            ),
-          );
-        } catch (error) {
-          report.warnings.push(
-            `Triage comment failed for issue #${number}; skipped without label or intake (${error.message}).`,
-          );
+    const external = externalFeedbackNumbers.has(number);
+    const externalAutoAccepted =
+      proposalInfo.valid &&
+      !proposalInfo.requiresHuman &&
+      proposalInfo.externalFeedback &&
+      policy.external_feedback?.require_human_acceptance === false &&
+      (policy.intake.mode ?? policy.mode) === 'auto';
+    const proposalAutoAccepted =
+      proposalInfo.valid &&
+      !proposalInfo.requiresHuman &&
+      !proposalInfo.externalFeedback &&
+      policy.intake.triage?.mode === 'auto' &&
+      (policy.intake.mode ?? policy.mode) === 'auto';
+    const allowed = shouldIntake(issueForIntake(issue), policy, {
+      externalFeedback: external,
+      proposalValid: proposalInfo.valid,
+      proposalAccepted: Boolean(manual),
+      proposalAutoAccepted,
+      externalAutoAccepted,
+    });
+    if (!allowed) {
+      if (proposalInfo.valid && policy.intake.triage?.mode === 'proposal') {
+        appendAction(report, {
+          type: 'proposal_waiting_for_decision',
+          issue: number,
+          classification: proposalInfo.classification,
+          requires_human: proposalInfo.requiresHuman,
+          applied: false,
+        });
+      } else if (
+        policy.intake.triage?.mode !== 'off' &&
+        canMutateIntake &&
+        !external &&
+        !proposalInfo.valid &&
+        !resolved.type &&
+        !manual
+      ) {
+        let association = String(issue.authorAssociation ?? '')
+          .trim()
+          .toUpperCase();
+        if (!association) {
+          try {
+            association = String(github.issueAuthorAssociation(number)).trim().toUpperCase();
+          } catch (error) {
+            report.warnings.push(
+              `Issue #${number} author association lookup failed; triage analysis deferred (${error.message}).`,
+            );
+            appendAction(report, {
+              type: 'triage_skip',
+              issue: number,
+              reason: 'author_association_unavailable',
+              applied: false,
+            });
+            continue;
+          }
+        }
+        const allowedAssociations =
+          policy.intake.triage?.author_associations ?? DEFAULT_TRIAGE_AUTHOR_ASSOCIATIONS;
+        if (!allowedAssociations.includes(association)) {
           appendAction(report, {
             type: 'triage_skip',
             issue: number,
-            reason: 'comment_failed',
+            reason: 'author_association_not_allowed',
+            association,
             applied: false,
           });
           continue;
         }
+        report.intake_triage.analysis_candidates.push({
+          issue: number,
+          source_repo: ticketRepo,
+          remote: issue.url ?? null,
+        });
+        appendAction(report, {
+          type: 'triage_analysis_candidate',
+          issue: number,
+          applied: false,
+        });
       }
-      github.editIssue(number, { addLabels: [label] });
-      appendAction(report, {
-        type: 'triage_assign',
-        issue: number,
-        issue_type: type,
-        label,
-        source: 'rule',
-        applied: true,
-      });
-    } else {
-      effectiveIssue = {
-        ...issue,
-        labels: [
-          ...(issue.labels ?? []).map((item) => (typeof item === 'string' ? { name: item } : item)),
-          { name: label },
-        ],
-      };
-      appendAction(report, {
-        type: 'triage_assign',
-        issue: number,
-        issue_type: type,
-        label,
-        source: 'rule',
-        applied: false,
-      });
+      continue;
     }
-    issueOverrides.set(number, effectiveIssue);
-    if (type === 'epic') {
+    const type = manual?.type ?? resolved.type ?? proposalInfo.classification ?? null;
+    if (!type || type === 'epic') {
       appendAction(report, {
         type: 'container_skip',
         issue: number,
-        issue_type: 'epic',
-        reason: 'container_not_leaf',
+        issue_type: type ?? null,
+        reason: type === 'epic' ? 'container_not_leaf' : 'admission_type_required',
         applied: false,
       });
+      continue;
     }
+    intakeDecisions.set(number, {
+      issue,
+      type,
+      manual,
+      proposalInfo,
+      needsTypeLabel: !resolved.type,
+      source: external ? 'external_feedback' : 'planned_issue',
+    });
   }
-
-  const issueForIntake = (issue) => issueOverrides.get(Number(issue.number)) ?? issue;
-  const intakeCandidates = issues.filter(
-    (issue) =>
-      issue.state === 'OPEN' &&
-      !permissionUnavailableIssues.has(Number(issue.number)) &&
-      !ticketsByTracker.has(Number(issue.number)) &&
-      shouldIntake(issueForIntake(issue), policy, {
-        externalFeedback: externalFeedbackNumbers.has(Number(issue.number)),
-      }),
-  );
-  if (intakeCandidates.length > 0 && (!canMutateGitHub || policy.mode === 'observe' || dryRun)) {
+  const intakeCandidates = [...intakeDecisions.values()].map((entry) => entry.issue);
+  if (intakeCandidates.length > 0 && !canMutateIntake) {
     for (const issue of intakeCandidates) {
       const target = issueChoiceTarget(issue);
       if (!target) {
@@ -7444,9 +8598,11 @@ function executePlan(options = {}) {
         );
         continue;
       }
+      const decision = intakeDecisions.get(Number(issue.number));
       appendAction(report, {
         type: 'intake_add',
         issue: Number(issue.number),
+        issue_type: decision?.type ?? null,
         title: issue.title,
         target: basename(target),
         applied: false,
@@ -7463,9 +8619,11 @@ function executePlan(options = {}) {
         continue;
       }
       try {
+        const decision = intakeDecisions.get(Number(issue.number));
         pending.set(Number(issue.number), {
           issue: issueForIntake(issue),
           target,
+          decision,
           blockers: github.blockedBy(issue.number),
         });
       } catch (error) {
@@ -7475,15 +8633,70 @@ function executePlan(options = {}) {
       }
     }
     const createIntakeTicket = (entry) => {
-      const { issue, target, blockers } = entry;
+      const { issue, target, blockers, decision } = entry;
       const targetPath = resolveTicketContainer(outputFolder, target);
-      const added = bmad.add(targetPath, {
-        type: inferIssueType(issue, policy),
-        title: issue.title,
-        description: issue.body || `GitHub issue #${issue.number}`,
-        notes: [issue.url ? `GitHub issue: ${issue.url}` : `GitHub issue #${issue.number}`],
+      const admitted = admitMaterialize({
+        liveIssue: issue,
+        issueRepo: ticketRepo,
+        bmad,
+        targetPath,
+        type: decision.type,
+        source: decision.source,
+        proposal: decision.manual?.proposal ?? decision.proposalInfo.proposal,
+        proposalHash:
+          decision.manual?.proposal_hash ?? decision.proposalInfo.proposal?.proposal_hash,
+        manualOverride: Boolean(decision.manual),
+        policy,
+        typeLabels: policy.intake.type_labels,
+        after: blockers.map(String),
+        now: nowIso,
       });
-      const container = added.folder ?? basename(targetPath);
+      if (!admitted.ok) {
+        report.warnings.push(
+          `Issue #${issue.number} admission rejected (${admitted.reason ?? admitted.status}): ${admitted.message ?? ''}`.trim(),
+        );
+        appendAction(report, {
+          type: 'intake_rejected',
+          issue: Number(issue.number),
+          reason: admitted.reason ?? admitted.status,
+          applied: false,
+        });
+        return;
+      }
+      if (admitted.status === 'noop') return;
+      const added = { ...admitted.ticket, entry: { file: admitted.ticket.file } };
+      const result = admitted.mirror_result ?? { mirrored: [{ file: admitted.ticket.file }] };
+      if (decision.needsTypeLabel && canMutateIntake) {
+        const typeLabel =
+          policy.intake.type_labels[decision.type]?.[0] ??
+          DEFAULT_TYPE_LABELS[decision.type]?.[0] ??
+          decision.type;
+        const currentLabels = normalizedLabelSet(issue);
+        const addLabels = [];
+        if (!currentLabels.has(typeLabel.toLowerCase())) addLabels.push(typeLabel);
+        if (!Object.values(statusLabels).some((label) => currentLabels.has(label.toLowerCase()))) {
+          addLabels.push(statusLabels.backlog);
+        }
+        if (addLabels.length > 0) github.editIssue(issue.number, { addLabels });
+        const auditLines = [
+          `${MARKER_PREFIX}decision ${serializeAutopilotMarker({
+            version: 1,
+            decision: 'admit',
+            issue: Number(issue.number),
+            type: decision.type,
+            proposal_hash:
+              decision.manual?.proposal_hash ??
+              decision.proposalInfo.proposal?.proposal_hash ??
+              null,
+            admitted_at: admitted.admission.admitted_at,
+          })} -->`,
+          '### 已按策略接纳为正式工单',
+          '',
+          `已根据经校验的决策将 issue #${issue.number} 接纳为 \`${decision.type}\` 工单，并绑定 live Issue 身份与来源哈希。`,
+        ];
+        github.comment(issue.number, auditLines.join('\n'));
+      }
+      const container = added.container ?? basename(targetPath);
       const breakdownPath = join(bmadTicketsDir(targetPath), 'tickets.toml');
       if (existsSync(breakdownPath)) addChangedFile(report, projectRoot, breakdownPath);
       const mirrorItem = {
@@ -7494,7 +8707,6 @@ function executePlan(options = {}) {
         assignee: issue.assignees?.[0]?.login ?? '',
         ...(blockers.length ? { after: blockers.map(String) } : {}),
       };
-      const result = bmad.mirror(targetPath, [mirrorItem]);
       const file = result.mirrored?.[0]?.file ?? added.entry?.file ?? null;
       const targetName = basename(targetPath);
       const newRow = {
@@ -7503,6 +8715,7 @@ function executePlan(options = {}) {
         file,
         title: issue.title,
         tracker_id: String(issue.number),
+        remote: String(issue.url ?? admitted.admission.remote ?? ''),
         tracker_status: trackerStatusForIssue(issue, statusLabels),
         assignee: issue.assignees?.[0]?.login ?? '',
         state: trackerStatusForIssue(issue, statusLabels),
@@ -7531,6 +8744,7 @@ function executePlan(options = {}) {
         issue: Number(issue.number),
         ref: added.ref,
         target: container,
+        issue_type: decision.type,
         applied: true,
       });
     };
@@ -7762,12 +8976,7 @@ function executePlan(options = {}) {
     if (!ticket) {
       if (issue.state === 'CLOSED') {
         const stale = statusLabelsOn(issue, statusLabels);
-        const remove = [
-          ...new Set([
-            ...stale,
-            ...issueLabels(issue).filter((label) => INTERNAL_LABELS.has(label.toLowerCase())),
-          ]),
-        ];
+        const remove = [...new Set(stale)];
         if (remove.length) {
           if (canMutateGitHub) {
             github.editIssue(number, { removeLabels: remove });
@@ -7828,8 +9037,25 @@ function executePlan(options = {}) {
             local_state: localStatus || null,
             applied: false,
           });
-          if (canMutateGitHub && !normalizedLabelSet(issue).has(INTERNAL_PAUSED_LABEL)) {
-            github.editIssue(number, { addLabels: [INTERNAL_PAUSED_LABEL] });
+          if (canMutateGitHub) {
+            github.comment(
+              number,
+              markerComment(
+                'content-drift',
+                {
+                  version: 1,
+                  issue: number,
+                  hold: true,
+                  reason: 'source_repo_mismatch',
+                  at: nowIso,
+                },
+                [
+                  '### 已暂停：外部来源仓库不一致',
+                  '',
+                  '已接纳工单的原始来源仓库与当前配置不一致。系统保持本地工单不变，并通过评论事件暂停后续自动处理；需要继续时，请维护者确认后评论 `/bmad resume`。',
+                ].join('\n'),
+              ),
+            );
           }
           continue;
         }
@@ -7859,9 +9085,6 @@ function executePlan(options = {}) {
             applied: canMutateGitHub,
           });
           if (canMutateGitHub) {
-            if (!normalizedLabelSet(issue).has(INTERNAL_PAUSED_LABEL)) {
-              github.editIssue(number, { addLabels: [INTERNAL_PAUSED_LABEL] });
-            }
             if (
               !auditMarkerExists(
                 summary,
@@ -7872,18 +9095,31 @@ function executePlan(options = {}) {
             ) {
               github.comment(
                 number,
-                markerComment(
-                  'audit',
-                  {
-                    kind: 'external-feedback-change',
-                    issue: number,
-                    source_hash: feedbackState.current_source_hash,
-                    action: 'warn_pause',
-                  },
+                multiMarkerComment(
+                  [
+                    [
+                      'content-drift',
+                      {
+                        version: 1,
+                        issue: number,
+                        hold: true,
+                        source_hash: feedbackState.current_source_hash,
+                      },
+                    ],
+                    [
+                      'audit',
+                      {
+                        kind: 'external-feedback-change',
+                        issue: number,
+                        source_hash: feedbackState.current_source_hash,
+                        action: 'warn_pause',
+                      },
+                    ],
+                  ],
                   [
                     '### 已暂停：外部来源内容发生变化',
                     '',
-                    '这个已接纳 issue 在接纳后被外部修改。Autopilot 保持本地工单正文、类型、风险、hitl、依赖与状态不变，并暂停后续自动处理。',
+                    '这个已接纳 issue 在接纳后被外部修改。系统通过评论事件暂停后续自动处理，保持本地工单正文、类型、风险、hitl、依赖与状态不变。',
                     '',
                     '请维护者确认是否需要更新本地工单；确认后评论 `/bmad resume` 继续。',
                   ].join('\n'),
@@ -7902,13 +9138,20 @@ function executePlan(options = {}) {
             local_state: localStatus,
             applied: canMutateGitHub,
           });
-          if (canMutateGitHub && !normalizedLabelSet(issue).has(INTERNAL_PAUSED_LABEL)) {
-            github.editIssue(number, { addLabels: [INTERNAL_PAUSED_LABEL] });
+          if (canMutateGitHub) {
             github.comment(
               number,
-              markerComment(
-                'audit',
-                { kind: 'external-feedback-reopen', issue: number, local_state: localStatus },
+              multiMarkerComment(
+                [
+                  [
+                    'content-drift',
+                    { version: 1, issue: number, hold: true, reason: 'external_feedback_reopen' },
+                  ],
+                  [
+                    'audit',
+                    { kind: 'external-feedback-reopen', issue: number, local_state: localStatus },
+                  ],
+                ],
                 [
                   '### 外部来源重开未改写本地状态',
                   '',
@@ -7931,12 +9174,7 @@ function executePlan(options = {}) {
             mirrorItem.tracker_status = 'dropped';
             addMirrorItem(containerPath, mirrorItem);
           }
-          const remove = [
-            ...new Set([
-              ...statusLabelsOn(issue, statusLabels),
-              ...issueLabels(issue).filter((label) => INTERNAL_LABELS.has(label.toLowerCase())),
-            ]),
-          ];
+          const remove = [...new Set(statusLabelsOn(issue, statusLabels))];
           if (remove.length && canMutateGitHub) github.editIssue(number, { removeLabels: remove });
           report.lifecycle.push({
             type: 'not_planned_close',
@@ -8022,7 +9260,6 @@ function executePlan(options = {}) {
           applied: canMutateGitHub,
         });
         if (canMutateGitHub) {
-          github.editIssue(number, { addLabels: [INTERNAL_PAUSED_LABEL] });
           if (!auditMarkerExists(summary, 'unmerged-close', 'issue', number)) {
             github.comment(
               number,
@@ -8103,7 +9340,12 @@ function executePlan(options = {}) {
           applied: canMutateGitHub,
         });
         if (policy.intake.issue_edit === 'pause' && canMutateGitHub) {
-          github.editIssue(number, { addLabels: [INTERNAL_PAUSED_LABEL] });
+          appendAction(report, {
+            type: 'content_drift_hold',
+            issue: number,
+            source_hash: sourceHash,
+            applied: false,
+          });
         }
         if (
           canMutateGitHub &&
@@ -8127,14 +9369,34 @@ function executePlan(options = {}) {
                 ].join('\n');
           github.comment(
             number,
-            markerComment(
-              'audit',
-              {
-                kind: 'issue-edit',
-                issue: number,
-                source_hash: sourceHash,
-                action: policy.intake.issue_edit,
-              },
+            multiMarkerComment(
+              policy.intake.issue_edit === 'pause'
+                ? [
+                    [
+                      'content-drift',
+                      { version: 1, issue: number, hold: true, source_hash: sourceHash },
+                    ],
+                    [
+                      'audit',
+                      {
+                        kind: 'issue-edit',
+                        issue: number,
+                        source_hash: sourceHash,
+                        action: policy.intake.issue_edit,
+                      },
+                    ],
+                  ]
+                : [
+                    [
+                      'audit',
+                      {
+                        kind: 'issue-edit',
+                        issue: number,
+                        source_hash: sourceHash,
+                        action: policy.intake.issue_edit,
+                      },
+                    ],
+                  ],
               text,
             ),
           );
@@ -8178,7 +9440,6 @@ function executePlan(options = {}) {
           );
           github.editIssue(number, {
             addLabels: hasStatus ? [] : [statusLabels.backlog],
-            removeLabels: [INTERNAL_PAUSED_LABEL, INTERNAL_FAILED_LABEL],
             removeAssignees: botAssigneesToRemove(issue, [summary.lastLeaseAssignee]),
           });
           github.comment(
@@ -8208,12 +9469,7 @@ function executePlan(options = {}) {
           mirrorItem.tracker_status = 'dropped';
           addMirrorItem(containerPath, mirrorItem);
         }
-        const remove = [
-          ...new Set([
-            ...statusLabelsOn(issue, statusLabels),
-            ...issueLabels(issue).filter((label) => INTERNAL_LABELS.has(label.toLowerCase())),
-          ]),
-        ];
+        const remove = [...new Set(statusLabelsOn(issue, statusLabels))];
         if (remove.length && canMutateGitHub) github.editIssue(number, { removeLabels: remove });
         report.lifecycle.push({
           type: 'not_planned_close',
@@ -8270,7 +9526,6 @@ function executePlan(options = {}) {
             applied: canMutateGitHub,
           });
           if (canMutateGitHub) {
-            github.editIssue(number, { addLabels: [INTERNAL_PAUSED_LABEL] });
             if (!auditMarkerExists(summary, 'unmerged-close', 'issue', number)) {
               github.comment(
                 number,
@@ -8318,11 +9573,11 @@ function executePlan(options = {}) {
         ]);
         willRetry = eligibility.canRetry;
         github.editIssue(number, {
-          addLabels: willRetry ? [statusLabels.backlog] : [INTERNAL_FAILED_LABEL],
+          addLabels: willRetry ? [statusLabels.backlog] : [],
           removeLabels: [
             statusLabels['in-progress'],
             statusLabels.review,
-            ...(willRetry ? [INTERNAL_FAILED_LABEL] : [statusLabels.backlog]),
+            ...(willRetry ? [] : [statusLabels.backlog]),
           ],
           removeAssignees: botAssigneesToRemove(issue, [latestLease.assignee]),
         });
@@ -8442,7 +9697,7 @@ function executePlan(options = {}) {
         ]);
         const willRetry = eligibility.canRetry;
         github.editIssue(number, {
-          addLabels: willRetry ? [statusLabels.backlog] : [INTERNAL_FAILED_LABEL],
+          addLabels: willRetry ? [statusLabels.backlog] : [],
           removeLabels: [
             statusLabels.review,
             statusLabels['in-progress'],
@@ -8543,14 +9798,14 @@ function executePlan(options = {}) {
       policy,
       schedule,
     });
-    if (canMutateGitHub) {
+    if (canMutateCommands) {
       github.comment(number, markerComment('command', pending.commandMarker, text));
     }
     appendAction(report, {
       type: 'status_report',
       issue: number,
       comment_id: pending.commentId,
-      applied: canMutateGitHub,
+      applied: canMutateCommands,
     });
   }
 
@@ -8660,6 +9915,11 @@ function executePlan(options = {}) {
           issueNumber: selected.issue,
           statusLabels,
           policyHash: loaded.hash,
+          policy,
+          issueRepo: ticketRepo,
+          ticket: selected.ticket,
+          trustedLogins: markerTrust.trustedLogins,
+          viewerLogin,
           lease: {
             run_id: runId,
             attempt: selected.attempt,
@@ -8748,7 +10008,11 @@ function executePlan(options = {}) {
       }
       let crossRepoPrPermission = null;
       if (!boundary.sameRepo && issue && summary) {
-        if (hasPersistedAuthorizationMarkers(summary) || policy.mode === 'assist' || ticket.hitl) {
+        if (
+          hasPersistedAuthorizationMarkers(summary) ||
+          policy.consume.mode === 'assist' ||
+          ticket.hitl
+        ) {
           const actorInfo = latestApprovalOrRetryActor(issue, summary);
           crossRepoPrPermission = actorInfo
             ? evaluateCrossRepoCommandPermissions({
@@ -8860,7 +10124,7 @@ function executePlan(options = {}) {
         const retry = eligibility.canRetry;
         if (canMutateGitHub) {
           github.editIssue(linkedIssue, {
-            addLabels: retry ? [statusLabels.backlog] : [INTERNAL_FAILED_LABEL],
+            addLabels: retry ? [statusLabels.backlog] : [],
             removeLabels: [
               statusLabels.review,
               statusLabels['in-progress'],
@@ -8940,7 +10204,26 @@ function executePlan(options = {}) {
         continue;
       }
       const liveStatus = trackerStatusForIssue(issue, statusLabels);
-      const excluded = hasExcludedAutopilotLabel(issue, policy);
+      const reducedForMerge = intakeReducer.reduceIntakeState({
+        issue,
+        comments: issue.comments ?? [],
+        policy,
+        now: nowDate,
+        issueRepo: ticketRepo,
+        ticket,
+        approved: approvedIssues.has(Number(linkedIssue)) || summary.approved,
+        externalFeedback: externalFeedbackNumbers.has(Number(linkedIssue)),
+      });
+      const excluded =
+        hasExcludedAutopilotLabel(issue, policy) ||
+        summary.paused ||
+        summary.failed ||
+        reducedForMerge.paused ||
+        reducedForMerge.failed ||
+        reducedForMerge.needsHuman ||
+        reducedForMerge.contentDriftHold ||
+        reducedForMerge.closeConflict ||
+        reducedForMerge.failClosed;
       if (liveStatus !== 'review' || linkedTicketStatus !== 'review' || excluded) {
         report.prs.push({
           number: Number(pr.number),
@@ -11077,7 +12360,7 @@ function recoverConsumeFailure({
   const eligibility = recoveryRetryEligibility(issue, policy, attempt, leaseAssignees);
   const willRetry =
     eligibility.canRetry && !recovery_failed && !TEA_NON_RETRYABLE_FAILURE_KINDS.has(failure_kind);
-  const addLabels = willRetry ? [statusLabels.backlog] : [INTERNAL_FAILED_LABEL];
+  const addLabels = willRetry ? [statusLabels.backlog] : [];
   const removeLabels = [
     statusLabels['in-progress'],
     statusLabels.review,
@@ -11171,7 +12454,7 @@ async function consumeIssue(options = {}) {
     policy_hash: loaded.hash,
     now: nowIso,
     started_at: nowIso,
-    mode: policy.mode,
+    mode: policy.consume.mode,
     dry_run: dryRun,
     issue_repo: null,
     code_repo: null,
@@ -11206,7 +12489,7 @@ async function consumeIssue(options = {}) {
     applied: !dryRun,
   };
   if (!policy.enabled) throw new Error('Autopilot is disabled in policy.');
-  if (policy.mode === 'observe') {
+  if (['observe', 'off'].includes(policy.consume.mode)) {
     throw new Error('Autopilot mode=observe cannot consume issues. Switch to assist or auto.');
   }
 
@@ -11475,6 +12758,12 @@ async function consumeIssue(options = {}) {
     if (!ticket) {
       throw new Error(`Issue #${issueNumber} is not linked to a BMAD ticket.`);
     }
+    intakeCore.assertAdmittedTicket(ticket, {
+      issueRepo: boundary.issueRepo,
+      liveIssue: issue,
+      typeLabels: policy.intake.type_labels,
+      allowRetiredLabels: true,
+    });
     if (activeLease && activeLease.run_id !== runId) {
       throw new Error(`Issue #${issueNumber} is leased by another run (${activeLease.run_id}).`);
     }
@@ -11512,7 +12801,7 @@ async function consumeIssue(options = {}) {
         'In-flight run cannot finish outside the allowed window (allow_inflight_finish = false).',
       );
     }
-    if (policy.mode === 'assist' && !hasApproval) {
+    if (policy.consume.mode === 'assist' && !hasApproval) {
       throw new Error('Assist mode requires an authorized /bmad run approval.');
     }
     if (ticket.hitl && !hasApproval) {
@@ -11534,9 +12823,14 @@ async function consumeIssue(options = {}) {
       );
     }
     const labels = normalizedLabelSet(issue);
+    if (summary.paused) {
+      throw new Error(
+        `Issue #${issueNumber} is paused by a trusted control event or retired label.`,
+      );
+    }
     if (
-      [...INTERNAL_LABELS, ...policy.consume.exclude_labels].some((label) =>
-        labels.has(label.toLowerCase()),
+      [...(policy.intake?.control?.human_gate_labels ?? []), ...policy.consume.exclude_labels].some(
+        (label) => labels.has(label.toLowerCase()),
       )
     ) {
       throw new Error(`Issue #${issueNumber} carries an excluded label.`);
@@ -12107,6 +13401,11 @@ async function consumeIssue(options = {}) {
         issueNumber,
         statusLabels: storeConfig.statusLabels,
         policyHash: loaded.hash,
+        policy,
+        issueRepo: boundary.issueRepo,
+        ticket,
+        trustedLogins: [viewerLogin].filter(Boolean),
+        viewerLogin,
         lease: {
           run_id: runId,
           attempt,
@@ -12401,7 +13700,7 @@ async function consumeIssue(options = {}) {
         ...new Set(
           issueLabels(issue).filter(
             (label) =>
-              !statusLabelSet.has(label.toLowerCase()) && !INTERNAL_LABELS.has(label.toLowerCase()),
+              !statusLabelSet.has(label.toLowerCase()) && !intakeCore.isRetiredInternalLabel(label),
           ),
         ),
       ];
@@ -12848,7 +14147,413 @@ function renderSummary(report) {
   return `${lines.join('\n').trimEnd()}\n`;
 }
 
-const CLI_BOOLEAN = new Set(['--check', '--plan', '--dry-run', '--no-select', '--help', '-h']);
+function tomlScalar(value) {
+  if (typeof value === 'string') return JSON.stringify(value);
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '0';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => tomlScalar(item)).join(', ')}]`;
+  }
+  return JSON.stringify(String(value));
+}
+
+function isTableObject(value) {
+  return isObject(value);
+}
+
+function serializeTomlObject(value, path, lines) {
+  const scalars = [];
+  const tables = [];
+  const arrayTables = [];
+  for (const [key, item] of Object.entries(value ?? {})) {
+    if (item === undefined || item === null) continue;
+    if (isTableObject(item)) tables.push([key, item]);
+    else if (
+      Array.isArray(item) &&
+      item.length > 0 &&
+      item.every((entry) => isTableObject(entry))
+    ) {
+      arrayTables.push([key, item]);
+    } else {
+      scalars.push([key, item]);
+    }
+  }
+  for (const [key, item] of scalars) lines.push(`${key} = ${tomlScalar(item)}`);
+  for (const [key, item] of tables) {
+    const next = path ? `${path}.${key}` : key;
+    lines.push('', `[${next}]`);
+    serializeTomlObject(item, next, lines);
+  }
+  for (const [key, items] of arrayTables) {
+    const next = path ? `${path}.${key}` : key;
+    for (const entry of items) {
+      lines.push('', `[[${next}]]`);
+      serializeTomlObject(entry, next, lines);
+    }
+  }
+}
+
+function policyForToml(policy) {
+  const triage = policy.intake.triage ?? {};
+  const external = { ...(policy.external_feedback ?? {}) };
+  if (isObject(external.analysis)) {
+    const analysis = { ...external.analysis };
+    delete analysis.model_role;
+    delete analysis.api_key_env;
+    delete analysis.selected_by;
+    external.analysis = analysis;
+  }
+  const consume = { ...(policy.consume ?? {}) };
+  delete consume.command_users;
+  delete consume.lease_ttl_minutes;
+  delete consume.execution_timeout_minutes;
+  return {
+    version: 2,
+    enabled: policy.enabled,
+    timezone: policy.timezone,
+    intake: {
+      mode: policy.intake.mode,
+      admission: policy.intake.admission,
+      default_target: policy.intake.default_target,
+      content_drift: policy.intake.content_drift,
+      legacy_backfill: policy.intake.legacy_backfill,
+      type_labels: policy.intake.type_labels,
+      triage: {
+        mode: triage.mode,
+        ...((triage.model_profile ?? triage.selected_profile)
+          ? { model_profile: triage.model_profile ?? triage.selected_profile }
+          : {}),
+        author_associations: triage.author_associations,
+        require_human_for: triage.require_human_for,
+      },
+      external_feedback: external,
+      control: policy.intake.control,
+    },
+    consume,
+    models: policy.models,
+    schedule: policy.schedule,
+  };
+}
+
+function serializePolicyToml(policy) {
+  const lines = [
+    '# bmad-gh Intake v2 policy migrated by bmad-gh.',
+    '# Compatibility and provenance fields from the source policy are not copied.',
+  ];
+  serializeTomlObject(policyForToml(policy), '', lines);
+  return `${lines.join('\n').trimEnd()}\n`;
+}
+
+function resolveMigrationPolicyPath(projectRoot, requestedPath) {
+  const requested = isAbsolute(requestedPath) ? requestedPath : resolve(projectRoot, requestedPath);
+  if (existsSync(requested)) return requested;
+  const legacy = isAbsolute(requestedPath)
+    ? join(dirname(requested), basename(LEGACY_POLICY_PATH))
+    : resolve(projectRoot, LEGACY_POLICY_PATH);
+  if (basename(requested) === basename(DEFAULT_POLICY_PATH) && existsSync(legacy)) return legacy;
+  return requested;
+}
+
+function frontmatterFields(filePath) {
+  const text = readFileSync(filePath, 'utf-8');
+  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+  if (!match) return {};
+  const fields = {};
+  for (const line of match[1].split(/\r?\n/)) {
+    const pair = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
+    if (!pair) continue;
+    let value = pair[2].trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    fields[pair[1]] = value;
+  }
+  return fields;
+}
+
+function markdownBody(filePath) {
+  const text = readFileSync(filePath, 'utf-8');
+  return text.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '').trim();
+}
+
+function findLeafPath(outputFolder, row) {
+  const epic = row.epic ?? row.container ?? 'backlog';
+  const candidates = [
+    join(outputFolder, 'tickets', epic, 'tickets', row.file),
+    join(outputFolder, 'tickets', epic, row.file),
+    join(outputFolder, 'tickets', row.container ?? epic, 'tickets', row.file),
+    join(outputFolder, 'tickets', row.container ?? epic, row.file),
+  ].filter(Boolean);
+  return candidates.find((candidate) => existsSync(candidate)) ?? null;
+}
+
+function collectFormalTreeTickets(bmad) {
+  const status = bmad.status();
+  const outputFolder = status.folder
+    ? resolve(bmad.outputFolder(), status.folder)
+    : bmad.outputFolder();
+  const tickets = [];
+  const seen = new Set();
+  const pushLeaf = (row, containerPath) => {
+    if (!row || typeof row !== 'object') return;
+    const container = row.epic ?? row.container ?? basename(containerPath || '') ?? 'backlog';
+    const identity = row.tracker_id || row.ref || row.file || row.title || '';
+    const key = row.tracker_id ? `tracker:${row.tracker_id}` : `${container}:${identity}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const path =
+      row.file && containerPath
+        ? bmadTicketFilePath(containerPath, row.epic ?? row.container, row.file)
+        : findLeafPath(outputFolder, row);
+    const fields = path && existsSync(path) ? frontmatterFields(path) : {};
+    tickets.push({
+      ref: row.ref ?? row.file ?? row.tracker_id ?? null,
+      type: row.type,
+      title: row.title,
+      description: path && existsSync(path) ? markdownBody(path) : row.title,
+      tracker_id: String(row.tracker_id || fields.tracker_id || ''),
+      remote: String(fields.remote || row.remote || ''),
+      tracker_status: String(row.tracker_status || fields.tracker_status || ''),
+      state: String(row.state || ''),
+      origin: String(fields.origin || row.origin || ''),
+      admitted_at: String(fields.admitted_at || row.admitted_at || ''),
+      admitted_from_hash: String(fields.admitted_from_hash || row.admitted_from_hash || ''),
+      issue_repo: String(fields.issue_repo || row.issue_repo || ''),
+      container,
+      container_path: containerPath,
+      file: path,
+      trackable: true,
+    });
+  };
+  const activePath = status.folder
+    ? resolveTicketContainer(bmad.outputFolder(), status.folder)
+    : bmad.outputFolder();
+  for (const row of status.tickets ?? []) pushLeaf(row, activePath);
+  if (status.backlog && Array.isArray(status.backlog.tickets)) {
+    const backlogPath = resolveTicketContainer(
+      bmad.outputFolder(),
+      status.backlog.folder ?? 'backlog',
+    );
+    for (const row of status.backlog.tickets) pushLeaf(row, backlogPath);
+  }
+  const containers = new Set(listBmadContainers(bmad.outputFolder()));
+  for (const containerPath of containers) {
+    if (containerPath === activePath) continue;
+    try {
+      const view = bmad.status(containerPath);
+      for (const row of view?.tickets ?? []) pushLeaf(row, containerPath);
+    } catch {
+      // A malformed side container must not hide the active tree.
+    }
+  }
+  for (const epicFolder of containers) {
+    if (!basename(epicFolder).startsWith('epic-')) continue;
+    const epicPath = join(epicFolder, `${basename(epicFolder)}.md`);
+    if (!existsSync(epicPath)) continue;
+    const fields = frontmatterFields(epicPath);
+    const key = `epic:${epicFolder}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tickets.push({
+      ref: basename(epicFolder),
+      type: 'epic',
+      title: fields.title ?? basename(epicFolder),
+      description: markdownBody(epicPath),
+      tracker_id: String(fields.tracker_id || ''),
+      remote: String(fields.remote || ''),
+      tracker_status: String(fields.tracker_status || fields.status || ''),
+      state: String(fields.status || ''),
+      origin: String(fields.origin || ''),
+      admitted_at: String(fields.admitted_at || ''),
+      admitted_from_hash: String(fields.admitted_from_hash || ''),
+      issue_repo: String(fields.issue_repo || ''),
+      container: basename(epicFolder),
+      container_path: epicFolder,
+      file: epicPath,
+      trackable: true,
+    });
+  }
+  return { tickets, labels: status, outputFolder };
+}
+
+function updateFrontmatterFile(filePath, updates) {
+  const original = readFileSync(filePath, 'utf-8');
+  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(original);
+  if (!match) throw new Error(`frontmatter missing in ${filePath}`);
+  let frontmatter = match[1];
+  for (const [key, value] of Object.entries(updates)) {
+    if (value === undefined || value === null || value === '') continue;
+    const line = `${key}: ${JSON.stringify(String(value))}`;
+    frontmatter = new RegExp(`^${key}:.*$`, 'm').test(frontmatter)
+      ? frontmatter.replace(new RegExp(`^${key}:.*$`, 'm'), line)
+      : `${frontmatter}\n${line}`;
+  }
+  const updated = original.replace(match[0], `---\n${frontmatter}\n---`);
+  const temp = `${filePath}.${process.pid}.intake.tmp`;
+  writeFileSync(temp, updated);
+  renameSync(temp, filePath);
+}
+
+function createCliGitHubContext(projectRoot, policy) {
+  const sensitiveEnvNames = [
+    ...new Set(
+      Object.values(policy.models.profiles)
+        .map((profile) => profile.api_key_env)
+        .filter(Boolean),
+    ),
+  ];
+  const storeConfig = readStoreConfig(projectRoot, sensitiveEnvNames);
+  if (storeConfig.store !== 'github') {
+    throw new Error(`Intake migration requires GitHub store, found ${storeConfig.store}`);
+  }
+  const bmad = createBmad(projectRoot, { sensitiveEnvNames });
+  const github = createGitHub({ repo: storeConfig.repo, sensitiveEnvNames });
+  const boundary = sharedGithub.resolveRepositoryBoundary(projectRoot, storeConfig, {
+    checkout: githubCheckoutInfo(github),
+  });
+  return { sensitiveEnvNames, storeConfig, bmad, github, boundary };
+}
+
+function runLabelMigrationCommand(options, context) {
+  const issues = context.github.listIssues();
+  const labels = typeof context.github.listLabels === 'function' ? context.github.listLabels() : [];
+  const dryRun = options.dryRun || !options.confirm;
+  return intakeMigrate.applyLegacyLabelMigration({
+    issues,
+    labels,
+    github: context.github,
+    dryRun,
+    confirm: options.confirm,
+    deleteLabels: options.deleteLabels,
+    noComment: options.noComment,
+    at: options.now ?? new Date().toISOString(),
+  });
+}
+
+function runBackfillCommand(options, context, policy) {
+  const { tickets } = collectFormalTreeTickets(context.bmad);
+  const dryRun = options.dryRun || !options.confirm;
+  const result = intakeMigrate.backfillLegacyIssues({
+    tickets,
+    github: context.github,
+    bmad: context.bmad,
+    dryRun,
+    confirm: options.confirm,
+    completed: options.completed === true,
+    legacyBackfill: options.legacyBackfill ?? policy.intake.legacy_backfill,
+    issueRepo: context.boundary.issueRepo,
+    now: options.now ?? new Date().toISOString(),
+  });
+  if (dryRun || !result.ok) return result;
+  for (const created of result.created ?? []) {
+    const matching = tickets.find((ticket) => ticket.ref === created.ref);
+    if (!matching?.file) continue;
+    updateFrontmatterFile(matching.file, {
+      tracker_id: String(created.issue),
+      remote: created.remote,
+      origin: 'legacy_backfill',
+      admitted_at: options.now ?? new Date().toISOString(),
+      admitted_from_hash: created.admitted_from_hash ?? null,
+      issue_repo: context.boundary.issueRepo,
+      tracker_status: 'backlog',
+    });
+  }
+  return result;
+}
+
+function runAuditCommand(options, context, policy = null) {
+  const { tickets } = collectFormalTreeTickets(context.bmad);
+  const liveIssues = context.github.listIssues();
+  const audit = intakeCore.auditIssueFirstTickets(tickets, {
+    issueRepo: context.boundary.issueRepo,
+    liveIssues,
+    strict: options.strict === true,
+    typeLabels: policy?.intake?.type_labels,
+  });
+  return {
+    schema_version: 1,
+    command: 'audit-issue-first',
+    strict: options.strict === true,
+    issue_repo: context.boundary.issueRepo,
+    checked: audit.checked,
+    ok: audit.ok,
+    violations: audit.violations,
+    tickets: tickets.map((ticket) => ({
+      ref: ticket.ref,
+      type: ticket.type,
+      tracker_id: ticket.tracker_id,
+      remote: ticket.remote,
+      origin: ticket.origin,
+    })),
+  };
+}
+
+function runAssertAdmittedCommand(options, context) {
+  const { tickets } = collectFormalTreeTickets(context.bmad);
+  let ticket = null;
+  if (options.ticketRef) {
+    ticket = tickets.find((item) => item.ref === String(options.ticketRef)) ?? null;
+  }
+  if (!ticket && options.issueNumber) {
+    ticket =
+      tickets.find((item) => String(item.tracker_id) === String(options.issueNumber)) ?? null;
+  }
+  if (!ticket) {
+    return {
+      ok: false,
+      code: 'ticket_not_found',
+      message: 'formal ticket not found for assertion',
+    };
+  }
+  const number = Number(options.issueNumber ?? ticket.tracker_id);
+  let liveIssue = null;
+  try {
+    liveIssue =
+      Number.isInteger(number) && number > 0
+        ? context.github.issue(number, { refresh: true })
+        : null;
+  } catch {
+    liveIssue = null;
+  }
+  const result = intakeCore.evaluateAdmittedTicket(ticket, {
+    issueRepo: context.boundary.issueRepo,
+    liveIssue,
+    typeLabels: undefined,
+    allowRetiredLabels: true,
+  });
+  return {
+    schema_version: 1,
+    command: 'assert-admitted',
+    ok: result.ok,
+    ...(result.ok
+      ? {
+          tracker_id: result.tracker_id,
+          remote: result.remote,
+          identity: result.identity,
+          type: result.type,
+        }
+      : { code: result.code, message: result.message }),
+    ref: ticket.ref,
+  };
+}
+
+const CLI_BOOLEAN = new Set([
+  '--check',
+  '--plan',
+  '--dry-run',
+  '--no-select',
+  '--confirm',
+  '--strict',
+  '--delete-labels',
+  '--no-comment',
+  '--completed',
+  '--enable-proposal',
+  '--help',
+  '-h',
+]);
 const CLI_VALUE = new Set([
   '--policy',
   '--project-root',
@@ -12867,8 +14572,23 @@ const CLI_VALUE = new Set([
   '--base-branch',
   '--report',
   '--preflight-failure',
+  '--output',
+  '--triage-model-profile',
+  '--ticket',
+  '--legacy-backfill',
 ]);
-const CLI_COMMANDS = new Set(['check', 'plan', 'handle', 'consume', 'summary']);
+const CLI_COMMANDS = new Set([
+  'check',
+  'plan',
+  'handle',
+  'consume',
+  'summary',
+  'migrate',
+  'convert-labels',
+  'backfill-legacy-issues',
+  'audit',
+  'assert-admitted',
+]);
 
 function parseCliArgs(argv) {
   const options = {
@@ -12891,6 +14611,16 @@ function parseCliArgs(argv) {
     preflightFailure: null,
     dryRun: false,
     noSelect: false,
+    confirm: false,
+    strict: false,
+    deleteLabels: false,
+    noComment: false,
+    completed: false,
+    enableProposal: false,
+    outputPath: null,
+    triageModelProfile: null,
+    ticketRef: null,
+    legacyBackfill: null,
     help: false,
     prComment: false,
   };
@@ -12907,6 +14637,12 @@ function parseCliArgs(argv) {
       else if (arg === '--plan') options.command = options.command ?? 'plan';
       else if (arg === '--dry-run') options.dryRun = true;
       else if (arg === '--no-select') options.noSelect = true;
+      else if (arg === '--confirm') options.confirm = true;
+      else if (arg === '--strict') options.strict = true;
+      else if (arg === '--delete-labels') options.deleteLabels = true;
+      else if (arg === '--no-comment') options.noComment = true;
+      else if (arg === '--completed') options.completed = true;
+      else if (arg === '--enable-proposal') options.enableProposal = true;
       continue;
     }
     if (!CLI_VALUE.has(arg)) throw new Error(`Unknown argument "${arg}".`);
@@ -12936,6 +14672,10 @@ function parseCliArgs(argv) {
     else if (arg === '--event-repo') options.eventRepo = value;
     else if (arg === '--base-branch') options.baseBranch = value;
     else if (arg === '--report') options.reportPath = value;
+    else if (arg === '--output') options.outputPath = value;
+    else if (arg === '--triage-model-profile') options.triageModelProfile = value;
+    else if (arg === '--ticket') options.ticketRef = value;
+    else if (arg === '--legacy-backfill') options.legacyBackfill = value;
     else if (arg === '--preflight-failure') {
       if (!PREFLIGHT_FAILURE_KINDS.has(value)) {
         throw new Error(`Unsupported --preflight-failure value ${JSON.stringify(value)}.`);
@@ -12971,6 +14711,11 @@ function usage() {
   node autopilot.mjs handle [--event-type TYPE] [--event-action ACTION] [--issue N] [--pr N]
   node autopilot.mjs consume --issue N [--run-id ID] [--model-profile NAME] [--dry-run]
   node autopilot.mjs summary --report FILE
+  node autopilot.mjs migrate [--policy PATH] [--triage-model-profile NAME] [--output FILE] [--confirm]
+  node autopilot.mjs convert-labels [--dry-run] [--confirm] [--delete-labels] [--no-comment]
+  node autopilot.mjs backfill-legacy-issues [--dry-run] [--confirm] [--legacy-backfill open|closed] [--completed]
+  node autopilot.mjs audit [--strict]
+  node autopilot.mjs assert-admitted (--ticket REF | --issue N)
 `;
 }
 
@@ -12996,23 +14741,103 @@ async function main(argv = process.argv.slice(2)) {
   const projectRoot = resolve(options.projectRoot ?? process.cwd());
   const policyPath = options.policyPath ?? DEFAULT_POLICY_PATH;
   if (options.command === 'check') {
-    const loaded = loadPolicy(policyPath, { projectRoot });
+    const loaded = loadPolicy(policyPath, { projectRoot, strict: options.strict === true });
     process.stdout.write(
       `${JSON.stringify(
         {
           ok: true,
+          version: loaded.policy.version,
           policy: loaded.path,
           policy_hash: loaded.hash,
           enabled: loaded.policy.enabled,
           mode: loaded.policy.mode,
+          intake_mode: loaded.policy.intake.mode,
+          consume_mode: loaded.policy.consume.mode,
           timezone: loaded.policy.timezone,
           windows: loaded.policy.schedule.windows.length,
+          compatibility: loaded.compatibility,
         },
         null,
         2,
       )}\n`,
     );
     return 0;
+  }
+  if (options.command === 'migrate') {
+    const sourcePath = resolveMigrationPolicyPath(projectRoot, policyPath);
+    const loaded = loadPolicy(sourcePath, {
+      projectRoot,
+      triageModelProfile: options.triageModelProfile,
+      enableProposal: options.enableProposal || Boolean(options.triageModelProfile),
+    });
+    const toml = serializePolicyToml(loaded.policy);
+    const outputPath = options.outputPath
+      ? isAbsolute(options.outputPath)
+        ? options.outputPath
+        : resolve(projectRoot, options.outputPath)
+      : resolve(projectRoot, DEFAULT_POLICY_PATH);
+    const dryRun = options.dryRun || !options.confirm;
+    if (!dryRun) {
+      mkdirSync(dirname(outputPath), { recursive: true });
+      const temp = `${outputPath}.tmp-${process.pid}-${Date.now()}`;
+      writeFileSync(temp, toml);
+      renameSync(temp, outputPath);
+    }
+    process.stdout.write(
+      `${JSON.stringify(
+        {
+          ok: true,
+          schema_version: 1,
+          command: 'migrate',
+          dry_run: dryRun,
+          source: loaded.path,
+          output: dryRun ? null : outputPath,
+          compatibility: loaded.compatibility,
+          policy: dryRun ? loaded.policy : undefined,
+          toml: dryRun ? toml : undefined,
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    return 0;
+  }
+  if (
+    ['convert-labels', 'backfill-legacy-issues', 'audit', 'assert-admitted'].includes(
+      options.command,
+    )
+  ) {
+    let loaded = null;
+    let commandPolicy = null;
+    if (options.command === 'audit' || options.command === 'assert-admitted') {
+      try {
+        loaded = loadPolicy(policyPath, { projectRoot });
+        commandPolicy = loaded.policy;
+      } catch (error) {
+        if (options.policyPath || !String(error?.message ?? '').includes('policy file not found')) {
+          throw error;
+        }
+        commandPolicy = { models: { profiles: {} } };
+      }
+    } else {
+      loaded = loadPolicy(policyPath, { projectRoot });
+      commandPolicy = loaded.policy;
+    }
+    const context = createCliGitHubContext(projectRoot, commandPolicy);
+    let result;
+    if (options.command === 'convert-labels') {
+      result = runLabelMigrationCommand(options, context);
+    } else if (options.command === 'backfill-legacy-issues') {
+      result = runBackfillCommand(options, context, commandPolicy);
+    } else if (options.command === 'audit') {
+      result = runAuditCommand(options, context, commandPolicy);
+    } else {
+      result = runAssertAdmittedCommand(options, context);
+    }
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    if (options.command === 'audit') return options.strict && !result.ok ? 1 : 0;
+    if (options.command === 'assert-admitted') return result.ok ? 0 : 1;
+    return result.ok === false ? 1 : 0;
   }
   if (options.command === 'summary') {
     if (!options.reportPath) throw new Error('summary requires --report <file>');
@@ -13096,33 +14921,85 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     });
 }
 
+const assertNoRetiredInternalLabels = intakeCore.assertNoRetiredInternalLabels;
+const admissionMetadata = intakeCore.admissionMetadata;
+const applyLegacyLabelMigration = intakeMigrate.applyLegacyLabelMigration;
+const assertAdmittedTicket = intakeCore.assertAdmittedTicket;
+const auditIssueFirstTickets = intakeCore.auditIssueFirstTickets;
+const backfillLegacyIssues = intakeMigrate.backfillLegacyIssues;
+const claimIntakeLease = intakeReducer.claimIntakeLease;
+const evaluateAdmittedTicket = intakeCore.evaluateAdmittedTicket;
+const INTAKE_MARKER_PREFIX = intakeCore.INTAKE_MARKER_PREFIX;
+const isRetiredInternalLabel = intakeCore.isRetiredInternalLabel;
+const planLegacyBackfill = intakeMigrate.planLegacyBackfill;
+const planLegacyLabelMigration = intakeMigrate.planLegacyLabelMigration;
+const migratePolicyV1ToV2 = intakeCore.migratePolicyV1ToV2;
+const normalizePolicyV2Shape = intakeCore.normalizePolicyV2Shape;
+const parseIntakeCommand = intakeReducer.parseIntakeCommand;
+const parseIntakeMarkers = intakeReducer.parseIntakeMarkers;
+const parseintakeCommand = intakeReducer.parseIntakeCommand;
+const parseintakeMarkers = intakeReducer.parseIntakeMarkers;
+const reduceIntakeState = intakeReducer.reduceIntakeState;
+const RETIRED_INTERNAL_LABELS = intakeCore.RETIRED_INTERNAL_LABELS;
+const issueIdentity = intakeCore.issueIdentity;
+const computeIssueSourceHash = intakeCore.computeIssueSourceHash;
+const validateLiveIssue = intakeCore.validateLiveIssue;
+
 export {
+  admissionMetadata,
+  admitMaterialize,
+  applyLegacyLabelMigration,
+  assertAdmittedTicket,
+  assertNoRetiredInternalLabels,
+  auditIssueFirstTickets,
+  backfillLegacyIssues,
   buildCodexInvocation,
   buildPullRequestBody,
   canAutoMerge,
+  claimIntakeLease,
+  collectFormalTreeTickets,
   compareQueueCandidates,
+  computeIssueSourceHash,
   computePolicyHash,
   consumeIssue,
   createTempCodexHome,
   DEFAULT_POLICY_PATH,
+  evaluateAdmittedTicket,
   evaluateCi,
+  evaluateIntakeProposal,
   evaluateSchedule,
   executePlan,
   guardChangedFiles,
+  INTAKE_MARKER_PREFIX,
   isCommandAuthorized,
   isLegacyAutopilotPrBody,
+  isRetiredInternalLabel,
+  issueIdentity,
+  loadBmadRows,
   loadPolicy,
+  migratePolicyV1ToV2,
   normalizeDay,
+  normalizePolicyV2Shape,
   PolicyError,
   parseBmadCommand,
   parseClock,
+  parseIntakeCommand,
+  parseIntakeMarkers,
+  parseintakeCommand,
+  parseintakeMarkers,
   parseToml,
+  planLegacyBackfill,
+  planLegacyLabelMigration,
+  RETIRED_INTERNAL_LABELS,
   readAutopilotMarkers,
+  reduceIntakeState,
   renderCodexConfig,
   renderSummary,
   selectConsumable,
+  serializePolicyToml,
   shouldIntake,
   trackerStatusForIssue,
   updatePullRequestBody,
+  validateLiveIssue,
   validatePolicy,
 };

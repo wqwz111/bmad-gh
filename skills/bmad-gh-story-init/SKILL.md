@@ -1,21 +1,23 @@
 ---
 name: bmad-gh-story-init
-description: 'Connect BMad''s ticket tree to GitHub Issues: sets up Sofia''s GitHub store, adopts a legacy v2 issue map (without creating duplicates), and has Sofia publish the rest. Idempotent: safe to re-run. Use when the user asks to set up GitHub for BMad tickets, to publish tickets to GitHub, or to adopt a legacy v2 issue map.'
+description: 'Validate and connect BMad''s issue-first ticket tree to GitHub Issues: sets up Sofia''s GitHub store, adopts a legacy v2 issue map without duplicates, validates existing live Issue mappings, and fails closed on local-only tickets. Never publishes local-first tickets. Idempotent: safe to re-run. Use when the user asks to initialize or validate GitHub for BMad tickets, or to adopt a legacy v2 issue map.'
 ---
 
-# Story Init: Ticket Tree → GitHub Issues
+# Story Init: Issue-first GitHub Validation & Store Initialization
 
-BMad v7 keeps the backlog as a ticket tree that Sofia (`bmad-agent-po`) plans, slices and publishes. With her GitHub
-Issues store, an initiative becomes a milestone, an epic a parent issue, and each story, spike or bug a sub-issue with
-status labels (`backlog`, `in-progress`, `review`); done and dropped are closed issues. Each ticket records its issue in
-its own frontmatter (`tracker_id`, `remote`).
+BMad v7 keeps the backlog as a ticket tree that Sofia (`bmad-agent-po`) plans and slices. Under the unified Intake
+contract, every formal epic container, story, spike, bug and backlog ticket must first have a live GitHub Issue in
+`issueRepo`; the accepted local ticket is the planning working copy and records `tracker_id`, `remote`,
+`origin`, `admitted_at` and `admitted_from_hash` in frontmatter. Pure local scratch/planning drafts are not
+formal tickets.
 
 bmad-gh builds on that store instead of keeping its own issue map. This skill:
 
 1. Checks the ticket tree exists
 2. Sets up Sofia's GitHub store, if it is not set up yet
 3. Adopts a legacy v2 issue map, so no story gets a second issue
-4. Has Sofia publish what is still missing
+4. Validates that every formal ticket already has a matching live Issue in `issueRepo`
+5. Fails closed on local-only or cross-repository tickets; it never creates missing Issues
 
 It is **idempotent**: safe to re-run whenever tickets were added.
 
@@ -120,20 +122,28 @@ BMad v7 tickets **before** Sofia publishes, or she would file every story a seco
 
 ---
 
-## Phase 4: Publish with Sofia
+## Phase 4: Validate Issue-first Admission (No Local-first Publication)
 
-Invoke the `bmad-agent-po` skill and ask it to **publish the active initiative to GitHub Issues**. Tell it that tickets
-already carrying a `tracker_id` are published and must not be filed again. Sofia creates the initiative's milestone, an
-issue per epic, an issue per unpublished ticket, and the sub-issue and blocked-by links, then mirrors the new issue
-numbers into the tree. All issue creation, type/status labels, milestones, comments, assignees and parent/child or
-blocked-by relations must target `issueRepo`; `codeRepo` is only inspected for repository identity and never receives
-issue metadata. Explicitly exclude accepted external-feedback tickets (`feedback_accepted: true` or existing
-`bmad-gh-feedback:accept` Notes): the shared acceptance core already created the issue mapping (with `tracker_id`/`remote` pointing to `issueRepo`) and collaboration
-mirror, so Story Init must never create a second issue or reset their labels/relations. Relay her questions and approvals
-to the user.
+Story Init is **validation and store initialization only**. It must never create a GitHub Issue from a local ticket and
+must never offer “publish the rest” as a normal path.
 
-Before publishing, verify every existing `tracker_id` and `remote` still belongs to `issueRepo`. If a ticket's
-`remote` points to another repository, HALT and report the mismatch; never migrate, recreate or re-map it silently.
+1. Run the shared issue-first audit:
+   ```bash
+   node "{skill-root}/../bmad-gh-autopilot/scripts/autopilot.mjs" audit --strict --project-root "{project-root}"
+   ```
+   (or `node .github/scripts/bmad-gh-autopilot.mjs audit --strict` when the workflow copy is installed). The audit
+   checks epic containers and leaf tickets, live Issue existence, `issueRepo`, `tracker_id`, `remote`, duplicate
+   mappings and source metadata.
+2. If any formal ticket lacks `tracker_id`/`remote` or its live Issue is missing, HALT and report the exact refs.
+   - For a newly planned ticket, create the GitHub Issue first and use the unified intake `admit/materialize` path.
+   - Only for historical local-only tickets, the maintainer may explicitly run
+     `backfill-legacy-issues --dry-run`, review the plan, then run it with explicit confirmation. That capability is
+     one-time, is never called by Story Init, and must be closed after migration.
+3. If a ticket's `remote` points to another repository, HALT; likewise HALT if its Issue is absent/closed
+   unexpectedly or `tracker_id` is duplicated. Never migrate, recreate or re-map it silently.
+4. **Explicitly exclude accepted external-feedback tickets** (`feedback_accepted: true` or `bmad-gh-feedback:accept` Notes). Accepted external-feedback tickets may carry `feedback_accepted: true` or split Notes containing
+   `bmad-gh-feedback:accept`; they already carry live Issue mappings and `tracker_id`/`remote` from the shared
+   acceptance core, so never create a second Issue or reset their labels/relations; must never create a second issue.
 
 ---
 
@@ -151,7 +161,7 @@ replace it.
 === Story Init Complete ===
 
 Store:       GitHub Issues (<repo>)
-Tickets:     <N> published, <N> still unpublished
+Tickets:     <N> validated, <N> missing live Issue
 Legacy v2:   <N adopted / none found>   <unmatched: N, if any>
 Retired:     <issue map, status:* labels, epic milestones — what the user approved / nothing>
 

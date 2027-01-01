@@ -63,7 +63,7 @@ risk: high
 - Non-goal: 不自动将 `epic` 拆分为子工单，也不修改现有 GitHub issue 标题/正文。
 - Non-goal: 不把 `CONTRIBUTOR` 或未知作者设为默认分诊授权；默认只允许 `OWNER` 与 `MEMBER`。
 - Touch point: skills/bmad-gh-autopilot/scripts/autopilot.mjs — intake 类型映射与确定性分诊；owner: epic-autopilot-intake。
-- Touch point: skills/bmad-gh-autopilot/assets/gh-autopilot.toml 与 _bmad/custom/gh-autopilot.toml — 分诊策略与保守默认；owner: epic-autopilot-intake。
+- Touch point: skills/bmad-gh-autopilot/assets/gh-intake.toml 与 _bmad/custom/gh-intake.toml — 分诊策略与保守默认；owner: epic-autopilot-intake。
 - Touch point: skills/bmad-gh-autopilot/SKILL.md 与 docs/reference/autopilot.md — 配置、迁移与安全说明；owner: epic-autopilot-intake。
 
 ## References

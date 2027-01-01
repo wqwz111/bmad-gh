@@ -4,7 +4,7 @@ type: initiative
 title: "bmad-gh 插件持续演进"
 parent: ""
 covers: []
-okrs: ["OKR-1", "OKR-2", "OKR-3", "OKR-4", "OKR-5", "OKR-6", "OKR-7", "OKR-8", "OKR-9"]
+okrs: ["OKR-1", "OKR-2", "OKR-3", "OKR-4", "OKR-5", "OKR-6", "OKR-7", "OKR-8", "OKR-9", "OKR-10", "OKR-11", "OKR-12", "OKR-13"]
 sources: []
 companions: []
 after: []
@@ -34,6 +34,10 @@ risk: high
 | OKR-7 | 外部反馈入口、未接纳隔离与模型驱动提案可审计性 | 无写权限外部用户只能提交无结构 GitHub Issue，缺少可信来源判定、未接纳隔离、模型驱动的 bug/功能/spike 分类去重与可审计中文提案 | bug/feature/spike/其他 Issue Forms、可信元数据来源判定、最小状态标签、限额与未接纳隔离生效，Autopilot 与人工路径均经配置模型生成可读简体中文提案 | 模型直接生成 bug/story/spike/需澄清/疑似重复/拒绝分类、重复候选、摘要、范围/非目标、验收条件、风险/依赖与归属建议，保留复现/环境/严重程度，重复运行幂等且不覆盖人工编辑 | Autopilot 模型只在独立只读上下文运行，无 GitHub 写权限/仓库写 token、无 shell/git/gh/仓库写工具，模型密钥只注入该上下文，输出经 schema/allowlist 校验后交给无模型密钥的写回阶段，失败 fail-closed/跳过且不回退规则；模型不得接纳或写回，observe/dry-run 零写入，旧 intake/triage 语义不变 | Issue Forms/策略与 fake GitHub/真实临时工单树测试、隔离模型与密钥哨兵测试、schema/allowlist 与模型失败无规则回退测试、提案 marker、`tickets.py status/trace` | epic-external-feedback-intake |
 | OKR-8 | 外部反馈显式接纳到可执行工单的闭环可靠性 | 缺授权接纳闸门、模型提案到分类型工单的材料化、issue 映射与外部变更隔离，人工与 Autopilot 无共享语义 | 默认 OWNER/MEMBER 或配置允许的维护者通过 `/bmad accept-feedback` 显式接纳经 schema 校验的模型提案，未授权/过期/歧义/模型缺失或校验失败 fail-closed，产出 refined story/spike/bug 与 tracker 映射 | bug 工单保留模型生成并经校验的复现/环境/严重程度与回归验收，spike/story 按类型细化；独立 backlog 与现有 epic 归属、父子/blocked-by/标签/状态镜像、双路径共享非语义接纳核心、重复与并发接纳幂等 | 模型无法接纳或写回；接纳/写回/plan/consume 不接收外部分析模型密钥，分析只在只读隔离上下文运行；接纳后外部编辑/关闭/重开不静默改写本地工单，策略模板默认关闭或 observe，迁移兼容、最小权限与真实边界测试通过 | 接纳审计 marker 与工单 Notes、分类型字段与 GitHub issue/label/blocked-by 校验、CLI 并发/回滚测试、模型与密钥哨兵、全量检查与 trace | epic-external-feedback-acceptance |
 | OKR-9 | 独立仓库 Issue 源的端到端可靠性与权限隔离 | `[tickets] repo` 与部分跨仓雏形存在，但 Story Init/Sync/Workflow/Autopilot/反馈/权限未被统一契约覆盖，仍默认围绕当前仓库 | 显式配置后，Story Init、PR 关联、手工 Story Sync、Autopilot 与外部反馈均在 `issueRepo` 使用 issue、在 `codeRepo` 使用 PR，错误仓库或令牌失败即停止 | 跨仓 Story Sync workflow/事件桥、Autopilot auto-merge 同运行关闭回写与反馈接纳端到端可恢复，默认本仓行为不变 | 所有跨仓操作具备最小权限 token 分离、仓库身份审计、兼容迁移边界与真实边界回归，多项目 workspace 可独立配置不同 issue 仓库 | fake `gh`/`uv`/Codex、真实临时 Git/工单树、token 哨兵、workflow 契约、BMAD trace 与文档一致性 | epic-cross-repo-issues |
+| OKR-10 | Issue-first 准入与本地物化不变量 | 正式工单可先本地创建再补 Issue，Story Init 承担发布职责，准入来源无法审计 | 所有正式 epic/story/spike/bug/backlog 先有 live Issue，统一 admit/materialize 写来源与哈希，Story Init/Build/Sync 反向拒绝 local-only | 历史迁移仅允许一次性显式 backfill，审计 strict 与真实临时树覆盖缺失/错仓/重复映射 | 所有入口共享同一领域模型与不变量，普通流程不得绕过 live Issue 校验 | 身份/准入/回填边界测试、`tickets.py` 行为、trace 与 live Issue audit | epic-issue-first-admission |
+| OKR-11 | 统一 triage、事件 reducer 与无内部标签控制面 | 普通 Issue 关键词 triage、外部反馈 proposal 与 `autopilot:*` 标签各自表达状态 | 显式类型标签走快速路径，缺类型统一走隔离模型 proposal，事件 reducer 双读旧 marker 并确定性派生暂停/失败/重试/lease | 引擎完全停止写内部标签，迁移工具完成旧标签转换与严格校验，模型失败不回退规则 | 新控制面仅由可信评论、公开标签、assignee 与关闭状态组成，乱序/并发/来源缺失均 fail-closed | 纯 reducer、并发 claim、模型失败、标签迁移和源码零写入测试 | epic-unified-triage-control |
+| OKR-12 | 统一 Intake 生命周期、权限与跨仓隔离 | plan、proposal、接纳、消费、关闭与反馈写回分散在多个入口，workflow 顶层宽权限扩散 | 单一逻辑控制器串起 observe→decision→admit→claim→consume→reconcile，workflow 按 job 最小授权 | 分析 job 无 GitHub token/checkout；Issue、代码、relay、模型密钥隔离，guardrails/TEA/PR 证明保持 | 跨仓 token 哨兵与错误权限 fail-closed，自动合并/关闭闭环在统一生命周期中保持可审计 | workflow 权限契约、token 哨兵、fake 端到端与既有安全回归 | epic-intake-lifecycle-permissions |
+| OKR-13 | 策略迁移、真实边界验证与 dogfood 收尾 | v1 `gh-autopilot.toml` 与旧标签/旧关键词规则仍为规范，默认模板与仓库高权限未清晰隔离 | 新规范为 v2 `gh-intake.toml`，旧配置兼容加载并提示迁移，模板保持保守，本仓高权限由维护者显式保留 | 真实边界矩阵、TEA gate、文档/规则/安装副本一致性、旧标签引用清零与 dogfood 迁移全部落地 | 完整验证、独立评审、PR 交付与结果证据可复现，不通过迁移模板扩散高权限 | policy/migrate CLI、字节一致检查、`npm run check`/`npm test`、TEA 与 GitHub 迁移记录 | epic-intake-migration-validation |
 
 ## Capabilities
 
@@ -48,6 +52,10 @@ risk: high
 | CAP-7 | 外部反馈入口与模型驱动提案：以 bug/feature/spike Issue Forms、可信元数据来源判定、单一 `feedback:*` 状态族、不可信数据边界与隔离只读模型分析，产出模型直接生成、schema 校验且不覆盖人工编辑的简体中文提案 | epic-external-feedback-intake | OKR-7 |
 | CAP-8 | 外部反馈显式接纳与可执行工单闭环：以可验证维护者动作触发模型提案的分类型事务性工单落地、标签切换、协作镜像、消费隔离、外部变更隔离和保守分发 | epic-external-feedback-acceptance | OKR-8 |
 | CAP-9 | 独立 Issue 源仓库：以统一配置解析、代码/issue 仓库边界、跨仓 PR 关闭与合并证明、Story Sync workflow/事件桥、Autopilot 生命周期与外部反馈复用，让 issues 可托管在独立 GitHub 仓库而代码、worktree、PR 与 CI 留在当前项目仓库 | epic-cross-repo-issues | OKR-9 |
+| CAP-10 | Issue-first 领域模型与统一物化：以仓库限定身份、准入来源、唯一 admit/materialize、Story 流程反向拒绝和一次性历史回填建立 `Ticket ⇒ live Issue` 不变量 | epic-issue-first-admission | OKR-10 |
+| CAP-11 | 统一 triage 与事件控制面：以显式类型标签快速路径、隔离模型 proposal、纯事件 reducer、旧 marker 双读和旧标签迁移替代关键词规则与内部标签 | epic-unified-triage-control | OKR-11 |
+| CAP-12 | 统一生命周期与最小权限：以单一逻辑控制器、按 job 分权的 workflow、双仓 token 隔离和既有自动合并/TEA/PR 证明完成统一 Intake 编排 | epic-intake-lifecycle-permissions | OKR-12 |
+| CAP-13 | 迁移、真实边界验证与 dogfood：以 v2 策略兼容迁移、真实失败矩阵、TEA 门禁、文档同步、旧标签引用清零和本仓显式高权限完成交付 | epic-intake-migration-validation | OKR-13 |
 
 ## Invariants
 
@@ -75,6 +83,10 @@ risk: high
 - OKR-7 达到 Passable：bug/feature/spike/其他反馈 Issue Forms、可信元数据来源判定、最小状态标签、未接纳隔离、限额与配置模型驱动的提案在 Autopilot 与人工路径复用同一契约；模型直接生成分类、去重候选、摘要、范围/非目标、验收条件、风险/依赖与归属建议，模型缺失/失败/schema 或隔离校验失败均 fail-closed/跳过且不回退规则结果，旧 `intake`/`triage` 行为不变。
 - OKR-8 达到 Passable：授权维护者通过 `/bmad accept-feedback` 显式接纳经 schema 校验的模型提案，可事务性创建 refined story/spike/bug backlog 或现有 epic 工单并完成 tracker/GitHub/标签映射，未授权/过期/歧义/模型失败无部分可执行状态，模型无法接纳或写回，接纳后的外部编辑、关闭与重开不静默改写本地工单。
 - OKR-9 达到 Passable：同一 BMAD 项目只绑定一个 issue 源仓库；配置留空或等于代码仓库时既有行为不变，配置独立仓库时 Story Init/Open PR/PR 检查/手工同步/workflow/Autopilot/外部反馈均按 `issueRepo` 读写 issue、按 `codeRepo` 处理分支与 PR，错误仓库、权限不足或跨仓 PR 均 fail-closed。
+- OKR-10 达到 Passable：所有正式 epic/story/spike/bug/backlog 先有 live Issue，统一 `admit/materialize` 写入来源与哈希，Story Init/Build/Sync/Open PR 反向拒绝 local-only，历史 local-only 仅在显式一次性回填中迁移并随后关闭能力。
+- OKR-11 达到 Passable：关键词 triage 与内部状态标签停用，显式类型快速路径、隔离模型 proposal、统一事件 reducer、旧 marker/标签双读迁移与 strict validation 均由真实行为测试证明，模型失败不回退规则。
+- OKR-12 达到 Passable：单一逻辑 Intake 生命周期与分权 workflow 落地，分析 job 无 GitHub token/checkout，Issue/代码/relay/Deploy/模型密钥隔离，跨仓权限与自动合并/TEA/PR 证明保持 fail-closed。
+- OKR-13 达到 Passable：v2 `gh-intake.toml` 成为规范配置而旧配置兼容加载，模板保守默认与本仓 dogfood 显式高权限分离，边界测试、TEA gate、文档/规则/安装副本一致性与旧标签引用清零完成。
 - 外部反馈能力通过 `skills/` 分发且安装模板默认关闭或 `observe`；启用时模型是唯一语义分析引擎，模型密钥只注入独立只读分析上下文，不进入写回、接纳、授权、plan 或 consume；版本 bump、tag、release 与推送仍保留为维护者显式步骤。
 - `tickets.py trace` 显示零未覆盖需求、OKR、不变量与上下文；本地工单树的父子关系、blocked-by 与工单元数据保持一致。
 
@@ -112,11 +124,11 @@ risk: high
 - architecture — docs/architecture.md, 宿主适配层
 - architecture — docs/architecture.md, 扩展新宿主
 - testing — docs/development/testing.md, Story Sync 本地 dry-run
-- reference — docs/reference/autopilot.md, Issue 类型映射与受控分诊
-- reference — docs/reference/configuration.md, Autopilot intake 与分支保护推送
-- guide — docs/guides/ticket-tree.md, 事实源与镜像的职责
+- reference — docs/reference/autopilot.md, Issue 类型与统一模型 Proposal
+- reference — docs/reference/configuration.md, Intake v2 策略配置
+- guide — docs/guides/ticket-tree.md, 接纳前与接纳后的职责
 - governance — CONTRIBUTING.md, 版本号一致性与 0.x 语义化
-- governance — docs/development/review.md, BMAD review=high 适用场景
+- governance — docs/development/review.md, BMAD review=medium 适用场景
 
 ## Notes
 
@@ -142,4 +154,6 @@ risk: high
 - Decision (2026-12-29): 新增 `epic-cross-repo-issues`（CAP-9 / OKR-9 / INV-10–INV-12），以统一 `[tickets] repo` 解析、代码/issue 仓库边界、跨仓 PR 关闭与合并证明、Story Sync workflow/事件桥、Autopilot 跨仓生命周期与外部反馈复用支持独立 issue 源仓库。
 - Decision (2026-12-29): 同一项目只绑定一个 issue 源仓库，跨项目/workspace 可分别配置；跨仓自动化以代码仓库为主执行点，issue 仓库关闭/命令事件通过最小 `repository_dispatch` 桥或 schedule/manual 触发，issue 与代码令牌分离。
 - Decision (2026-12-29): 外部反馈继续复用既有模型唯一语义分析、未接纳隔离与 `/bmad accept-feedback`，不新增第二套反馈入口；旧数值来源 marker 仅在 `remote` 与当前 issue 仓库匹配时兼容。
+- Decision (2027-01-01): 接纳用户确认的《Autopilot 与 Issue 自动分诊统一 intake 方案》全部推荐意见，将 Issue-first 准入、统一 proposal/reducer、彻底停写 `autopilot:*` 标签、分权 workflow、v2 `gh-intake.toml` 与一次性历史回填作为 Epic 10–13 交付范围。
+- Decision (2027-01-01): 本仓 dogfood 策略由维护者显式保留 `intake.mode = "auto"`、`consume.mode = "auto"` 与 `auto_merge = true`；安装模板继续保持 `observe`、`auto_merge = false`、外部反馈关闭与 `intake.triage.mode = "off"`，迁移工具不得扩散本仓高权限。
 - Completion (2026-12-29): Epic 9（独立仓库 Issue 源支持）已完成，Story 9.1–9.4（#62–#65，PR #68–#71）均已合并并完成；OKR-9 达到 Passable，E09-REQ-01 至 E09-REQ-17 全部覆盖，收尾回顾见 [epic-cross-repo-issues-retro.md](tickets/epic-cross-repo-issues/epic-cross-repo-issues-retro.md)。

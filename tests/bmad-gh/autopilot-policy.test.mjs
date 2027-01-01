@@ -18,8 +18,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const SKILL_ROOT = join(REPO_ROOT, 'skills/bmad-gh-autopilot');
 const SCRIPT = join(SKILL_ROOT, 'scripts/autopilot.mjs');
-const TEMPLATE = join(SKILL_ROOT, 'assets/gh-autopilot.toml');
-const LOCAL_POLICY = join(REPO_ROOT, '_bmad/custom/gh-autopilot.toml');
+const TEMPLATE = join(SKILL_ROOT, 'assets/gh-intake.toml');
+const LOCAL_POLICY = join(REPO_ROOT, '_bmad/custom/gh-intake.toml');
 
 const {
   buildCodexInvocation,
@@ -160,6 +160,62 @@ function basePolicy(overrides = {}) {
   };
 }
 
+function baseV2Policy(overrides = {}) {
+  const source = basePolicy();
+  const consume = { ...source.consume, mode: 'auto' };
+  delete consume.command_users;
+  delete consume.lease_ttl_minutes;
+  delete consume.execution_timeout_minutes;
+  return {
+    version: 2,
+    enabled: source.enabled,
+    timezone: source.timezone,
+    intake: {
+      mode: 'auto',
+      admission: 'issue_first',
+      default_target: 'backlog',
+      content_drift: 'hold',
+      legacy_backfill: 'closed',
+      type_labels: {
+        story: ['story', 'type:story'],
+        spike: ['spike', 'type:spike'],
+        bug: ['bug', 'type:bug'],
+        epic: ['epic', 'type:epic'],
+      },
+      triage: {
+        mode: 'off',
+        model_profile: 'triage',
+        author_associations: ['OWNER', 'MEMBER'],
+        require_human_for: ['external_feedback', 'high_risk', 'needs_clarification'],
+      },
+      external_feedback: { enabled: false },
+      control: {
+        command_users: 'maintainers',
+        human_gate_labels: ['needs-human'],
+        lease_ttl_minutes: 60,
+      },
+    },
+    consume,
+    models: {
+      ...source.models,
+      roles: { ...source.models.roles, triage: 'triage' },
+      profiles: {
+        ...source.models.profiles,
+        triage: {
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          base_url: 'https://api.deepseek.com/',
+          api_key_env: 'TRIAGE_API_KEY',
+          reasoning_effort: 'high',
+          wire_api: 'responses',
+        },
+      },
+    },
+    schedule: source.schedule,
+    ...overrides,
+  };
+}
+
 function writePolicy(content) {
   const root = mkdtempSync(join(tmpdir(), 'bmad-autopilot-policy-'));
   cleanup.push(root);
@@ -192,10 +248,13 @@ describe('autopilot policy schema', () => {
 
   it('parses the template as observe without auto-merge and the repository policy as auto with auto-merge and DeepSeek peak-valley windows', () => {
     const loaded = loadPolicy(TEMPLATE, { projectRoot: REPO_ROOT });
-    expect(loaded.policy.version).toBe(1);
+    expect(loaded.policy.version).toBe(2);
     expect(loaded.policy.enabled).toBe(true);
     expect(loaded.policy.mode).toBe('observe');
+    expect(loaded.policy.intake.mode).toBe('observe');
+    expect(loaded.policy.consume.mode).toBe('observe');
     expect(loaded.policy.consume.auto_merge).toBe(false);
+    expect(loaded.policy.intake.admission).toBe('issue_first');
     expect(loaded.policy.intake.require_labels).toEqual([]);
     expect(loaded.policy.intake.enforce_type_labels).toBe(true);
     expect(loaded.policy.intake.type_labels).toEqual({
@@ -204,9 +263,14 @@ describe('autopilot policy schema', () => {
       bug: ['bug', 'type:bug'],
       epic: ['epic', 'type:epic'],
     });
-    expect(loaded.policy.intake.triage.mode).toBe('opt_in');
-    expect(loaded.policy.intake.triage.opt_in_labels).toEqual(['triage']);
-    expect(loaded.policy.intake.triage.author_associations).toEqual(['OWNER', 'MEMBER']);
+    expect(loaded.policy.intake.triage.mode).toBe('proposal');
+    expect(loaded.policy.intake.triage.rules).toBeUndefined();
+    expect(loaded.policy.intake.triage.author_associations).toEqual([
+      'OWNER',
+      'MEMBER',
+      'COLLABORATOR',
+    ]);
+    expect(loaded.policy.external_feedback.require_human_acceptance).toBe(true);
     expect(loaded.policy.consume.scope_labels).toEqual([]);
     expect(loaded.policy.consume.max_parallel).toBe(3);
     expect(loaded.policy.consume.max_daily_runs).toBe(20);
@@ -372,9 +436,12 @@ describe('autopilot policy schema', () => {
 
     const repository = loadPolicy(LOCAL_POLICY, { projectRoot: REPO_ROOT });
     expect(repository.policy.mode).toBe('auto');
+    expect(repository.policy.intake.mode).toBe('auto');
+    expect(repository.policy.consume.mode).toBe('auto');
     expect(repository.policy.consume.auto_merge).toBe(true);
     expect(repository.policy.intake.require_labels).toEqual([]);
-    expect(repository.policy.intake.triage.mode).toBe('opt_in');
+    expect(repository.policy.intake.triage.mode).toBe('proposal');
+    expect(repository.policy.intake.triage.selected_profile).toBe('triage');
     expect(repository.policy.consume.scope_labels).toEqual([]);
     expect(repository.policy.consume.max_parallel).toBe(3);
     expect(repository.policy.consume.max_daily_runs).toBe(20);
@@ -387,17 +454,20 @@ describe('autopilot policy schema', () => {
       model: 'deepseek-flash',
       review_model: 'deepseek-flash',
     });
-    expect({
-      ...repository.policy,
-      mode: 'observe',
-      consume: { ...repository.policy.consume, auto_merge: false },
-    }).toEqual(loaded.policy);
+    expect(repository.policy.external_feedback.enabled).toBe(false);
+    expect(loaded.policy.external_feedback.enabled).toBe(false);
+    expect(loaded.policy.intake.triage.mode).toBe('proposal');
+    expect(repository.policy.intake.triage.mode).toBe('proposal');
     for (const protectedPath of [
       '.github/workflows/ci.yml',
       '.github/workflows/bmad-gh-autopilot.yml',
       '.github/scripts/bmad-gh-autopilot.mjs',
       '.github/scripts/github-core.mjs',
-      '_bmad/custom/gh-autopilot.toml',
+      '.github/scripts/intake-core.mjs',
+      '.github/scripts/intake-reducer.mjs',
+      '.github/scripts/intake-migrate.mjs',
+      '.github/scripts/triage-pipeline.mjs',
+      '_bmad/custom/gh-intake.toml',
     ]) {
       expect(loaded.policy.consume.forbid_paths).toContain(protectedPath);
     }
@@ -411,6 +481,7 @@ describe('autopilot policy schema', () => {
     const policy = validatePolicy({ ...basePolicy(), consume });
     expect(policy.consume.forbid_paths).toContain('.github/scripts/github-core.mjs');
     expect(policy.consume.forbid_paths).toContain('.github/scripts/feedback-core.mjs');
+    expect(policy.consume.forbid_paths).toContain('.github/scripts/triage-pipeline.mjs');
     expect(policy.consume.forbid_paths).toContain('.github/scripts/bmad-gh-autopilot.mjs');
   });
 
@@ -556,56 +627,44 @@ describe('autopilot policy schema', () => {
     }
   });
 
-  it('defaults labeled intake to the standard story label while keeping broad modes explicit', () => {
-    const labeled = validatePolicy({
-      ...basePolicy(),
-      intake: { mode: 'labeled', issue_edit: 'warn' },
-    });
-    expect(labeled.intake.require_labels).toEqual(['story']);
-
-    const all = validatePolicy({
-      ...basePolicy(),
-      intake: { mode: 'all', issue_edit: 'warn' },
-    });
-    expect(all.intake.require_labels).toEqual([]);
-
-    const milestone = validatePolicy({
-      ...basePolicy(),
-      intake: { mode: 'milestone', issue_edit: 'warn' },
-    });
-    expect(milestone.intake.require_labels).toEqual([]);
+  it('normalizes v2 intake modes and requires issue-first admission', () => {
+    for (const mode of ['off', 'observe', 'assist', 'auto']) {
+      const validated = validatePolicy(
+        baseV2Policy({ intake: { ...baseV2Policy().intake, mode } }),
+      );
+      expect(validated.version).toBe(2);
+      expect(validated.intake.mode).toBe(mode);
+      expect(validated.intake.admission).toBe('issue_first');
+    }
+    expectPolicyError(
+      baseV2Policy({ intake: { ...baseV2Policy().intake, mode: 'labeled' } }),
+      /intake\.mode/i,
+    );
+    expectPolicyError(
+      baseV2Policy({ intake: { ...baseV2Policy().intake, admission: 'local_first' } }),
+      /intake\.admission/i,
+    );
   });
 
-  it('validates configurable type label aliases and opt-in deterministic triage rules', () => {
-    const configured = validatePolicy({
-      ...basePolicy(),
-      intake: {
-        mode: 'labeled',
-        require_labels: [],
-        issue_edit: 'warn',
-        type_labels: {
-          story: ['story', 'type:story'],
-          spike: ['spike', 'type:spike'],
-          bug: ['bug', 'defect'],
-          epic: ['epic', 'type:epic'],
+  it('validates type label aliases, model triage proposals and v1 migration warnings', () => {
+    const base = baseV2Policy();
+    const configured = validatePolicy(
+      baseV2Policy({
+        intake: {
+          ...base.intake,
+          type_labels: {
+            story: ['story', 'type:story'],
+            spike: ['spike', 'type:spike'],
+            bug: ['bug', 'defect'],
+            epic: ['epic', 'type:epic'],
+          },
+          triage: { ...base.intake.triage, mode: 'proposal' },
         },
-        triage: {
-          mode: 'opt_in',
-          opt_in_labels: ['triage'],
-          author_associations: ['owner', 'MEMBER'],
-          rules: [
-            { type: 'bug', title_contains: ['bug:'], body_contains: ['stack trace'] },
-            { type: 'spike', title_contains: ['spike:'] },
-            { type: 'epic', title_contains: ['epic:'] },
-            { type: 'story', title_contains: ['story:'] },
-          ],
-        },
-      },
-    });
+      }),
+    );
     expect(configured.intake).toMatchObject({
-      mode: 'labeled',
-      require_labels: [],
-      enforce_type_labels: true,
+      mode: 'auto',
+      admission: 'issue_first',
       type_labels: {
         story: ['story', 'type:story'],
         spike: ['spike', 'type:spike'],
@@ -613,224 +672,82 @@ describe('autopilot policy schema', () => {
         epic: ['epic', 'type:epic'],
       },
       triage: {
-        mode: 'opt_in',
-        opt_in_labels: ['triage'],
+        mode: 'proposal',
+        selected_profile: 'triage',
         author_associations: ['OWNER', 'MEMBER'],
-        rules: [
-          { type: 'bug', title_contains: ['bug:'], body_contains: ['stack trace'] },
-          { type: 'spike', title_contains: ['spike:'] },
-          { type: 'epic', title_contains: ['epic:'] },
-          { type: 'story', title_contains: ['story:'] },
-        ],
       },
     });
+    expect(configured.intake.triage.rules).toBeUndefined();
 
-    const legacy = validatePolicy(basePolicy());
-    expect(legacy.intake.enforce_type_labels).toBe(false);
-    expect(legacy.intake.triage.mode).toBe('off');
-    expect(legacy.intake.type_labels).toEqual({
-      story: ['story'],
-      spike: ['spike'],
-      bug: ['bug'],
-      epic: ['epic'],
+    const legacy = validatePolicy({
+      ...basePolicy(),
+      intake: {
+        mode: 'labeled',
+        require_labels: [],
+        issue_edit: 'warn',
+        type_labels: base.intake.type_labels,
+        triage: {
+          mode: 'opt_in',
+          opt_in_labels: ['triage'],
+          author_associations: ['OWNER'],
+          rules: [{ type: 'bug', title_contains: ['[bug]'] }],
+        },
+      },
     });
-    expect(validatePolicy(legacy).intake.enforce_type_labels).toBe(false);
-    expect(validatePolicy(configured).intake.enforce_type_labels).toBe(true);
+    expect(legacy.version).toBe(2);
+    expect(legacy.intake.triage.mode).toBe('off');
+    expect(legacy.intake.triage.rules).toBeUndefined();
+    expect(legacy.compatibility.warnings.join('\n')).toMatch(/keyword triage|gh-intake/i);
+    expect(validatePolicy(configured).intake.mode).toBe('auto');
   });
 
-  it('rejects malformed type mappings and unsafe opt-in triage configurations', () => {
-    const intake = (overrides = {}) => ({
-      mode: 'labeled',
-      require_labels: [],
-      issue_edit: 'warn',
-      ...overrides,
-    });
+  it('rejects malformed v2 type mappings, retired labels and keyword rules', () => {
+    const make = (intakeOverrides = {}, consumeOverrides = {}) => {
+      const base = baseV2Policy();
+      return baseV2Policy({
+        intake: { ...base.intake, ...intakeOverrides },
+        consume: { ...base.consume, ...consumeOverrides },
+      });
+    };
     expectPolicyError(
-      basePolicy({
-        intake: intake({ type_labels: { track: ['track'] } }),
-      }),
+      make({ type_labels: { track: ['track'] } }),
       /intake\.type_labels\.track.*unknown/i,
     );
     expectPolicyError(
-      basePolicy({
-        intake: intake({
-          type_labels: {
-            story: ['story'],
-            bug: ['story'],
-          },
-        }),
-      }),
-      /type_labels.*duplicate|type_labels.*重复|type_labels.*overlap/i,
+      make({ type_labels: { story: ['story'], bug: ['story'] } }),
+      /duplicate label|type_labels/i,
     );
     expectPolicyError(
-      basePolicy({
-        intake: intake({
-          triage: {
-            mode: 'model',
-            opt_in_labels: ['triage'],
-            author_associations: ['OWNER'],
-            rules: [],
-          },
-        }),
-      }),
+      make({ triage: { mode: 'model', author_associations: ['OWNER'] } }),
       /intake\.triage\.mode/i,
     );
     expectPolicyError(
-      basePolicy({
-        intake: intake({
-          triage: {
-            mode: 'opt_in',
-            opt_in_labels: [],
-            author_associations: ['OWNER'],
-            rules: [{ type: 'bug', title_contains: ['bug:'] }],
-          },
-        }),
-      }),
-      /intake\.triage\.opt_in_labels/i,
-    );
-    expectPolicyError(
-      basePolicy({
-        intake: intake({
-          triage: {
-            mode: 'opt_in',
-            opt_in_labels: ['triage'],
-            author_associations: ['OWNER'],
-            rules: [],
-          },
-        }),
-      }),
-      /intake\.triage\.rules/i,
-    );
-    expectPolicyError(
-      basePolicy({
-        intake: intake({
-          triage: {
-            mode: 'opt_in',
-            opt_in_labels: ['triage'],
-            author_associations: ['admin'],
-            rules: [{ type: 'bug', title_contains: ['bug:'] }],
-          },
-        }),
-      }),
-      /intake\.triage\.author_associations/i,
-    );
-    expectPolicyError(
-      basePolicy({
-        intake: intake({
-          triage: {
-            mode: 'opt_in',
-            opt_in_labels: ['triage'],
-            author_associations: ['OWNER'],
-            rules: [{ type: 'bug', title_contains: [], body_contains: [] }],
-          },
-        }),
-      }),
-      /intake\.triage\.rules\[0\].*(title_contains|body_contains)/i,
-    );
-    expectPolicyError(
-      basePolicy({
-        intake: intake({
-          type_labels: { story: ['story', 'triage'] },
-          triage: {
-            mode: 'opt_in',
-            opt_in_labels: ['triage'],
-            author_associations: ['OWNER'],
-            rules: [{ type: 'bug', title_contains: ['bug:'] }],
-          },
-        }),
-      }),
-      /opt_in_labels.*overlap|opt_in_labels.*重复|overlap.*type_labels/i,
-    );
-    expectPolicyError(
-      basePolicy({
-        intake: intake({
-          triage: {
-            mode: 'opt_in',
-            opt_in_labels: ['autopilot:paused'],
-            author_associations: ['OWNER'],
-            rules: [{ type: 'bug', title_contains: ['bug:'] }],
-          },
-        }),
-      }),
-      /opt_in_labels.*internal label/i,
-    );
-    expectPolicyError(
-      basePolicy({
-        intake: intake({
-          type_labels: {
-            story: ['story'],
-            spike: ['spike'],
-            bug: ['bug'],
-            epic: ['epic'],
-          },
-          enforce_type_labels: false,
-        }),
-      }),
-      /enforce_type_labels.*unknown key/i,
-    );
-    expectPolicyError(
-      basePolicy({
-        intake: intake({
-          mode: 'milestone',
-          type_labels: {
-            story: ['story'],
-            spike: ['spike'],
-            bug: ['bug'],
-            epic: ['epic'],
-          },
-          triage: {
-            mode: 'opt_in',
-            opt_in_labels: ['triage'],
-            author_associations: ['OWNER'],
-            rules: [{ type: 'bug', title_contains: ['bug:'] }],
-          },
-        }),
-      }),
-      /triage\.mode.*labeled|labeled.*triage\.mode/i,
-    );
-    expectPolicyError(
-      basePolicy({
-        intake: {
-          mode: 'labeled',
-          require_labels: [],
-          issue_edit: 'warn',
-          triage: {
-            mode: 'opt_in',
-            opt_in_labels: ['triage'],
-            author_associations: ['OWNER'],
-            rules: [{ type: 'bug', title_contains: ['bug:'] }],
-          },
+      make({
+        triage: {
+          mode: 'proposal',
+          rules: [{ type: 'bug', title_contains: ['bug:'] }],
         },
       }),
-      /type_labels.*opt_in|opt_in.*type_labels/i,
+      /intake\.triage\.rules.*unknown/i,
     );
+    expectPolicyError(make({ type_labels: { story: ['autopilot:paused'] } }), /autopilot/i);
     expectPolicyError(
-      basePolicy({
-        intake: intake({
-          type_labels: { story: ['backlog'] },
-        }),
+      make({
+        control: {
+          command_users: 'maintainers',
+          human_gate_labels: ['autopilot:failed'],
+          lease_ttl_minutes: 60,
+        },
       }),
-      /type_labels.*status label/i,
+      /autopilot/i,
     );
+    expectPolicyError(make({ type_labels: { story: ['backlog'] } }), /status label/i);
+    expectPolicyError(make({ admission: 'published' }), /issue_first/i);
     expectPolicyError(
-      basePolicy({
-        intake: intake({
-          type_labels: {
-            story: ['story'],
-            spike: ['spike'],
-            bug: ['bug'],
-            epic: ['epic'],
-          },
-          triage: {
-            mode: 'opt_in',
-            opt_in_labels: ['backlog'],
-            author_associations: ['OWNER'],
-            rules: [{ type: 'bug', title_contains: ['bug:'] }],
-          },
-        }),
-      }),
-      /opt_in_labels.*status label/i,
+      make({ type_labels: baseV2Policy().intake.type_labels, enforce_type_labels: false }),
+      /unknown key/i,
     );
+    expectPolicyError(make({}, { exclude_labels: ['autopilot:paused'] }), /autopilot/i);
   });
 
   it('parses TOML tables, arrays of tables, comments, arrays, and inline tables', () => {
@@ -861,7 +778,12 @@ describe('autopilot policy schema', () => {
 
   it('normalizes policy defaults and rejects missing or invalid fields with clear errors', () => {
     const normalized = validatePolicy(basePolicy());
+    expect(normalized.version).toBe(2);
     expect(normalized.mode).toBe('auto');
+    expect(normalized.intake.mode).toBe('auto');
+    expect(normalized.consume.mode).toBe('auto');
+    expect(normalized.intake.admission).toBe('issue_first');
+    expect(normalized.intake.triage.mode).toBe('off');
     expect(normalized.consume.auto_merge).toBe(false);
     expect(normalized.schedule.windows[0].dates).toBeUndefined();
 

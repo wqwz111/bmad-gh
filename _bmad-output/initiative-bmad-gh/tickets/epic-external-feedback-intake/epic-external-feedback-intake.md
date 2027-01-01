@@ -86,7 +86,7 @@ risk: high
 - Non-goal: 不引入多族来源/类型提示标签，不修改 `_bmad/method/scripts/tickets.py` 既有命令契约，也不改变非外部 issue 的 `intake`/`triage` 行为。
 - Non-goal: 不在分析步骤之外注入外部反馈模型密钥，不向写回、接纳、授权、plan 或 consume 路径暴露该密钥，不改变现有 Autopilot consume 的模型密钥隔离原则。
 - Touch point: skills/bmad-gh-feedback-intake/（规划新增）— 外部反馈 Issue Forms 资产、模型提案 schema/allowlist 校验与渲染、隔离只读模型分析 CLI、非语义状态/写回核心与人工 BMAD 入口；owner: epic-external-feedback-intake。
-- Touch point: skills/bmad-gh-autopilot/scripts/autopilot.mjs、.github/scripts/bmad-gh-autopilot.mjs、独立只读分析 job/CLI 与工作流模板、策略/工作流模板与 _bmad/custom/gh-autopilot.toml — plan 集成、独立分析/写回交接、模型 profile/角色、限额、提案与安全边界；owner: epic-external-feedback-intake。
+- Touch point: skills/bmad-gh-autopilot/scripts/autopilot.mjs、.github/scripts/bmad-gh-autopilot.mjs、独立只读分析 job/CLI 与工作流模板、策略/工作流模板与 _bmad/custom/gh-intake.toml — plan 集成、独立分析/写回交接、模型 profile/角色、限额、提案与安全边界；owner: epic-external-feedback-intake。
 - Touch point: skills/bmad-gh-story-setup-autopilot/SKILL.md、skills/bmod-bmad-gh/、README.md、docs/ 与 tests/ — 安装、分发、迁移与验证；owner: epic-external-feedback-intake。
 
 ## References

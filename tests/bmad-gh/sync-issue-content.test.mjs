@@ -641,7 +641,7 @@ describe('sync-issue-content CLI', () => {
     });
   });
 
-  it('fails for an explicit unpublished ticket while skipping it in container scope', () => {
+  it('fails for an explicit unadmitted ticket while skipping it in container scope', () => {
     const fx = fixture();
     mutateJson(fx.uvConfigPath, (config) => {
       config.tickets['1.1'].tracker_id = '';
@@ -649,11 +649,11 @@ describe('sync-issue-content CLI', () => {
     });
     const explicit = runCli(fx, ['--ticket', '1.1']);
     expect(explicit.status).toBe(2);
-    expect(explicit.json.error.code).toBe('ticket_not_published');
+    expect(explicit.json.error.code).toBe('ticket_not_admitted');
 
     const scoped = runCli(fx, []);
     expect(scoped.status, scoped.stderr).toBe(0);
-    expect(scoped.json.items[0]).toMatchObject({ action: 'skipped', reason: 'unpublished' });
+    expect(scoped.json.items[0]).toMatchObject({ action: 'skipped', reason: 'unadmitted' });
   });
 
   it('persists the first issue baseline before a later batch edit fails', () => {

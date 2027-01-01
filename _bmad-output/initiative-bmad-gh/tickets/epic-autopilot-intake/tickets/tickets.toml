@@ -9,7 +9,7 @@ verify = "用真实 CLI 边界与 fake gh/uv 覆盖类型映射、缺标签分�
 covers = ["E03-REQ-01", "E03-REQ-02", "E03-REQ-03", "E03-REQ-04", "E03-REQ-05", "E03-REQ-06"]
 okrs = ["OKR-3"]
 invariants = ["INV-5"]
-context = ["skills/bmad-gh-autopilot/scripts/autopilot.mjs", "skills/bmad-gh-autopilot/assets/gh-autopilot.toml", "_bmad/custom/gh-autopilot.toml", "skills/bmad-gh-autopilot/SKILL.md", "skills/bmad-gh-autopilot/references/autonomy-model.md", "skills/bmad-gh-story-setup-autopilot/SKILL.md", "docs/reference/autopilot.md", "docs/development/testing.md", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/skills.test.mjs"]
+context = ["skills/bmad-gh-autopilot/scripts/autopilot.mjs", "skills/bmad-gh-autopilot/assets/gh-intake.toml", "_bmad/custom/gh-intake.toml", "skills/bmad-gh-autopilot/SKILL.md", "skills/bmad-gh-autopilot/references/autonomy-model.md", "skills/bmad-gh-story-setup-autopilot/SKILL.md", "docs/reference/autopilot.md", "docs/development/testing.md", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/skills.test.mjs"]
 after = []
 hitl = true
 risk = "high"
@@ -21,101 +21,3 @@ type = "story"
 title = "story: 优化 README 结构与快速开始"
 description = "README 目前内容较多，快速开始、安装步骤和文档入口不够集中，希望做一次结构优化，减少重复说明。\n\n## 验收标准\n\n- 快速开始部分能清楚说明安装与首个验证命令\n- 长说明迁到 docs/，README 只保留入口与核心概览\n- 相关链接可解析，不引入重复文档\n"
 notes = ["GitHub issue: https://github.com/wqwz111/bmad-gh/issues/22"]
-
-[[entry]]
-id = 4
-type = "story"
-title = "Story 10.2: Issue-first admit/materialize 核心"
-description = "## 范围\n\n实现唯一  事务入口：重新读取 live Issue，校验仓库/类型/决策哈希/提案哈希，创建本地工单并写入 、、、、，失败回滚。\n\n## 验收\n\n- 普通 Issue 与外部反馈共用同一接纳核心。\n- 重复调用幂等，部分失败不留不可恢复状态，Issue 缺失或仓库不匹配零写入。\n- 原始本地  在 GitHub store 下不能被当作正式准入路径。"
-notes = ["GitHub issue: https://github.com/wqwz111/bmad-gh/issues/78"]
-
-[[entry]]
-id = 5
-type = "story"
-title = "Story 10.1: 统一 Intake 领域模型、库存与不变量"
-description = "## 范围\n\n定义仓库限定 Issue 身份、来源字段、生命周期状态与证据表；盘点所有创建、接纳与消费入口；落地 `Ticket ⇒ live GitHub Issue` 结构校验和仓库身份不变量。\n\n## 验收\n\n- 提供共享身份/来源/不变量模块与行为测试。\n- 正式工单缺少 live Issue 身份时从 ready/consume/PR 路径 fail-closed。\n- 纯本地 scratch/planning 草稿不被视为正式工单。"
-notes = ["GitHub issue: https://github.com/wqwz111/bmad-gh/issues/77"]
-
-[[entry]]
-id = 6
-type = "story"
-title = "Story 10.2: Issue-first admit/materialize 核心"
-description = "## 范围\n\n实现唯一 `admit/materialize` 事务入口：重新读取 live Issue，校验仓库/类型/决策哈希/提案哈希，创建本地工单并写入 `tracker_id`、`remote`、`origin`、`admitted_at`、`admitted_from_hash`，失败回滚。\n\n## 验收\n\n- 普通 Issue 与外部反馈共用同一接纳核心。\n- 重复调用幂等，部分失败不留不可恢复状态，Issue 缺失或仓库不匹配零写入。\n- 原始本地 `tickets.py add` 在 GitHub store 下不能被当作正式准入路径。"
-notes = ["GitHub issue: https://github.com/wqwz111/bmad-gh/issues/79"]
-
-[[entry]]
-id = 7
-type = "story"
-title = "Story 11.2: 统一状态 reducer 与评论控制事件"
-description = "## 范围\n\n实现纯函数状态 reducer：从 live Issue、可信评论命令/marker、assignee、公开标签与 PR 证据派生生命周期、暂停/人工/内容漂移等覆盖条件与租约状态；支持旧 marker 双读与新前缀停写。\n\n## 验收\n\n- `pause/resume/retry/run/accept/drop/admit` 与失败事件按时间/ID 稳定归约。\n- 失败与暂停不写内部标签；`needs-human` 仅由策略/维护者显式控制。\n- 并发 lease、事件乱序、来源评论缺失或篡改 fail-closed。"
-notes = ["GitHub issue: https://github.com/wqwz111/bmad-gh/issues/83"]
-
-[[entry]]
-id = 8
-type = "story"
-title = "Story 11.1: 合并模型 triage proposal 与外部反馈分析"
-description = "## 范围\n\n统一模型 proposal schema、隔离输入信封、模型 profile/角色、schema/allowlist/哈希/来源校验；显式类型标签走快速路径，无类型与外部反馈走模型 proposal；删除关键词规则自动分类。\n\n## 验收\n\n- 模型输出只能是 proposal，不能接纳、写回或执行命令。\n- 模型失败/schema 不合规/哈希过期保持未接纳或待人工，无规则回退。\n- 外部反馈仍默认人工接纳，仅显式配置允许低风险自动接纳。"
-notes = ["GitHub issue: https://github.com/wqwz111/bmad-gh/issues/82"]
-
-[[entry]]
-id = 9
-type = "story"
-title = "Story 10.4: 历史 local-only 工单迁移工具"
-description = "## 范围\n\n实现一次性 `backfill_legacy_issues --dry-run` 与显式确认回填：冻结快照、创建 Issue、映射父子/blocked-by、写 `origin = legacy_backfill`，迁移完成后关闭例外并禁止用于新工单。\n\n## 验收\n\n- dry-run 不产生任何本地或远端写入，输出精确清单与计划。\n- 只有显式确认参数才能执行；普通 Story Init/通用 intake 永远不能调用。\n- 严格 issue-first 审计和测试拒绝未回填 local-only 工单。"
-notes = ["GitHub issue: https://github.com/wqwz111/bmad-gh/issues/81"]
-
-[[entry]]
-id = 10
-type = "story"
-title = "Story 10.3: Story Init/Build/Sync 与内容同步改造"
-description = "## 范围\n\nStory Init 改为仅初始化/校验/导入既有映射；Story Build、Open PR、PR Check、Story Sync 与内容同步接入统一 `assertAdmitted` 与 reducer，移除 local-first 发布和重复双写。\n\n## 验收\n\n- 缺失映射或 live Issue 不存在时 HALT/报告，不自动补建 Issue。\n- 已接纳工单继续以本地规划内容为工作副本，内容漂移按统一策略处理。\n- PR 关闭引用、状态镜像和手工修复保留跨仓与合并证明边界。"
-notes = ["GitHub issue: https://github.com/wqwz111/bmad-gh/issues/80"]
-
-[[entry]]
-id = 11
-type = "story"
-title = "Story 12.1: 单一逻辑 Intake 生命周期与 workflow"
-description = "## 范围\n\n把 observe、triage/proposal、decision、admit、claim/lease、consume 与 reconcile 收口到单一逻辑 Intake 控制器和 workflow，消除 Autopilot 与 Story Sync 双写。\n\n## 验收\n\n- workflow 触发统一处理 Issue、评论、PR、CI 与 schedule，不出现两套状态写者。\n- 既有自动合并 guardrails、TEA 门禁、PR 可信证明与跨仓关闭逻辑保持有效。\n- observe/assist/auto 与 intake/consume 权限分离清晰可审计。"
-notes = ["GitHub issue: https://github.com/wqwz111/bmad-gh/issues/85"]
-
-[[entry]]
-id = 12
-type = "story"
-title = "Story 11.3: 彻底停止 autopilot:* 标签并完成转换校验"
-description = "## 范围\n\n移除旧内部标签的创建、写入、策略引用与 workflow 兜底；提供双读、dry-run 转换、显式迁移与引用清零后删除定义；加入 strict validation 与模板/CI 阻断。\n\n## 验收\n\n- 仓库源码、模板、workflow 与策略不再创建或写入旧内部标签。\n- 历史 Issue 旧标签可转换并移除，历史评论与审计证据保持不变。\n- strict 校验和测试拒绝重新引入旧标签，标签定义仅在引用清零后删除。"
-notes = ["GitHub issue: https://github.com/wqwz111/bmad-gh/issues/84"]
-
-[[entry]]
-id = 13
-type = "story"
-title = "Story 13.1: v1→v2 策略兼容与迁移 CLI"
-description = "## 范围\n\n实现 `_bmad/custom/gh-intake.toml` v2 规范解析，保留 `gh-autopilot.toml` 兼容加载和迁移提示；提供 `migrate --dry-run`、标签转换、local-only 审计/回填命令与严格校验。\n\n## 验收\n\n- v1 旧 triage 规则迁移时不静默自动建单，要求显式选择模型 profile 或保持人工。\n- v2 strict 校验拒绝旧内部标签与未知内部字段。\n- 安装模板保持 observe、不自动合并、外部反馈关闭。"
-notes = ["GitHub issue: https://github.com/wqwz111/bmad-gh/issues/88"]
-
-[[entry]]
-id = 14
-type = "story"
-title = "Story 12.3: 跨仓事件桥与双仓 token 边界"
-description = "## 范围\n\n统一跨仓 Issue 生命周期 relay，覆盖 opened/edited/comment/closed/reopened；payload 只含最小事件标识，执行端重新读取 live Issue；高风险命令校验双仓权限。\n\n## 验收\n\n- relay 无 checkout、无 Issue 写权限，只调 repository_dispatch。\n- Issue 与代码操作使用各自 token，错误仓库/权限不足/token 越界均 fail-closed。\n- 跨仓 PR 关闭引用与合并证明、Story Sync 关闭事件进入同一 reconcile。"
-notes = ["GitHub issue: https://github.com/wqwz111/bmad-gh/issues/87"]
-
-[[entry]]
-id = 15
-type = "story"
-title = "Story 12.2: Observe/analyze/apply/consume 权限与密钥分层"
-description = "## 范围\n\n按 observe、triage-input、triage-analyze、intake-apply、consume、relay 拆分 job 权限和 secrets；模型分析 job 无 GitHub token、无 checkout、无工具，写回/接纳无模型密钥。\n\n## 验收\n\n- workflow 顶层去除广泛写权限，逐 job 声明最小权限。\n- 代码 token、Issue token、relay token、Deploy Key、各模型密钥隔离且不进入 artifacts/日志/Codex。\n- 失败兜底不再直接写任何标签。"
-notes = ["GitHub issue: https://github.com/wqwz111/bmad-gh/issues/86"]
-
-[[entry]]
-id = 16
-type = "story"
-title = "Story 13.2: 真实边界测试与失败矩阵"
-description = "## 范围\n\n补齐真实临时 Git/工单树、fake GitHub/model 与 token 哨兵的端到端测试，覆盖 issue-first 反向拒绝、旧标签迁移、模型失败、跨仓 token 隔离、并发 claim 与事件乱序。\n\n## 验收\n\n- 上述失败矩阵均有先失败后修复的真实行为测试。\n- 验证 workflow 权限、安装副本逐字节一致、无旧标签写入与无密钥越界。\n- 全量 `npm run check`、`npm test`、ticket/trace/config/autopilot --check 通过。"
-notes = ["GitHub issue: https://github.com/wqwz111/bmad-gh/issues/89"]
-
-[[entry]]
-id = 17
-type = "story"
-title = "Story 13.3: Dogfood 迁移、文档同步与交付"
-description = "## 范围\n\n完成本仓 dogfood 策略迁移（显式保留 auto/auto_merge）、标签引用清零清理、skills/模板/docs/rules 同步、TEA gate、独立评审、提交推送与 PR 交付。\n\n## 验收\n\n- 本仓使用 v2 `gh-intake.toml`，模板仍保持保守默认。\n- 历史评论与审计证据不被修改或删除，旧标签定义在引用清零后移除。\n- 结果文档、五键 JSON、PR 概要/改动/验证完整，且不自动合并。"
-notes = ["GitHub issue: https://github.com/wqwz111/bmad-gh/issues/90"]

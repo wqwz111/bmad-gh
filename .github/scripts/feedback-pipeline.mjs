@@ -254,7 +254,7 @@ export async function collectFeedbackAnalysisRequests(options = {}) {
     throw new Error('collect requires a normalized external_feedback policy');
   }
   const now = options.now ?? new Date().toISOString();
-  const mode = options.mode ?? policy.mode ?? 'observe';
+  const mode = options.mode ?? policy.intake?.mode ?? policy.mode ?? 'observe';
   const dryRun = options.dryRun === true || mode === 'observe';
   const policyHash = feedbackProposal.hashFeedbackPolicy(feedbackPolicy);
   let sourceRepo = feedbackCore.normalizeSourceRepo(
@@ -1605,7 +1605,7 @@ export function createWritebackGitHubAdapter({
 function parseCliArgs(argv) {
   const options = {
     command: null,
-    policyPath: '_bmad/custom/gh-autopilot.toml',
+    policyPath: '_bmad/custom/gh-intake.toml',
     projectRoot: process.cwd(),
     planReport: null,
     issues: null,
@@ -1706,7 +1706,6 @@ function loadPolicyForCli(options) {
   const policyPath = isAbsolute(options.policyPath)
     ? options.policyPath
     : join(projectRoot, options.policyPath);
-  if (!existsSync(policyPath)) throw new Error(`policy file not found: ${policyPath}`);
   return autopilot.loadPolicy(policyPath, { projectRoot, absoluteBase: projectRoot });
 }
 
@@ -1757,7 +1756,7 @@ async function main(argv = process.argv.slice(2)) {
     if (!options.outputDir) throw new Error('collect requires --output-dir');
     const loaded = loadPolicyForCli(options);
     let candidates = [];
-    let mode = loaded.policy.mode;
+    let mode = loaded.policy.intake?.mode ?? loaded.policy.mode;
     let plan = null;
     if (options.planReport) {
       plan = JSON.parse(readFileSync(resolve(options.planReport), 'utf-8'));
@@ -1767,7 +1766,7 @@ async function main(argv = process.argv.slice(2)) {
       candidates = Array.isArray(plan.external_feedback?.analysis_candidates)
         ? plan.external_feedback.analysis_candidates
         : [];
-      mode = plan.mode ?? mode;
+      mode = plan.intake_mode ?? plan.mode ?? mode;
     } else if (options.issues) {
       candidates = options.issues.split(',').map((item) => Number(item.trim()));
     }
@@ -1827,7 +1826,7 @@ async function main(argv = process.argv.slice(2)) {
       policy: loaded.policy,
       github,
       projectRoot,
-      mode: options.dryRun ? 'observe' : loaded.policy.mode,
+      mode: options.dryRun ? 'observe' : (loaded.policy.intake?.mode ?? loaded.policy.mode),
       dryRun: options.dryRun,
       allowManualModel: options.allowManualModel,
       now: options.now,

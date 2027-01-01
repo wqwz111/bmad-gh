@@ -1,0 +1,58 @@
+next_id = 5
+
+[[entry]]
+id = 1
+type = "story"
+title = "Story 10.1: 统一 Intake 领域模型、库存与不变量"
+description = "定义仓库限定 Issue 身份、来源字段、生命周期状态与证据表，落地 Ticket ⇒ live GitHub Issue 不变量。"
+verify = "用共享模块测试与临时工单树验证身份、来源、strict 拒绝和无 live Issue 时 fail-closed。"
+covers = ["E10-REQ-01"]
+okrs = ["OKR-10"]
+invariants = ["INV-1", "INV-2", "INV-3", "INV-4", "INV-5", "INV-6", "INV-7", "INV-8", "INV-9", "INV-10", "INV-11", "INV-12"]
+context = ["_bmad-output/autopilot-triage-unification-plan-result.md", "_bmad-output/spec-autopilot-triage-unification.md", "skills/bmad-gh-autopilot/scripts/autopilot.mjs", "skills/bmad-gh-github-ops/scripts/github-core.mjs", "skills/bmad-gh-story-init/SKILL.md", "skills/bmad-gh-story-build/SKILL.md", "skills/bmad-gh-story-sync/SKILL.md", "skills/bmad-gh-feedback-intake/SKILL.md", "docs/reference/autopilot.md", "docs/reference/configuration.md", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/skills.test.mjs"]
+after = []
+hitl = true
+risk = "high"
+refine = true
+[[entry]]
+id = 2
+type = "story"
+title = "Story 10.2: Issue-first admit/materialize 核心"
+description = "实现唯一 admit/materialize 事务入口，校验 live Issue、仓库、类型、提案哈希并幂等写入来源元数据。"
+verify = "用 fake GitHub 与真实临时工单树验证幂等、回滚、仓库不匹配零写入与本地 add 阻断。"
+covers = ["E10-REQ-02"]
+okrs = ["OKR-10"]
+invariants = ["INV-1", "INV-2", "INV-3", "INV-4", "INV-5", "INV-6", "INV-7", "INV-8", "INV-9", "INV-10", "INV-11", "INV-12"]
+context = ["_bmad-output/autopilot-triage-unification-plan-result.md", "_bmad-output/spec-autopilot-triage-unification.md", "skills/bmad-gh-autopilot/scripts/autopilot.mjs", "skills/bmad-gh-github-ops/scripts/github-core.mjs", "skills/bmad-gh-story-init/SKILL.md", "skills/bmad-gh-story-build/SKILL.md", "skills/bmad-gh-story-sync/SKILL.md", "skills/bmad-gh-feedback-intake/SKILL.md", "docs/reference/autopilot.md", "docs/reference/configuration.md", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/skills.test.mjs"]
+after = [1]
+hitl = true
+risk = "high"
+refine = true
+[[entry]]
+id = 3
+type = "story"
+title = "Story 10.3: Story Init/Build/Sync 与内容同步改造"
+description = "改造 Story Init/Build/Sync、Open PR、PR Check 与内容同步，移除 local-first 发布与重复双写。"
+verify = "验证缺失映射、缺失 live Issue、remote 不匹配、内容漂移与合并证明边界。"
+covers = ["E10-REQ-03"]
+okrs = ["OKR-10"]
+invariants = ["INV-1", "INV-2", "INV-3", "INV-4", "INV-5", "INV-6", "INV-7", "INV-8", "INV-9", "INV-10", "INV-11", "INV-12"]
+context = ["_bmad-output/autopilot-triage-unification-plan-result.md", "_bmad-output/spec-autopilot-triage-unification.md", "skills/bmad-gh-autopilot/scripts/autopilot.mjs", "skills/bmad-gh-github-ops/scripts/github-core.mjs", "skills/bmad-gh-story-init/SKILL.md", "skills/bmad-gh-story-build/SKILL.md", "skills/bmad-gh-story-sync/SKILL.md", "skills/bmad-gh-feedback-intake/SKILL.md", "docs/reference/autopilot.md", "docs/reference/configuration.md", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/skills.test.mjs"]
+after = [2]
+hitl = true
+risk = "high"
+refine = true
+[[entry]]
+id = 4
+type = "story"
+title = "Story 10.4: 历史 local-only 工单迁移工具"
+description = "实现一次性 backfill_legacy_issues --dry-run 与显式确认回填，迁移完成后关闭例外。"
+verify = "验证 dry-run 零写入、无确认拒绝、来源 legacy_backfill、普通流程不可调用。"
+covers = ["E10-REQ-04"]
+okrs = ["OKR-10"]
+invariants = ["INV-1", "INV-2", "INV-3", "INV-4", "INV-5", "INV-6", "INV-7", "INV-8", "INV-9", "INV-10", "INV-11", "INV-12"]
+context = ["_bmad-output/autopilot-triage-unification-plan-result.md", "_bmad-output/spec-autopilot-triage-unification.md", "skills/bmad-gh-autopilot/scripts/autopilot.mjs", "skills/bmad-gh-github-ops/scripts/github-core.mjs", "skills/bmad-gh-story-init/SKILL.md", "skills/bmad-gh-story-build/SKILL.md", "skills/bmad-gh-story-sync/SKILL.md", "skills/bmad-gh-feedback-intake/SKILL.md", "docs/reference/autopilot.md", "docs/reference/configuration.md", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/skills.test.mjs"]
+after = [2]
+hitl = true
+risk = "high"
+refine = true

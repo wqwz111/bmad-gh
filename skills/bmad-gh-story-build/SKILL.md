@@ -126,13 +126,21 @@ A non-zero exit: show its error and HALT. From the output take:
 
 ---
 
-## Phase 4: Check the Ticket Is Ready and Published
+## Phase 4: Check the Ticket Is Ready and Admitted
 
-1. **Published:** if `{issue_number}` is empty, the ticket is not on GitHub yet. HALT:
+1. **Issue-first admission:** if `{issue_number}` is empty, the ticket is a local-only draft and cannot enter Story Build. HALT:
    ```
-   Ticket {ref} ({title}) has no GitHub issue yet. Ask Sofia (bmad-agent-po) to publish it, then re-run Story Build.
+   Ticket {ref} ({title}) has no live GitHub Issue. All formal epic/story/spike/bug/backlog tickets must be admitted from a live
+   GitHub Issue first. Create the Issue, run the unified intake admit/materialize path (or the one-time explicit legacy
+   backfill for historical tickets), then re-run Story Build. Do not run local-first Story Init publication.
    ```
-2. **Not blocked:** for a ticket the user named, check `{tickets} next --synced` (in a worktree, `{tickets} next`
+2. **Admission assertion:** run the shared guard and HALT unless it exits 0:
+   ```bash
+   node "{skill-root}/scripts/admission-guard.mjs" --ticket {ref} --project-root "{project-root}"
+   ```
+   The guard re-reads the live Issue, verifies the configured `issueRepo`, `tracker_id` and `remote`, and rejects
+   local-only or cross-repository mappings before any claim, label, assignee or worktree change.
+3. **Not blocked:** for a ticket the user named, check `{tickets} next --synced` (in a worktree, `{tickets} next`
    without `--synced` reads the worktree's copy; skip the check if it refuses). If `{ref}` is in `blocked`, HALT without
    claiming:
    ```
@@ -144,15 +152,15 @@ A non-zero exit: show its error and HALT. From the output take:
    ```
    `tickets.py` counts a prerequisite as met once it reaches review, so parallel work is never held back by numbering
    alone.
-3. **Not finished:** if `{state}` is `done` or `dropped`, HALT and say so — unless the user's request carries new
+4. **Not finished:** if `{state}` is `done` or `dropped`, HALT and say so — unless the user's request carries new
    intent for this ticket (for example "address these review findings"); then continue.
-4. **External feedback isolation:** run the shared guard before claiming:
+5. **External feedback isolation:** run the shared guard before claiming:
    ```bash
    node "{skill-root}/scripts/feedback-guard.mjs" --issue {issue_number} --project-root "{project-root}"
    ```
    Exit 0 continues; any non-zero exit (including `blocked: true` with `unaccepted_external_feedback`) means the issue
    is not accepted for Story Build. Print the JSON reason and HALT without claiming, labelling, creating a worktree or
-   touching the ticket tree. The guard respects disabled `[external_feedback]` and trusted `accepted: true` markers.
+   touching the ticket tree. The guard respects disabled `[intake.external_feedback]` and trusted `accepted: true` markers.
 
 ---
 

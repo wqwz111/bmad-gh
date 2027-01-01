@@ -1,8 +1,8 @@
-name: BMAD Autopilot
+name: BMAD Intake
 
-# Installed by bmad-gh (Story Setup Autopilot), together with
-# .github/scripts/bmad-gh-autopilot.mjs and _bmad/custom/gh-autopilot.toml.
-# Default policy mode is observe: plan and audit only, never modify issues or consume.
+# Installed by bmad-gh as the unified issue-first Intake workflow.
+# 规范配置为 _bmad/custom/gh-intake.toml；模型分析、写回与 consume 按 job 分离权限和密钥。
+# 安装模板保持 intake/consume observe、不自动合并、外部反馈关闭，不创建任何内部状态标签。
 
 on:
   issues:
@@ -12,7 +12,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, closed]
   workflow_run:
-    # 列出本仓为 PR 产生检查的工作流；不要加入 BMAD Autopilot 自身，避免链式自触发。
+    # 列出本仓为 PR 产生检查的工作流；不要加入 BMAD Intake 自身，避免链式自触发。
     workflows: [CI, OpenCode v2 Host Regression]
     types: [completed]
   schedule:
@@ -21,15 +21,19 @@ on:
   repository_dispatch:
     types: [bmad-autopilot-issue-event]
 
-permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+permissions: {}
+# 顶层不授予写权限；每个 job 只声明自身需要的最小权限。
 
 jobs:
   plan:
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      checks: read
+      statuses: read
     # workflow_run 接受 PR 与分支 push 的 CI 完成，排除已取消、Autopilot 自身与默认分支镜像推送，避免漏触发和链式循环。
-    if: (github.event_name != 'issue_comment' || !github.event.issue.pull_request) && (github.event_name != 'workflow_run' || (github.event.workflow_run.status == 'completed' && github.event.workflow_run.conclusion != 'cancelled' && github.event.workflow_run.name != 'BMAD Autopilot' && (github.event.workflow_run.event == 'pull_request' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch && github.event.workflow_run.head_branch != github.event.repository.default_branch))))
+    if: (github.event_name != 'issue_comment' || !github.event.issue.pull_request) && (github.event_name != 'workflow_run' || (github.event.workflow_run.status == 'completed' && github.event.workflow_run.conclusion != 'cancelled' && github.event.workflow_run.name != 'BMAD Intake' && (github.event.workflow_run.event == 'pull_request' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch && github.event.workflow_run.head_branch != github.event.repository.default_branch))))
     # plan job 只串行短暂的计划阶段；consume 不占用该组，而按 matrix.issue 独立串行，避免长运行阻塞 PR/schedule 或同 issue 新旧恢复并发。
     concurrency:
       group: bmad-gh-autopilot-plan-${{ github.repository }}
@@ -41,6 +45,7 @@ jobs:
       has_issues: ${{ steps.plan.outputs.has_issues }}
       matrix: ${{ steps.plan.outputs.matrix }}
       feedback_collect: ${{ steps.plan.outputs.feedback_collect }}
+      triage_collect: ${{ steps.plan.outputs.triage_collect }}
       issue_repo: ${{ steps.plan.outputs.issue_repo }}
       code_repo: ${{ steps.plan.outputs.code_repo }}
       same_repo: ${{ steps.plan.outputs.same_repo }}
@@ -52,6 +57,20 @@ jobs:
           fetch-depth: 0
           # 可选仓库 secret：配置时 checkout 通过 SSH Deploy Key 认证；未配置时保持默认 GITHUB_TOKEN/HTTPS。
           ssh-key: ${{ secrets.TICKET_SYNC_DEPLOY_KEY }}
+
+      - name: Select intake policy
+        id: policy
+        run: |
+          POLICY_PATH="_bmad/custom/gh-intake.toml"
+          if [ ! -f "$POLICY_PATH" ] && [ -f "_bmad/custom/gh-autopilot.toml" ]; then
+            POLICY_PATH="_bmad/custom/gh-autopilot.toml"
+          fi
+          if [ ! -f "$POLICY_PATH" ]; then
+            echo "::error::Intake policy not found: _bmad/custom/gh-intake.toml and legacy _bmad/custom/gh-autopilot.toml are both missing" >&2
+            exit 1
+          fi
+          echo "path=$POLICY_PATH" >> "$GITHUB_OUTPUT"
+          echo "Selected intake policy: $POLICY_PATH"
 
       - name: Select ticket mirror push authentication
         run: |
@@ -74,10 +93,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TICKET_ISSUE_TOKEN: ${{ secrets.TICKET_ISSUE_TOKEN }}
           EVENT_TYPE: ${{ github.event_name }}
+          POLICY_PATH: ${{ steps.policy.outputs.path }}
         run: |
           REPORT="$RUNNER_TEMP/bmad-gh-autopilot-plan.json"
           node .github/scripts/bmad-gh-autopilot.mjs plan \
-            --policy _bmad/custom/gh-autopilot.toml \
+            --policy "$POLICY_PATH" \
             --event-type "$EVENT_TYPE" \
             --event-path "$GITHUB_EVENT_PATH" \
             --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
@@ -101,12 +121,20 @@ jobs:
           else
             FEEDBACK_COLLECT=false
           fi
+          TRIAGE_CONFIGURED=$(jq -r '.intake_triage.analysis_configured // false' "$REPORT")
+          TRIAGE_CANDIDATES=$(jq '.intake_triage.analysis_candidates // [] | length' "$REPORT")
+          if [ "$TRIAGE_CONFIGURED" = "true" ] && [ "$TRIAGE_CANDIDATES" -gt 0 ]; then
+            TRIAGE_COLLECT=true
+          else
+            TRIAGE_COLLECT=false
+          fi
           {
             echo "mode=$MODE"
             echo "max_parallel=$MAX_PARALLEL"
             echo "has_issues=$HAS_ISSUES"
             echo "matrix=$MATRIX"
             echo "feedback_collect=$FEEDBACK_COLLECT"
+            echo "triage_collect=$TRIAGE_COLLECT"
             echo "issue_repo=$ISSUE_REPO"
             echo "code_repo=$CODE_REPO"
             echo "same_repo=$SAME_REPO"
@@ -148,8 +176,12 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number || github.event.client_payload.issue }}
           EVENT_TYPE: ${{ github.event_name }}
           DISPATCH_EVENT_REPO: ${{ github.event.client_payload.event_repo || '' }}
+          POLICY_PATH: ${{ steps.policy.outputs.path }}
         run: |
-          MODE=$(node .github/scripts/bmad-gh-autopilot.mjs --check --policy _bmad/custom/gh-autopilot.toml 2>/dev/null | jq -r '.mode // empty' || true)
+          MODE=""
+          if [ -n "$POLICY_PATH" ]; then
+            MODE=$(node .github/scripts/bmad-gh-autopilot.mjs --check --policy "$POLICY_PATH" 2>/dev/null | jq -r '.mode // empty' || true)
+          fi
           if [ "$MODE" = "observe" ] || [ -z "$MODE" ]; then
             echo "Plan failed in observe or invalid policy mode; no issue mutation."
             exit 0
@@ -201,21 +233,23 @@ jobs:
               GH_TOKEN="$TICKET_ISSUE_TOKEN" GITHUB_TOKEN="" TICKET_ISSUE_TOKEN="" gh "$@" -R "$ISSUE_REPO"
             fi
           }
-          if ! issue_gh label list --limit 1000 --json name --jq '.[].name' | grep -Fxiq 'autopilot:failed'; then
-            issue_gh label create 'autopilot:failed' --description 'BMAD Autopilot failed' --color 'B60205' || true
-          fi
-          PLAN_MARKER='<!-- bmad-gh-autopilot:audit {"kind":"workflow-plan-failure","issue":'"$ISSUE_NUMBER"'} -->'
+          PLAN_MARKER='<!-- bmad-gh-intake:audit {"kind":"workflow-plan-failure","issue":'"$ISSUE_NUMBER"'} -->'
           if issue_gh issue view "$ISSUE_NUMBER" --json comments --jq '.comments[].body' 2>/dev/null | grep -Fq "$PLAN_MARKER"; then
             echo "Plan failure was already reported; skip duplicate comment."
           else
             issue_gh issue comment "$ISSUE_NUMBER" --body "$PLAN_MARKER
-          BMAD Autopilot 这次计划与同步没有完成，可能在工作流启动或同步阶段失败。已将该 issue 标记为需要人工检查。请查看本次工作流日志和 artifact；确认问题并处理后可评论 /bmad retry 重新排队。" || true
+          BMAD Intake 这次计划与同步没有完成，可能在工作流启动或同步阶段失败。已记录需要人工检查的评论审计事件（不写入任何内部状态标签）。请查看本次工作流日志和 artifact；确认问题并处理后可评论 /bmad retry 重新排队。" || true
           fi
-          issue_gh issue edit "$ISSUE_NUMBER" --add-label "autopilot:failed" || true
 
   consume:
     needs: plan
     if: needs.plan.outputs.has_issues == 'true' && needs.plan.outputs.mode != 'observe'
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      checks: read
+      statuses: read
     runs-on: ubuntu-latest
     concurrency:
       group: bmad-gh-autopilot-consume-${{ github.repository }}-${{ matrix.issue }}
@@ -381,7 +415,7 @@ jobs:
           if [ -f "$REPORT" ]; then
             node .github/scripts/bmad-gh-autopilot.mjs summary --report "$REPORT" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "BMAD Autopilot consume produced no report for issue #${{ matrix.issue }}." >> "$GITHUB_STEP_SUMMARY"
+            echo "BMAD Intake consume produced no report for issue #${{ matrix.issue }}." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Report consume failure
@@ -417,11 +451,6 @@ jobs:
               GH_TOKEN="$TICKET_ISSUE_TOKEN" GITHUB_TOKEN="" TICKET_ISSUE_TOKEN="" gh "$@" -R "$ISSUE_REPO"
             fi
           }
-          ensure_failed_label() {
-            if ! issue_gh label list --limit 1000 --json name --jq '.[].name' | grep -Fxiq 'autopilot:failed'; then
-              issue_gh label create 'autopilot:failed' --description 'BMAD Autopilot failed' --color 'B60205' || true
-            fi
-          }
           if [ -f "$REPORT" ] && jq -e 'type == "object" and .command == "consume"' "$REPORT" >/dev/null 2>&1; then
             STATUS=$(jq -r '.status // empty' "$REPORT")
             WILL_RETRY=$(jq -r '.will_retry // false' "$REPORT")
@@ -443,20 +472,184 @@ jobs:
               exit 0
             fi
             if [ "$STATUS" = "failed" ]; then
-              ensure_failed_label
-              issue_gh issue edit "$ISSUE_NUMBER" --add-label "autopilot:failed" || true
               exit 0
             fi
           fi
-          CONSUME_MARKER='<!-- bmad-gh-autopilot:audit {"kind":"workflow-consume-failure","issue":'"$ISSUE_NUMBER"'} -->'
+          CONSUME_MARKER='<!-- bmad-gh-intake:audit {"kind":"workflow-consume-failure","issue":'"$ISSUE_NUMBER"'} -->'
           if issue_gh issue view "$ISSUE_NUMBER" --json comments --jq '.comments[].body' 2>/dev/null | grep -Fq "$CONSUME_MARKER"; then
             echo "Consume failure was already reported; skip duplicate comment."
           else
             issue_gh issue comment "$ISSUE_NUMBER" --body "$CONSUME_MARKER
-          BMAD Autopilot 这次自动处理没有拿到可用的运行报告，可能在工作流启动或进程中断时停止。已将该 issue 标记为需要人工检查。请查看本次工作流日志和 artifact；确认没有遗留改动或租约后可评论 /bmad retry 重新排队。" || true
+          BMAD Intake 这次自动处理没有拿到可用的运行报告，可能在工作流启动或进程中断时停止。已记录需要人工检查的评论审计事件（不写入任何内部状态标签）。请查看本次工作流日志和 artifact；确认没有遗留改动或租约后可评论 /bmad retry 重新排队。" || true
           fi
-          ensure_failed_label
-          issue_gh issue edit "$ISSUE_NUMBER" --add-label "autopilot:failed" || true
+
+  triage-collect:
+    needs: plan
+    if: needs.plan.outputs.triage_collect == 'true'
+    permissions:
+      contents: read
+      issues: read
+    runs-on: ubuntu-latest
+    outputs:
+      has_requests: ${{ steps.collect.outputs.has_requests }}
+      matrix: ${{ steps.collect.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Select intake policy
+        id: policy
+        run: |
+          POLICY_PATH="_bmad/custom/gh-intake.toml"
+          if [ ! -f "$POLICY_PATH" ] && [ -f "_bmad/custom/gh-autopilot.toml" ]; then
+            POLICY_PATH="_bmad/custom/gh-autopilot.toml"
+          fi
+          if [ ! -f "$POLICY_PATH" ]; then
+            echo "::error::Intake policy not found: _bmad/custom/gh-intake.toml and legacy _bmad/custom/gh-autopilot.toml are both missing" >&2
+            exit 1
+          fi
+          echo "path=$POLICY_PATH" >> "$GITHUB_OUTPUT"
+          echo "Selected intake policy: $POLICY_PATH"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: lts/*
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: autopilot-plan-${{ github.run_id }}
+          path: ${{ runner.temp }}/autopilot-plan
+      - name: Collect sanitized triage input
+        id: collect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TICKET_ISSUE_TOKEN: ${{ secrets.TICKET_ISSUE_TOKEN }}
+          POLICY_PATH: ${{ steps.policy.outputs.path }}
+        run: |
+          INPUT_DIR="$RUNNER_TEMP/triage-analysis-input"
+          node .github/scripts/triage-pipeline.mjs collect \
+            --policy "$POLICY_PATH" \
+            --plan-report "$RUNNER_TEMP/autopilot-plan/bmad-gh-autopilot-plan.json" \
+            --output-dir "$INPUT_DIR" \
+            --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          mkdir -p "$INPUT_DIR/runner"
+          cp .github/scripts/feedback-analysis.mjs \
+            .github/scripts/feedback-proposal.mjs \
+            .github/scripts/feedback-core.mjs \
+            "$INPUT_DIR/runner/"
+          REQUESTS=$(jq '.requests | length' "$INPUT_DIR/manifest.json")
+          MATRIX=$(jq -c '{include: [.requests[] | {issue}]}' "$INPUT_DIR/manifest.json")
+          if [ "$REQUESTS" -gt 0 ]; then HAS_REQUESTS=true; else HAS_REQUESTS=false; fi
+          {
+            echo "has_requests=$HAS_REQUESTS"
+            echo "matrix=$MATRIX"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: autopilot-triage-input-${{ github.run_id }}
+          path: ${{ runner.temp }}/triage-analysis-input
+          retention-days: 14
+
+  triage-analyze:
+    needs: [plan, triage-collect]
+    if: needs.triage-collect.outputs.has_requests == 'true'
+    permissions: {}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: bmad-gh-triage-analyze-${{ github.repository }}-${{ matrix.issue }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      max-parallel: 256
+      matrix: ${{ fromJSON(needs.triage-collect.outputs.matrix) }}
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: lts/*
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: autopilot-triage-input-${{ github.run_id }}
+          path: ${{ runner.temp }}/triage-input
+      - name: Analyze triage input in isolation
+        env:
+          TRIAGE_API_KEY: ${{ secrets.TRIAGE_API_KEY }}
+        run: |
+          env -i \
+            PATH="$PATH" \
+            HOME="$HOME" \
+            TMPDIR="$RUNNER_TEMP" \
+            TRIAGE_API_KEY="$TRIAGE_API_KEY" \
+            node "$RUNNER_TEMP/triage-input/runner/feedback-analysis.mjs" analyze \
+            --input "$RUNNER_TEMP/triage-input/issues/${{ matrix.issue }}.json" \
+            --output "$RUNNER_TEMP/triage-proposal-${{ matrix.issue }}.json" \
+            --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: autopilot-triage-proposal-${{ matrix.issue }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/triage-proposal-${{ matrix.issue }}.json
+          retention-days: 14
+
+  triage-writeback:
+    needs: [plan, triage-collect, triage-analyze]
+    if: needs.triage-collect.outputs.has_requests == 'true'
+    permissions:
+      contents: read
+      issues: write
+    runs-on: ubuntu-latest
+    concurrency:
+      group: bmad-gh-triage-writeback-${{ github.repository }}-${{ matrix.issue }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      max-parallel: 256
+      matrix: ${{ fromJSON(needs.triage-collect.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Select intake policy
+        id: policy
+        run: |
+          POLICY_PATH="_bmad/custom/gh-intake.toml"
+          if [ ! -f "$POLICY_PATH" ] && [ -f "_bmad/custom/gh-autopilot.toml" ]; then
+            POLICY_PATH="_bmad/custom/gh-autopilot.toml"
+          fi
+          if [ ! -f "$POLICY_PATH" ]; then
+            echo "::error::Intake policy not found: _bmad/custom/gh-intake.toml and legacy _bmad/custom/gh-autopilot.toml are both missing" >&2
+            exit 1
+          fi
+          echo "path=$POLICY_PATH" >> "$GITHUB_OUTPUT"
+          echo "Selected intake policy: $POLICY_PATH"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: lts/*
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: autopilot-triage-proposal-${{ matrix.issue }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/triage-proposal
+      - name: Write back validated triage proposal
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TICKET_ISSUE_TOKEN: ${{ secrets.TICKET_ISSUE_TOKEN }}
+          POLICY_PATH: ${{ steps.policy.outputs.path }}
+        run: |
+          node .github/scripts/triage-pipeline.mjs writeback \
+            --policy "$POLICY_PATH" \
+            --proposal "$RUNNER_TEMP/triage-proposal/triage-proposal-${{ matrix.issue }}.json" \
+            --output "$RUNNER_TEMP/triage-writeback-${{ matrix.issue }}.json" \
+            --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: autopilot-triage-writeback-${{ matrix.issue }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/triage-writeback-${{ matrix.issue }}.json
+          retention-days: 14
 
   feedback-collect:
     needs: plan
@@ -474,6 +667,20 @@ jobs:
           ref: main
           persist-credentials: false
 
+      - name: Select intake policy
+        id: policy
+        run: |
+          POLICY_PATH="_bmad/custom/gh-intake.toml"
+          if [ ! -f "$POLICY_PATH" ] && [ -f "_bmad/custom/gh-autopilot.toml" ]; then
+            POLICY_PATH="_bmad/custom/gh-autopilot.toml"
+          fi
+          if [ ! -f "$POLICY_PATH" ]; then
+            echo "::error::Intake policy not found: _bmad/custom/gh-intake.toml and legacy _bmad/custom/gh-autopilot.toml are both missing" >&2
+            exit 1
+          fi
+          echo "path=$POLICY_PATH" >> "$GITHUB_OUTPUT"
+          echo "Selected intake policy: $POLICY_PATH"
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: lts/*
@@ -490,10 +697,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TICKET_ISSUE_TOKEN: ${{ secrets.TICKET_ISSUE_TOKEN }}
+          POLICY_PATH: ${{ steps.policy.outputs.path }}
         run: |
           INPUT_DIR="$RUNNER_TEMP/feedback-analysis-input"
           node .github/scripts/feedback-pipeline.mjs collect \
-            --policy _bmad/custom/gh-autopilot.toml \
+            --policy "$POLICY_PATH" \
             --plan-report "$RUNNER_TEMP/autopilot-plan/bmad-gh-autopilot-plan.json" \
             --output-dir "$INPUT_DIR" \
             --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -513,7 +721,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: autopilot-feedback-input-${{ github.run_id }}
+          name: intake-feedback-input-${{ github.run_id }}
           path: ${{ runner.temp }}/feedback-analysis-input
           retention-days: 14
 
@@ -536,7 +744,7 @@ jobs:
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: autopilot-feedback-input-${{ github.run_id }}
+          name: intake-feedback-input-${{ github.run_id }}
           path: ${{ runner.temp }}/feedback-input
 
       - name: Analyze untrusted feedback in isolation
@@ -556,7 +764,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: autopilot-feedback-proposal-${{ matrix.issue }}-${{ github.run_id }}
+          name: intake-feedback-proposal-${{ matrix.issue }}-${{ github.run_id }}
           path: ${{ runner.temp }}/feedback-proposal-${{ matrix.issue }}.json
           retention-days: 14
 
@@ -580,6 +788,20 @@ jobs:
           ref: main
           persist-credentials: false
 
+      - name: Select intake policy
+        id: policy
+        run: |
+          POLICY_PATH="_bmad/custom/gh-intake.toml"
+          if [ ! -f "$POLICY_PATH" ] && [ -f "_bmad/custom/gh-autopilot.toml" ]; then
+            POLICY_PATH="_bmad/custom/gh-autopilot.toml"
+          fi
+          if [ ! -f "$POLICY_PATH" ]; then
+            echo "::error::Intake policy not found: _bmad/custom/gh-intake.toml and legacy _bmad/custom/gh-autopilot.toml are both missing" >&2
+            exit 1
+          fi
+          echo "path=$POLICY_PATH" >> "$GITHUB_OUTPUT"
+          echo "Selected intake policy: $POLICY_PATH"
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: lts/*
@@ -588,16 +810,17 @@ jobs:
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: autopilot-feedback-proposal-${{ matrix.issue }}-${{ github.run_id }}
+          name: intake-feedback-proposal-${{ matrix.issue }}-${{ github.run_id }}
           path: ${{ runner.temp }}/feedback-proposal
 
       - name: Write back validated proposal
         env:
           GH_TOKEN: ${{ github.token }}
           TICKET_ISSUE_TOKEN: ${{ secrets.TICKET_ISSUE_TOKEN }}
+          POLICY_PATH: ${{ steps.policy.outputs.path }}
         run: |
           node .github/scripts/feedback-pipeline.mjs writeback \
-            --policy _bmad/custom/gh-autopilot.toml \
+            --policy "$POLICY_PATH" \
             --proposal "$RUNNER_TEMP/feedback-proposal/feedback-proposal-${{ matrix.issue }}.json" \
             --output "$RUNNER_TEMP/feedback-writeback-${{ matrix.issue }}.json" \
             --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -605,6 +828,6 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: autopilot-feedback-writeback-${{ matrix.issue }}-${{ github.run_id }}
+          name: intake-feedback-writeback-${{ matrix.issue }}-${{ github.run_id }}
           path: ${{ runner.temp }}/feedback-writeback-${{ matrix.issue }}.json
           retention-days: 14
