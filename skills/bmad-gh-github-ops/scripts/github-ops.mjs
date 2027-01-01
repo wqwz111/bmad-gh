@@ -25,7 +25,6 @@ import {
   parsePullRequestUrl,
   parseRepo,
   readStoreConfig,
-  remoteMatchesRepo,
   repoReference,
   resolveCheckoutRepo,
   resolveRepositoryBoundary,
@@ -41,6 +40,25 @@ import {
   trackerStatusForIssue,
   validateRequestedRepo,
 } from './github-core.mjs';
+
+async function loadIntakeCore() {
+  for (const specifier of [
+    '../../bmad-gh-autopilot/scripts/intake-core.mjs',
+    '../../../.github/scripts/intake-core.mjs',
+  ]) {
+    try {
+      return await import(specifier);
+    } catch (error) {
+      if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+    }
+  }
+  throw new Error(
+    'intake-core.mjs was not found in the shared autopilot skill or installed scripts.',
+  );
+}
+
+const { isScratchDraft, normalizeRepoIdentity, parseIssueUrlIdentity } =
+  await loadIntakeCore();
 
 const ISSUE_FIELDS = 'number,title,state,stateReason,labels,assignees,url,updatedAt';
 const PR_FIELDS =
@@ -97,13 +115,55 @@ function parseOptions(argv, { booleans = [], values = [], allowDashValues = [] }
 function positiveInt(raw, flag) {
   const text = String(raw ?? '').trim();
   const number = Number(text);
-  if (!/^\d+$/.test(text) || !Number.isInteger(number) || number <= 0) {
+  if (!/^[1-9]\d*$/.test(text) || !Number.isInteger(number) || number <= 0) {
     throw new CliError(
       'invalid_number',
       `${flag} takes a positive integer, not ${JSON.stringify(raw)}.`,
     );
   }
   return number;
+}
+
+function validateTicketRemote({ remote, issueRepo, number, ticket, required, requiredMessage }) {
+  if (!remote) {
+    if (required) {
+      throw new CliError(
+        'remote_missing',
+        requiredMessage ??
+          `Ticket ${ticket} has no local remote field; cannot verify the GitHub issue reference.`,
+        { details: { ticket } },
+      );
+    }
+    return;
+  }
+  const parsed = parseIssueUrlIdentity(remote);
+  if (!parsed) {
+    throw new CliError(
+      'invalid_remote',
+      `Ticket ${ticket} remote ${remote} is not a canonical GitHub issue URL.`,
+      { details: { ticket, remote } },
+    );
+  }
+  const expected = normalizeRepoIdentity(issueRepo);
+  if (!expected) {
+    throw new CliError('invalid_repo', `Configured issue repo ${issueRepo} is invalid.`, {
+      details: { repo: issueRepo },
+    });
+  }
+  if (parsed.key !== expected.key) {
+    throw new CliError(
+      'remote_repo_mismatch',
+      `Ticket ${ticket} remote ${remote} does not match the configured issue repo ${issueRepo}.`,
+      { details: { ticket, remote, repo: issueRepo } },
+    );
+  }
+  if (parsed.number !== number) {
+    throw new CliError(
+      'tracker_remote_mismatch',
+      `Ticket ${ticket} remote ${remote} does not match tracker_id ${number}.`,
+      { details: { ticket, remote, tracker_id: number } },
+    );
+  }
 }
 
 function nonNegativeInt(raw, flag, max) {
@@ -236,7 +296,12 @@ function ticketOrIssueNumber({
   const args = ['find'];
   if (options['--dir']) args.push(options['--dir']);
   args.push(ticket);
-  const row = runTickets(projectRoot, args);
+  const row = runTickets(projectRoot, args, { allowNoMatch: true });
+  if (!row) {
+    throw new CliError('ticket_not_found', `Ticket ${ticket} was not found.`, {
+      details: { ticket },
+    });
+  }
   if (!row.tracker_id) {
     throw new CliError('ticket_not_published', `Ticket ${ticket} has no tracker_id yet.`);
   }
@@ -252,19 +317,13 @@ function ticketOrIssueNumber({
       );
     }
   }
-  if ((requireRemote || !sameRepository) && !remote) {
-    throw new CliError(
-      'remote_missing',
-      `Ticket ${ticket} has no local remote field; cannot verify the GitHub issue reference.`,
-    );
-  }
-  if (remote && !remoteMatchesRepo(remote, issueRepo, number)) {
-    throw new CliError(
-      'remote_repo_mismatch',
-      `Ticket ${ticket} remote ${remote} does not match the configured issue repo ${issueRepo}.`,
-      { details: { ticket, remote, repo: issueRepo } },
-    );
-  }
+  validateTicketRemote({
+    remote,
+    issueRepo,
+    number,
+    ticket,
+    required: requireRemote || !sameRepository,
+  });
   return {
     number,
     ticket: {
@@ -626,21 +685,16 @@ function prRepositoryBoundary({ gitCwd, checkout, projectRootOption }) {
 
 function resolveBranchIssueReference({ projectRoot, branch, boundary, cwd }) {
   if (!projectRoot || !boundary || !branch?.startsWith('story/')) return null;
+  const enforceIssueFirst = boundary.config?.store === 'github';
   for (const candidate of ticketRefCandidates(branch)) {
-    let row;
-    try {
-      row = runTickets(projectRoot, ['find', candidate], { cwd });
-    } catch {
-      continue;
-    }
-    if (!row?.tracker_id) continue;
+    const row = runTickets(projectRoot, ['find', candidate], { cwd, allowNoMatch: true });
+    if (!row) continue;
     const fileStem = String(row.file ?? '').replace(/\.md$/i, '');
     if (row.ref !== candidate && fileStem !== candidate) continue;
-    const number = positiveInt(row.tracker_id, 'tracker_id');
-    let remote = '';
+    let leafText = '';
     if (row.story_file) {
       try {
-        remote = frontmatterStringField(readFileSync(row.story_file, 'utf-8'), 'remote');
+        leafText = readFileSync(row.story_file, 'utf-8');
       } catch (error) {
         throw new CliError(
           'ticket_file_unreadable',
@@ -648,19 +702,36 @@ function resolveBranchIssueReference({ projectRoot, branch, boundary, cwd }) {
         );
       }
     }
-    if (remote && !remoteMatchesRepo(remote, boundary.issueRepo, number)) {
-      throw new CliError(
-        'remote_repo_mismatch',
-        `Ticket ${row.ref ?? candidate} remote ${remote} does not match the configured issue repo ${boundary.issueRepo}.`,
-        { details: { ticket: row.ref ?? candidate, remote, repo: boundary.issueRepo } },
-      );
+    const ticketView = {
+      ...row,
+      remote: leafText ? frontmatterStringField(leafText, 'remote') : (row.remote ?? ''),
+    };
+    if (leafText) {
+      for (const key of ['status', 'origin', 'scratch', 'draft', 'planning', 'formal']) {
+        const value = frontmatterStringField(leafText, key);
+        if (value) ticketView[key] = value;
+      }
     }
-    if (!remote && !boundary.sameRepo) {
-      throw new CliError(
-        'remote_missing',
-        `Ticket ${row.ref ?? candidate} has no local remote field; cannot verify the GitHub issue reference.`,
-      );
+    if (enforceIssueFirst && isScratchDraft(ticketView)) continue;
+    if (!row?.tracker_id) {
+      if (enforceIssueFirst) {
+        throw new CliError(
+          'ticket_not_published',
+          `Ticket ${row?.ref ?? candidate} has no tracker_id; formal tickets need a live GitHub Issue before PR checks.`,
+          { details: { ticket: row?.ref ?? candidate } },
+        );
+      }
+      continue;
     }
+    const number = positiveInt(row.tracker_id, 'tracker_id');
+    const remote = ticketView.remote;
+    validateTicketRemote({
+      remote,
+      issueRepo: boundary.issueRepo,
+      number,
+      ticket: row.ref ?? candidate,
+      required: enforceIssueFirst || !boundary.sameRepo,
+    });
     return {
       ref: row.ref ?? candidate,
       number,

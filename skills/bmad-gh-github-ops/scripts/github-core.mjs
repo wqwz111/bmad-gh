@@ -611,7 +611,7 @@ export function runCommand(
     throw new CliError(
       'command_failed',
       `${cmd} ${args.join(' ')} failed: ${detail || 'unknown error'}`,
-      { exitCode: 1, details: { command: cmd } },
+      { exitCode: 1, details: { command: cmd, stderr: detail } },
     );
   }
 }
@@ -695,13 +695,37 @@ export function resolveOutputFolder(projectRoot, options = {}) {
 }
 
 export function runTickets(projectRoot, args, { input, cwd = projectRoot, ...options } = {}) {
+  const { allowNoMatch = false, ...commandOptions } = options;
   const tickets = join(projectRoot, '_bmad/method/scripts/tickets.py');
-  const out = runCommand('uv', ['run', tickets, '--project-root', projectRoot, ...args], {
-    input,
-    cwd,
-    ...options,
-  });
+  let out;
+  try {
+    out = runCommand('uv', ['run', tickets, '--project-root', projectRoot, ...args], {
+      input,
+      cwd,
+      ...commandOptions,
+    });
+  } catch (error) {
+    if (allowNoMatch && isTicketNoMatch(error)) return null;
+    throw error;
+  }
   return parseJson(out, `tickets.py ${args[0] ?? ''}`.trim());
+}
+
+function isTicketNoMatch(error) {
+  if (error?.code !== 'command_failed') return false;
+  const raw = String(error.details?.stderr ?? '').trim();
+  if (!raw) return false;
+  for (const line of raw.split('\n').reverse()) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed?.code === 'no_match') return true;
+    } catch {
+      // Not a structured error line; keep looking.
+    }
+  }
+  return false;
 }
 
 function parseGitRemoteUrl(remote) {

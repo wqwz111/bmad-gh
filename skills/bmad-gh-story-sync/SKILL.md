@@ -256,12 +256,13 @@ full sync), an hourly `schedule`, and `repository_dispatch` type `bmad-story-syn
      closed issue. Tell the user it will be replaced, and continue.
    - Otherwise ask whether to overwrite it with the latest template. HALT and wait for the answer. If the user declines,
      stop here.
-3. **Install all three files, unchanged** (copy them, do not retype them):
+3. **Install all four files, unchanged** (copy them, do not retype them):
    ```
    mkdir -p .github/workflows .github/scripts
    cp "{skill-root}/assets/bmad-story-sync.yml" .github/workflows/bmad-story-sync.yml
    cp "{skill-root}/scripts/sync-github-status.mjs" .github/scripts/bmad-story-sync.mjs
    cp "{skill-root}/../bmad-gh-github-ops/scripts/github-core.mjs" .github/scripts/github-core.mjs
+   cp "{skill-root}/../bmad-gh-autopilot/scripts/intake-core.mjs" .github/scripts/intake-core.mjs
    ```
 4. **受保护 `main` 的可选 Deploy Key：** 当仓库要求对 `main` 强制 PR、必需检查或对话解决时，添加仅有该仓库写权限的 Deploy Key，把其 SSH 私钥存入 Actions secret `TICKET_SYNC_DEPLOY_KEY`，并将该 Deploy Key 加入 `Protect main` 规则集（ruleset）bypass 列表。workflow 把 secret 作为 `ssh-key` 传给 `actions/checkout`，随后通过 SSH 推送；未配置 secret 时保持现有 `GITHUB_TOKEN`/HTTPS 行为。不要把私钥写入文件、日志、artifact 或提交信息；怀疑泄露时应轮换或撤销密钥，并同步更新 secret 与规则集 bypass。
 5. **Check BMad is committed:** `git ls-files _bmad/scripts/resolve_config.py _bmad/method/scripts/tickets.py
@@ -269,8 +270,8 @@ full sync), an hourly `schedule`, and `repository_dispatch` type `bmad-story-syn
    it.
 6. Report:
    ```
-Installed .github/workflows/bmad-story-sync.yml, .github/scripts/bmad-story-sync.mjs and
-.github/scripts/github-core.mjs
+Installed .github/workflows/bmad-story-sync.yml, .github/scripts/bmad-story-sync.mjs,
+.github/scripts/github-core.mjs and .github/scripts/intake-core.mjs
 
    When an issue is closed as completed, the workflow runs Story Sync's script for that issue. It:
      - Marks the ticket whose tracker_id is the issue done, when a merged PR closed it
@@ -283,7 +284,7 @@ Installed .github/workflows/bmad-story-sync.yml, .github/scripts/bmad-story-sync
     never fall back to GITHUB_TOKEN for the external issue repository. The optional issue-repo
     bridge uses TICKET_BRIDGE_TOKEN and TICKET_BRIDGE_TARGET_REPO without code checkout or issue writes.
 
-   Commit all three files, and BMad's _bmad/ folder with _bmad/custom/ticketing-store-config.toml. Story Sync
+   Commit all four files, and BMad's _bmad/ folder with _bmad/custom/ticketing-store-config.toml. Story Sync
    (`bmad-gh-story-sync`) still cleans up local worktrees and branches, and handles issues closed without a merged PR.
    Re-run Story Setup CI (`bmad-gh-story-setup-ci`) after updating bmad-gh, so the script copy stays current.
    ```

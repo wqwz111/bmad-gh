@@ -854,9 +854,21 @@ describe('CI and Story Sync workflow behavior', () => {
         readFileSync(join(SKILLS_ROOT, 'bmad-gh-github-ops/scripts/github-core.mjs')),
       ),
     ).toBe(0);
+    expect(
+      Buffer.compare(
+        readFileSync(join(REPO_ROOT, '.github/scripts/intake-core.mjs')),
+        readFileSync(join(SKILLS_ROOT, 'bmad-gh-autopilot/scripts/intake-core.mjs')),
+      ),
+    ).toBe(0);
     expect(readFileSync(join(syncSkillRoot, 'SKILL.md'), 'utf-8')).toContain(
       'cp "{skill-root}/../bmad-gh-github-ops/scripts/github-core.mjs" .github/scripts/github-core.mjs',
     );
+    expect(readFileSync(join(syncSkillRoot, 'SKILL.md'), 'utf-8')).toContain(
+      'cp "{skill-root}/../bmad-gh-autopilot/scripts/intake-core.mjs" .github/scripts/intake-core.mjs',
+    );
+    expect(
+      readFileSync(join(SKILLS_ROOT, 'bmad-gh-story-setup-ci/bmod.toml'), 'utf-8'),
+    ).toContain('.github/scripts/intake-core.mjs');
   });
 
   it('installed Story Sync CI runs only for a completed issue close with minimal permissions', () => {

@@ -21,6 +21,27 @@ bmad-gh-story-sync-content：本地 refine 后的 title/body 安全单向同步�
 
 从本地工单树到 GitHub Issues 的映射由 Sofia 的 GitHub Issues store 决定。完整结构见 [GitHub 布局](#github-布局)，标签与状态映射分别见 [标签](#标签) 与 [状态生命周期](#状态生命周期)，术语见 [术语表](../glossary.md)。
 
+## Issue-first 领域模型与不变量
+
+正式工单采用 **issue-first** 身份：本地工单必须绑定 live GitHub Issue 才能进入 ready、consume 或 PR 路径。共享领域模块 `skills/bmad-gh-autopilot/scripts/intake-core.mjs`（安装副本 `.github/scripts/intake-core.mjs` 与其逐字节一致）统一维护以下模型：
+
+- **仓库限定 Issue 身份**：`tracker_id` 是正整数 issue 编号，`remote` 是 `http(s)://<host>/<owner>/<repo>/issues/<n>` 网页地址；两者共同规范化出 `host/owner/repo#n`（`github.com` 可省略主机），并拒绝凭据、PR 地址、零编号与非法仓库。
+- **来源与接纳证据**：正式工单记录 `origin`（`planned_issue`、`external_feedback` 或 `legacy_backfill`）、`admitted_at` 与 `admitted_from_hash`（`sha256:<64 位十六进制>`）。Story 10.1 落地 admission metadata 生成与 strict 模式内容哈希审计，`--adopt-v2` 写入 `legacy_backfill` provenance；统一 admit/materialize 事务、全量历史 backfill 与防静默漂移的完整机制不在本 story 范围。
+- **生命周期与证据表**：`TICKET_LIFECYCLE_STATES` 定义 `draft`、`planned`、`admitted`、`ready`、`in_progress`、`review`、`blocked`、`done`、`dropped`；`ADMISSION_EVIDENCE_TABLE` 为每种来源声明必需字段。
+- **纯本地草稿边界**：没有 `tracker_id` 与 `remote`，且带 `scratch`/`draft`/`planning` 标记、`formal: false`、`origin` 为 `local_scratch`/`scratch`/`planning`/`draft`，或状态为 `draft`/`planning`/`scratch` 的条目属于 scratch/planning 草稿，不视为正式工单，也不会被报为身份缺口；一旦带有 `tracker_id` 或 `remote` 就按正式工单处理。
+- **入口盘点**：`ENTRY_POINT_INVENTORY` 记录创建、ready、consume 与 PR 入口及其不变量；共享模块保持唯一的 id，文档与测试据此核对覆盖范围。
+
+### 失败关闭路径
+
+| 入口 | 行为 |
+|---|---|
+| `tickets.py add`（GitHub store） | 暂存入口：可在本地新增正式工单，但未绑定 live Issue 身份前不会进入 ready/consume/PR 路径，并在 `tickets.py next --synced` 的 `missing_issues` 中报告 `issue_first_required`。 |
+| `tickets.py next --synced`（ready/consume） | 在 `ready_to_refine`、`ready_to_start`、`in_progress` 与 `blocked` 全部 `next` 分组中隐藏缺少 live Issue 身份、`remote` 非法、仓库不匹配或编号不一致的正式工单，并在 `missing_issues` 报告 `issue_first_required`、`invalid_remote`、`remote_repo_mismatch` 或 `tracker_remote_mismatch`；scratch 草稿静默隐藏且不计入正式缺口。`[tickets] repo` 为空时从 checkout `origin` 推导，hostless 配置使用 checkout 主机，非法或无法解析时 fail-closed。 |
+| `sync-github-status.mjs`（consume） | 正式工单缺少 `tracker_id` 时以 `issue_first_required` fail-closed；缺少 `remote` 同样 fail-closed，`remote` 非法、仓库不匹配或编号不一致分别报告 `invalid_remote`、`remote_repo_mismatch` 与 `tracker_remote_mismatch`。定向 `--issue`/`--dispatch` 只校验目标相关工单，全量同步校验全部；scratch 草稿跳过且不写回；`--adopt-v2` 写入 `legacy_backfill`、`admitted_at`、`admitted_from_hash` 与规范 `remote`。 |
+| `github-ops.mjs pr-checks`（PR） | 分支命中的正式工单缺少 `tracker_id` 或 `remote` 时分别以 `ticket_not_published`/`remote_missing` 失败，`remote` 非法、仓库不匹配与编号不一致分别以 `invalid_remote`、`remote_repo_mismatch`、`tracker_remote_mismatch` 失败；`tickets.py find` 仅对结构化 `no_match` 继续，真实执行失败向上传播；scratch 草稿允许通过且不生成 `issue_ref`。 |
+
+`ready_to_refine` 与 `blocked` 同样属于 `next` 视图，正式工单缺少 live Issue 身份时会被隐藏并报告缺口，而不是保留为可继续规划的行；正式工单在进入 `ready_to_start`、`in_progress`、Story Sync 或 PR 检查前必须补齐身份与来源证据。共享不变量同时要求同一 `tracker_id` 不映射到多张正式工单。
+
 ## GitHub 布局
 
 布局由 Sofia 的 GitHub Issues store 决定，bmad-gh 按同一结构读取和更新：

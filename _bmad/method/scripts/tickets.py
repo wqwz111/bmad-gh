@@ -49,21 +49,36 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import time
 import tomllib
 import unicodedata
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 
-STATUSES = ("draft", "ready-for-dev", "in-progress", "in-review", "built", "done", "blocked", "dropped")
+STATUSES = (
+    "draft",
+    "planning",
+    "scratch",
+    "ready-for-dev",
+    "in-progress",
+    "in-review",
+    "built",
+    "done",
+    "blocked",
+    "dropped",
+)
 STATES = ("backlog", "in-progress", "review", "done", "dropped")
 CONTAINER_STATUSES = ("in-progress", "done", "dropped")
 STATE_OF = {
     "": "backlog",
     "draft": "backlog",
+    "planning": "backlog",
+    "scratch": "backlog",
     "ready-for-dev": "backlog",
     "in-progress": "in-progress",
     "blocked": "in-progress",
@@ -72,6 +87,7 @@ STATE_OF = {
     "done": "done",
     "dropped": "dropped",
 }
+ADMISSION_ORIGINS = ("planned_issue", "external_feedback", "legacy_backfill")
 LEAF_TYPES = ("story", "spike", "bug")
 CONTAINER_TYPES = ("program", "initiative", "epic")
 CONTAINER_DIR_RE = re.compile(rf"^(?:{'|'.join(CONTAINER_TYPES)})-[^/]+$")
@@ -175,6 +191,12 @@ def _override_str_list(fm: dict, key: str, fallback: list[str], where: str) -> l
 
 def _flag(value) -> bool:
     return str(value).lower() == "true"
+
+
+def _formal_flag(value) -> bool:
+    if value is False:
+        return False
+    return not (isinstance(value, str) and value.strip().lower() == "false")
 
 
 def _one_of(value, allowed: tuple, where: str, field: str):
@@ -331,6 +353,14 @@ def load_folder(folder: Path, problems: list[str], reserved: dict[str, list] | N
             "file": None,
             "type": kind,
             "tracker_id": "",
+            "remote": "",
+            "origin": "",
+            "admitted_at": "",
+            "admitted_from_hash": "",
+            "scratch": False,
+            "draft": False,
+            "planning": False,
+            "formal": True,
             "title": str(e.get("title", "")),
             "status": "",
             "tracker_status": "",
@@ -382,6 +412,14 @@ def load_folder(folder: Path, problems: list[str], reserved: dict[str, list] | N
             row = {
                 "epic": where,
                 "id": n,
+                "remote": "",
+                "origin": "",
+                "admitted_at": "",
+                "admitted_from_hash": "",
+                "scratch": False,
+                "draft": False,
+                "planning": False,
+                "formal": True,
                 "raw_after": [],
                 "entry_after": None,
                 "covers": [],
@@ -405,6 +443,14 @@ def load_folder(folder: Path, problems: list[str], reserved: dict[str, list] | N
                 "file": path.name,
                 "type": fm.get("type"),
                 "tracker_id": str(fm.get("tracker_id", "") or ""),
+                "remote": str(fm.get("remote", "") or ""),
+                "origin": str(fm.get("origin", "") or ""),
+                "admitted_at": str(fm.get("admitted_at", "") or ""),
+                "admitted_from_hash": str(fm.get("admitted_from_hash", "") or ""),
+                "scratch": _flag(fm.get("scratch", False)),
+                "draft": _flag(fm.get("draft", False)),
+                "planning": _flag(fm.get("planning", False)),
+                "formal": _formal_flag(fm.get("formal", True)),
                 "title": str(fm.get("title", "") or row["title"]),
                 "status": status,
                 "tracker_status": tracker_status,
@@ -867,6 +913,14 @@ def public(t: dict, tree: dict, blocks: dict | None = None) -> dict:
             row["drift"]["after"] = {k: [ref(b, t["epic"], tree) for b in v] for k, v in t["drift"]["after"].items()}
     if t.get("waiting_on"):
         row["waiting_on"] = [ref(b, t["epic"], tree) for b in t["waiting_on"]]
+    for key in ("remote", "origin", "admitted_at", "admitted_from_hash"):
+        if t.get(key):
+            row[key] = t[key]
+    for key in ("scratch", "draft", "planning"):
+        if t.get(key):
+            row[key] = True
+    if t.get("formal") is False:
+        row["formal"] = False
     for key in ("unknown", "plan_checkpoint", "done_checkpoint"):
         if t.get(key):
             row[key] = t[key]
@@ -1190,6 +1244,45 @@ def _read_raw_git_config_bmad_workspace(config_path: Path, section: str = "bmad"
             continue
         bare_key = stripped.split("#", 1)[0].split(";", 1)[0].strip().lower()
         if bare_key == key:
+            found = ""
+    return found
+
+
+def _read_git_config_section_value(config_path: Path, section: str, key: str) -> str | None:
+    """Read one value from an exact git-config section such as `[remote "origin"]`."""
+    if not _safe_is_file(config_path):
+        return None
+    try:
+        text = config_path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return None
+    target = " ".join(str(section).strip().lower().split())
+    in_section = False
+    found: str | None = None
+    for raw_line in _logical_git_config_lines(text):
+        stripped = raw_line.strip()
+        if not stripped or stripped[0] in ("#", ";"):
+            continue
+        if stripped.startswith("["):
+            end = stripped.find("]")
+            if end == -1:
+                in_section = False
+                continue
+            in_section = " ".join(stripped[1:end].strip().lower().split()) == target
+            remainder = stripped[end + 1 :].strip()
+            if not remainder or remainder[0] in ("#", ";"):
+                continue
+            stripped = remainder
+        if not in_section:
+            continue
+        if "=" in stripped:
+            key_part, val_part = stripped.split("=", 1)
+            if key_part.strip().lower() != key.lower():
+                continue
+            found = _strip_git_config_inline_comment_and_unquote(val_part)
+            continue
+        bare_key = stripped.split("#", 1)[0].split(";", 1)[0].strip().lower()
+        if bare_key == key.lower():
             found = ""
     return found
 
@@ -2016,18 +2109,295 @@ def parent_status_view(folder: Path, project_root: Path | None = None, seen: set
     return {**view, "counts": agg_counts, **meta}
 
 
+ISSUE_FIRST_GROUPS = ("ready_to_refine", "ready_to_start", "in_progress", "blocked")
+
+HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$", re.I)
+REPO_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+def _valid_host(value: str) -> bool:
+    host = str(value or "").strip().lower()
+    return bool(host) and len(host) <= 253 and bool(HOST_RE.fullmatch(host)) and ".." not in host
+
+
+def _valid_repo_part(value: str, *, allow_host: bool = False) -> bool:
+    part = str(value or "").strip()
+    if not part or part in (".", ".."):
+        return False
+    if allow_host:
+        return bool(HOST_RE.fullmatch(part)) and ".." not in part
+    return bool(REPO_SEGMENT_RE.fullmatch(part))
+
+
+def _build_repo_identity(host_value: str, owner_value: str, name_value: str) -> dict | None:
+    host = str(host_value or "").strip().lower()
+    owner = str(owner_value or "").strip()
+    name = str(name_value or "").strip()
+    if not _valid_host(host) or not _valid_repo_part(owner) or not _valid_repo_part(name):
+        return None
+    full = f"{owner}/{name}" if host == "github.com" else f"{host}/{owner}/{name}"
+    return {
+        "host": host,
+        "owner": owner,
+        "name": name,
+        "repo": full.lower(),
+        "display": full,
+        "key": full.lower(),
+    }
+
+
+def _url_authority(raw: str) -> str:
+    without_scheme = re.sub(r"^[a-z][a-z0-9+.-]*://", "", raw, flags=re.I)
+    return re.split(r"[/?#]", without_scheme, maxsplit=1)[0]
+
+
+def _has_forbidden_url_parts(raw: str, parsed) -> bool:
+    authority = _url_authority(raw)
+    try:
+        has_port = parsed.port is not None
+    except ValueError:
+        has_port = True
+    return bool(
+        parsed.username
+        or parsed.password
+        or has_port
+        or "@" in authority
+        or ":" in authority
+        or "?" in raw
+        or "#" in raw
+        or parsed.query
+        or parsed.fragment
+    )
+
+
+def _normalize_repo_identity(raw: str, default_host: str = "github.com") -> dict | None:
+    """Normalize `owner/repo`, `host/owner/repo`, or an http(s) repository URL."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    value = raw.strip()
+    if re.match(r"^[a-z][a-z0-9+.-]*://", value, flags=re.I):
+        try:
+            parsed = urlsplit(value)
+        except ValueError:
+            return None
+        if parsed.scheme.lower() not in ("http", "https") or _has_forbidden_url_parts(value, parsed):
+            return None
+        match = re.fullmatch(r"/([^/]+)/([^/]+)/?", parsed.path)
+        if not match:
+            return None
+        return _build_repo_identity(parsed.hostname or "", match.group(1), match.group(2))
+    if "?" in value or "#" in value:
+        return None
+    parts = value.rstrip("/").split("/")
+    if len(parts) not in (2, 3) or any(not part for part in parts):
+        return None
+    host = parts[0] if len(parts) == 3 else default_host
+    return _build_repo_identity(host, parts[-2], parts[-1])
+
+
+def _parse_issue_url_identity(raw: str) -> dict | None:
+    """Parse a canonical repository-qualified GitHub issue URL, else None."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    value = raw.strip()
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in ("http", "https") or _has_forbidden_url_parts(value, parsed):
+        return None
+    match = re.fullmatch(r"/([^/]+)/([^/]+)/issues/([1-9]\d*)/?", parsed.path)
+    if not match:
+        return None
+    repo = _build_repo_identity(parsed.hostname or "", match.group(1), match.group(2))
+    if repo is None:
+        return None
+    number = int(match.group(3))
+    if number <= 0:
+        return None
+    return {
+        "host": repo["host"],
+        "owner": repo["owner"],
+        "name": repo["name"],
+        "number": number,
+        "key": repo["key"],
+    }
+
+
+def _parse_git_remote_url(remote: str) -> dict | None:
+    """Resolve a checkout remote URL (https, ssh, git, or scp-like) to a repository identity."""
+    raw = str(remote or "").strip()
+    if not raw:
+        return None
+    if re.match(r"^[a-z][a-z0-9+.-]*://", raw, flags=re.I):
+        try:
+            parsed = urlsplit(raw)
+        except ValueError:
+            return None
+        if parsed.scheme.lower() not in ("http", "https", "ssh", "git"):
+            return None
+        if parsed.query or parsed.fragment:
+            return None
+        try:
+            if parsed.port is not None:
+                return None
+        except ValueError:
+            return None
+        parts = [part for part in parsed.path.split("/") if part]
+        if len(parts) != 2:
+            return None
+        name = re.sub(r"\.git$", "", parts[1], flags=re.I)
+        return _build_repo_identity(parsed.hostname or "", parts[0], name)
+    match = re.fullmatch(r"(?:[^@/\s]+@)?([^:/\s]+):([^/\s]+)/([^/\s]+)", raw)
+    if not match:
+        return None
+    name = re.sub(r"\.git$", "", match.group(3), flags=re.I)
+    return _build_repo_identity(match.group(1), match.group(2), name)
+
+
+def _checkout_repo_identity(project_root: Path | None) -> dict | None:
+    if project_root is None:
+        return None
+    git_info = _find_git_common_dir(project_root)
+    if git_info is None:
+        return None
+    _repo_root, common_git_dir = git_info
+    url = _read_git_config_section_value(common_git_dir / "config", 'remote "origin"', "url")
+    if not url:
+        return None
+    return _parse_git_remote_url(url)
+
+
+def _resolve_issue_repo_identity(project_root: Path | None, *, include_workspace: bool = True) -> dict:
+    """The configured issue repository resolved against the checkout host, else the checkout origin."""
+    configured = str(
+        store_config(project_root, include_workspace=include_workspace).get("repo", "") or ""
+    ).strip()
+    checkout = _checkout_repo_identity(project_root)
+    default_host = checkout["host"] if checkout else "github.com"
+    if configured:
+        expected = _normalize_repo_identity(configured, default_host=default_host)
+        if expected is None:
+            raise TicketError(f"[tickets] repo {configured!r} is not a valid repository identity")
+        return expected
+    if checkout is None:
+        raise TicketError(
+            "[tickets] repo is empty and the checkout origin remote does not resolve to a repository; "
+            "set [tickets] repo or configure an origin remote"
+        )
+    return checkout
+
+
+def _is_scratch_row(row: dict) -> bool:
+    """Pure local scratch/planning drafts are not formal tickets; identity keeps a row formal."""
+    tracker = str(row.get("tracker_id", "") or "").strip()
+    remote = str(row.get("remote", "") or "").strip()
+    if tracker or remote:
+        return False
+    for key in ("scratch", "draft", "planning"):
+        if _flag(row.get(key, False)):
+            return True
+    if "formal" in row and not _formal_flag(row.get("formal", True)):
+        return True
+    origin = str(row.get("origin", "") or "").strip().lower()
+    if origin in ("local_scratch", "scratch", "planning", "draft"):
+        return True
+    status = str(row.get("status", "") or "").strip().lower()
+    return status in ("draft", "planning", "scratch")
+
+
+def _repo_identity_matches(parsed: dict, expected: dict | None) -> bool:
+    if expected is None:
+        return True
+    return (
+        parsed["host"] == expected["host"]
+        and parsed["owner"].lower() == expected["owner"].lower()
+        and parsed["name"].lower() == expected["name"].lower()
+    )
+
+
+def _expected_repo_identity(issue_repo, default_host: str = "github.com") -> dict | None:
+    if isinstance(issue_repo, dict):
+        return issue_repo
+    raw = str(issue_repo or "").strip()
+    if not raw:
+        return None
+    return _normalize_repo_identity(raw, default_host=default_host)
+
+
+def filter_issue_first_view(
+    view: dict, issue_repo="", *, default_host: str = "github.com"
+) -> list[dict]:
+    """Hide formal rows without a live Issue identity from every `next` group and report them.
+
+    Pure scratch/planning drafts are hidden without a formal violation. `ready_to_refine` and
+    `blocked` hide and report formal rows too, so an unadmitted ticket cannot look ready to work.
+    """
+    expected = _expected_repo_identity(issue_repo, default_host)
+    missing: list[dict] = []
+    for group in ISSUE_FIRST_GROUPS:
+        rows = view.get(group)
+        if not isinstance(rows, list):
+            continue
+        kept = []
+        for row in rows:
+            if not isinstance(row, dict):
+                kept.append(row)
+                continue
+            if _is_scratch_row(row):
+                continue
+            tracker = str(row.get("tracker_id", "") or "").strip()
+            remote = str(row.get("remote", "") or "").strip()
+            reason = ""
+            if not re.fullmatch(r"[1-9]\d*", tracker) or not remote:
+                reason = "issue_first_required"
+            else:
+                parsed = _parse_issue_url_identity(remote)
+                if parsed is None:
+                    reason = "invalid_remote"
+                elif not _repo_identity_matches(parsed, expected):
+                    reason = "remote_repo_mismatch"
+                elif parsed["number"] != int(tracker):
+                    reason = "tracker_remote_mismatch"
+            if not reason:
+                kept.append(row)
+                continue
+            missing.append({"ref": row.get("ref"), "title": row.get("title"), "reason": reason})
+        view[group] = kept
+    return missing
+
+
 def cmd_next(args) -> dict:
     folder = _folder(args)
-    store = store_name(project_root_for(args, folder), include_workspace=not getattr(args, "no_workspace", False))
+    project_root = project_root_for(args, folder)
+    include_workspace = not getattr(args, "no_workspace", False)
+    store = store_name(project_root, include_workspace=include_workspace)
     if store != "repo" and not args.synced:
         raise StoreRefusal(f"store is {store}: sync ticket status from the tracker first, then rerun with --synced")
+    issue_repo = None
+    if store != "repo":
+        issue_repo = _resolve_issue_repo_identity(project_root, include_workspace=include_workspace)
     if is_parent(folder):
         out = parent_view(folder)
         out["ready"] = [
             r["slug"] for r in out["initiatives"] if not r["waiting_on"] and r.get("status") not in ("done", "dropped")
         ]
-        return with_backlog(args, {"store": store, **out}, next_view)
-    return with_backlog(args, {"store": store, **next_view(folder)}, next_view)
+        result = with_backlog(args, {"store": store, **out}, next_view)
+        if store != "repo":
+            missing = filter_issue_first_view(result, issue_repo)
+            if isinstance(result.get("backlog"), dict):
+                missing = [*missing, *filter_issue_first_view(result["backlog"], issue_repo)]
+            if missing:
+                result["missing_issues"] = [*result.get("missing_issues", []), *missing]
+        return result
+    result = with_backlog(args, {"store": store, **next_view(folder)}, next_view)
+    if store != "repo":
+        missing = filter_issue_first_view(result, issue_repo)
+        if isinstance(result.get("backlog"), dict):
+            missing = [*missing, *filter_issue_first_view(result["backlog"], issue_repo)]
+        if missing:
+            result["missing_issues"] = [*result.get("missing_issues", []), *missing]
+    return result
 
 
 def next_id(tree: dict, folder: str) -> int:
@@ -3306,7 +3676,41 @@ def cmd_mark(args) -> dict:
     return out
 
 
-MIRROR_KEYS = ("ref", "tracker_id", "remote", "tracker_status", "assignee", "after")
+MIRROR_KEYS = (
+    "ref",
+    "tracker_id",
+    "remote",
+    "origin",
+    "admitted_at",
+    "admitted_from_hash",
+    "tracker_status",
+    "assignee",
+    "after",
+)
+
+ISO_TIMESTAMP_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$"
+)
+SHA256_RE = re.compile(r"^(?:sha256:)?([a-fA-F0-9]{64})$")
+
+
+def _valid_iso_timestamp(value: str) -> bool:
+    raw = str(value or "").strip()
+    if not ISO_TIMESTAMP_RE.fullmatch(raw):
+        return False
+    normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+    fraction = re.fullmatch(r"(.+\.)(\d+)([+-]\d{2}:\d{2})", normalized)
+    if fraction:
+        normalized = f"{fraction.group(1)}{fraction.group(2)[:6]}{fraction.group(3)}"
+    try:
+        datetime.fromisoformat(normalized)
+    except ValueError:
+        return False
+    return True
+
+
+def _valid_sha256(value: str) -> bool:
+    return bool(SHA256_RE.fullmatch(str(value or "").strip()))
 
 
 def _mirror_values(item: dict, where: str) -> dict[str, str]:
@@ -3320,6 +3724,24 @@ def _mirror_values(item: dict, where: str) -> dict[str, str]:
             if not isinstance(value, str):
                 raise TicketError(f"{where}: {key} must be a string")
             values[key] = quoted(value) if value else ""
+    for key in ("origin", "admitted_at", "admitted_from_hash"):
+        if key not in item:
+            continue
+        value = item[key]
+        if not isinstance(value, str):
+            raise TicketError(f"{where}: {key} must be a string")
+        value = value.strip()
+        if key == "origin" and value and value not in ADMISSION_ORIGINS:
+            raise TicketError(
+                f"{where}: origin must be one of {', '.join(ADMISSION_ORIGINS)}"
+            )
+        if key == "admitted_at" and value and not _valid_iso_timestamp(value):
+            raise TicketError(f"{where}: admitted_at must be an ISO timestamp")
+        if key == "admitted_from_hash" and value and not _valid_sha256(value):
+            raise TicketError(
+                f"{where}: admitted_from_hash must be sha256:<64-hex> or 64 hex characters"
+            )
+        values[key] = quoted(value) if value else ""
     if "tracker_status" in item:
         values["tracker_status"] = _one_of(item["tracker_status"], STATES, where, "tracker_status")
     if "after" in item:
@@ -3861,7 +4283,8 @@ settle before it starts. A prerequisite is met when it is done or in review; an 
 (`gated_by`) waits for that epic to be done. `unpinned_after`, `undeclared_after`, `order_conflict`, and
 `problems` report a tree that needs fixing. Every row carries `ref`, which find resolves, `state`, and
 `risk`; a row has `drift` when the leaf file's `after` or `hitl` differs from the entry's, and `plan_checkpoint` or
-`done_checkpoint` when the entry sets it.
+`done_checkpoint` when the entry sets it. On a github store with --synced, every group hides formal
+tickets without live issue identity and lists them under `missing_issues`; scratch drafts are skipped.
 
 On a program or parent initiative: `initiatives`, as status gives them, `order_conflict`, and `ready`,
 the initiatives waiting on none and not done or dropped.""",
@@ -4114,6 +4537,12 @@ def main() -> int:
     except StoreRefusal as e:
         print(json.dumps({"error": str(e)}), file=sys.stderr)
         return 2
+    except NoMatch as e:
+        print(
+            json.dumps({"error": str(e), "code": "no_match", **getattr(e, "data", {})}, ensure_ascii=False),
+            file=sys.stderr,
+        )
+        return 1
     except (TicketError, OSError, ValueError) as e:
         print(json.dumps({"error": str(e), **getattr(e, "data", {})}, ensure_ascii=False), file=sys.stderr)
         return 1

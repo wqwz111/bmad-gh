@@ -52,4 +52,4 @@ the script and the workflow and installs them. In Codex or OpenCode, invoke this
 
 Invoke the `bmad-gh-story-sync` skill and ask it to **install the CI workflow**. It checks the requirements, asks
 before overwriting an existing workflow, installs `.github/workflows/bmad-story-sync.yml` and
-`.github/scripts/bmad-story-sync.mjs`，并安装同字节的共享模块 `.github/scripts/github-core.mjs`（来自 `bmad-gh-github-ops`），然后报告结果。Relay its questions to the user; never answer them on the user's behalf.
+`.github/scripts/bmad-story-sync.mjs`，并安装同字节的共享模块 `.github/scripts/github-core.mjs`（来自 `bmad-gh-github-ops`）与 `.github/scripts/intake-core.mjs`（来自 `bmad-gh-autopilot`），然后报告结果。Relay its questions to the user; never answer them on the user's behalf.

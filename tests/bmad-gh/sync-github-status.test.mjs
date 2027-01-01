@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   closeSync,
@@ -755,7 +756,15 @@ const args = process.argv.slice(2);
 const SECRET_ENV_NAMES = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'TICKET_ISSUE_TOKEN', 'TICKET_BRIDGE_TOKEN', 'TICKET_SYNC_DEPLOY_KEY', 'AUTOPILOT_GITHUB_TOKEN'];
 const secretEnv = () => Object.fromEntries(SECRET_ENV_NAMES.filter((name) => process.env[name]).map((name) => [name, process.env[name]]));
 const log = (entry) => appendFileSync(config.logPath, JSON.stringify({ ...entry, secretEnv: secretEnv() }) + '\n');
-const FRONTMATTER_FIELDS = ['tracker_id', 'remote', 'tracker_status', 'assignee'];
+const FRONTMATTER_FIELDS = [
+  'tracker_id',
+  'remote',
+  'origin',
+  'admitted_at',
+  'admitted_from_hash',
+  'tracker_status',
+  'assignee',
+];
 const out = (text) => writeSync(1, text);
 const fail = (text) => writeSync(2, text);
 
@@ -1122,6 +1131,34 @@ function cliFixture({
   let active = null;
   let defaultContainer = null;
 
+  const checkout = new URL(checkoutUrl);
+  const checkoutHost = checkout.hostname.toLowerCase() === 'github.com' ? '' : checkout.hostname;
+  const checkoutRepo = `${checkoutHost ? `${checkoutHost}/` : ''}acme/shop`;
+  const storeRepoRaw = String(store.repo ?? '').trim();
+  let issueRepo = checkoutRepo;
+  let issueOwner = 'acme';
+  let issueName = 'shop';
+  if (storeRepoRaw) {
+    const parts = storeRepoRaw.split('/');
+    const [owner, name] = parts.length === 3 ? parts.slice(1) : parts;
+    issueOwner = owner;
+    issueName = name;
+    const storeHost = parts.length === 3 ? parts[0] : '';
+    const issueHost =
+      storeHost && storeHost.toLowerCase() !== 'github.com'
+        ? storeHost
+        : storeHost
+          ? ''
+          : checkoutHost;
+    issueRepo = `${issueHost ? `${issueHost}/` : ''}${owner}/${name}`;
+  }
+  const defaultIssueHost =
+    storeRepoRaw && storeRepoRaw.split('/').length === 3
+      ? storeRepoRaw.split('/')[0].toLowerCase()
+      : checkoutHost || 'github.com';
+  const defaultIssueRemote = (number) =>
+    `https://${defaultIssueHost}/${issueOwner}/${issueName}/issues/${String(number).trim()}`;
+
   for (const spec of specs) {
     const name = spec.name;
     const isBacklog = name === 'backlog';
@@ -1145,6 +1182,9 @@ function cliFixture({
     const rows = (spec.tickets ?? []).map((ticket) => {
       const { pullFile, ...rest } = ticket;
       const row = { container: containerDir, epic, assignee: '', ...rest };
+      if (row.remote === undefined && row.tracker_id) {
+        row.remote = defaultIssueRemote(row.tracker_id);
+      }
       const pulled = ticket.file === null && pullFile;
       const fileName = pulled ? pullFile : (ticket.file ?? `story-${ticket.ref}.md`);
       const path = join(ticketDir, fileName);
@@ -1163,27 +1203,6 @@ function cliFixture({
 
   const configPath = join(root, 'fixture.json');
   const logPath = join(root, 'calls.jsonl');
-  const checkout = new URL(checkoutUrl);
-  const checkoutHost = checkout.hostname.toLowerCase() === 'github.com' ? '' : checkout.hostname;
-  const checkoutRepo = `${checkoutHost ? `${checkoutHost}/` : ''}acme/shop`;
-  const storeRepoRaw = String(store.repo ?? '').trim();
-  let issueRepo = checkoutRepo;
-  let issueOwner = 'acme';
-  let issueName = 'shop';
-  if (storeRepoRaw) {
-    const parts = storeRepoRaw.split('/');
-    const [owner, name] = parts.length === 3 ? parts.slice(1) : parts;
-    issueOwner = owner;
-    issueName = name;
-    const storeHost = parts.length === 3 ? parts[0] : '';
-    const issueHost =
-      storeHost && storeHost.toLowerCase() !== 'github.com'
-        ? storeHost
-        : storeHost
-          ? ''
-          : checkoutHost;
-    issueRepo = `${issueHost ? `${issueHost}/` : ''}${owner}/${name}`;
-  }
   const generatedPrs = {};
   const issuesByPr = new Map();
   for (const [issueNumber, prNumber] of Object.entries(mergedPrs)) {
@@ -1391,6 +1410,57 @@ describe('sync CLI', () => {
         (call) => call.cmd === 'gh' && call.args[0] === 'issue' && call.args[1] === 'edit',
       ),
     ).toBe(false);
+  });
+
+  it('fails closed on formal tickets without live issue identity and skips scratch drafts', () => {
+    const missing = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Local formal story',
+          tracker_id: '',
+          tracker_status: 'backlog',
+          state: 'backlog',
+          type: 'story',
+        },
+      ],
+      issues: [],
+    });
+    const refused = missing.run([]);
+    expect(refused.status).toBe(1);
+    const failure = JSON.parse(refused.stdout);
+    expect(failure.status).toBe('failed');
+    expect(failure.error).toMatchObject({
+      phase: 'read_tickets',
+      code: 'issue_first_required',
+    });
+    expect(
+      missing.calls().some((call) => call.cmd === 'tickets.py' && call.args[0] === 'mirror'),
+    ).toBe(false);
+
+    const scratch = make({
+      tickets: [
+        {
+          ref: '1.2',
+          file: 'story-1-2.md',
+          title: 'Pure planning scratch',
+          tracker_id: '',
+          tracker_status: 'backlog',
+          state: 'backlog',
+          type: 'story',
+          scratch: true,
+          status: 'draft',
+        },
+      ],
+      issues: [],
+    });
+    const skipped = scratch.run([]);
+    expect(skipped.status, skipped.stderr).toBe(0);
+    const report = JSON.parse(skipped.stdout);
+    expect(report.changed_files).toEqual([]);
+    expect(report.synced).toEqual([]);
+    expect(report.missing_issues).toEqual([]);
   });
 
   it('ignores ambient GH_REPO and GH_HOST for every gh call', () => {
@@ -1615,6 +1685,7 @@ describe('sync CLI', () => {
           tracker_id: '11',
           tracker_status: 'review',
           state: 'review',
+          remote: '',
         },
       ],
       issues: [closedIssue(11, 'COMPLETED', 'review')],
@@ -1628,6 +1699,116 @@ describe('sync CLI', () => {
       status: 'failed',
       error: { code: 'remote_missing' },
     });
+  });
+
+  it('fails closed on same-repo missing, invalid, and mismatched remote identities', () => {
+    const missing = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+          remote: '',
+        },
+      ],
+      issues: [closedIssue(11, 'COMPLETED', 'review')],
+      mergedPrs: { 11: 77 },
+      store: { store: 'github', repo: 'acme/shop' },
+    });
+    const missingResult = missing.run(['--issue', '11']);
+    expect(missingResult.status).not.toBe(0);
+    expect(JSON.parse(missingResult.stdout)).toMatchObject({
+      status: 'failed',
+      error: { code: 'remote_missing' },
+    });
+
+    const invalid = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+          remote: 'https://github.com/acme/shop/issues/11?view=1',
+        },
+      ],
+      issues: [closedIssue(11, 'COMPLETED', 'review')],
+      mergedPrs: { 11: 77 },
+      store: { store: 'github', repo: 'acme/shop' },
+    });
+    const invalidResult = invalid.run(['--issue', '11']);
+    expect(invalidResult.status).not.toBe(0);
+    expect(JSON.parse(invalidResult.stdout)).toMatchObject({
+      status: 'failed',
+      error: { code: 'invalid_remote' },
+    });
+
+    const wrongNumber = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'review',
+          state: 'review',
+          remote: 'https://github.com/acme/shop/issues/12',
+        },
+      ],
+      issues: [closedIssue(11, 'COMPLETED', 'review')],
+      mergedPrs: { 11: 77 },
+      store: { store: 'github', repo: 'acme/shop' },
+    });
+    const wrongNumberResult = wrongNumber.run(['--issue', '11']);
+    expect(wrongNumberResult.status).not.toBe(0);
+    expect(JSON.parse(wrongNumberResult.stdout)).toMatchObject({
+      status: 'failed',
+      error: { code: 'tracker_remote_mismatch' },
+    });
+  });
+
+  it('targeted sync validates only the selected ticket and ignores unrelated invalid tickets', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '11',
+          tracker_status: 'backlog',
+          state: 'backlog',
+        },
+        {
+          ref: '1.2',
+          file: 'story-1-2.md',
+          title: 'Unrelated missing remote',
+          tracker_id: '12',
+          tracker_status: 'backlog',
+          state: 'backlog',
+          remote: '',
+        },
+      ],
+      issues: [openIssue(11, 'in-progress')],
+      labels: ['story'],
+    });
+    const result = fixture.run(['--issue', '11']);
+    expect(result.status, result.stderr).toBe(0);
+    const report = JSON.parse(result.stdout);
+    expect(report.issue).toBe(11);
+    expect(report.synced).toEqual([
+      {
+        ref: '1.1',
+        title: 'Add to cart',
+        tracker_id: '11',
+        from: 'backlog',
+        to: 'in-progress',
+      },
+    ]);
   });
 
   it('rejects invalid issue repository configuration with a structured error before writes', () => {
@@ -1921,6 +2102,60 @@ describe('sync CLI', () => {
           call.args.includes('status:in-progress'),
       ),
     ).toBe(true);
+  });
+
+  it('--adopt-v2 writes legacy admission provenance and canonical remote', () => {
+    const fixture = make({
+      tickets: [
+        {
+          ref: '1.1',
+          file: 'story-1-1.md',
+          title: 'Add to cart',
+          tracker_id: '',
+          tracker_status: 'backlog',
+          state: 'backlog',
+        },
+      ],
+      issues: [
+        {
+          ...openIssue(11, 'enhancement', 'status:in-progress'),
+          title: 'Add to cart',
+          body: 'Issue body',
+        },
+      ],
+      labels: ['story'],
+    });
+    const mapPath = join(fixture.root, 'github-issue-map.json');
+    writeFileSync(mapPath, JSON.stringify({ '1-1': { number: 11 } }));
+    const expectedHash = `sha256:${createHash('sha256')
+      .update(JSON.stringify({ title: 'Add to cart', body: 'Issue body' }))
+      .digest('hex')}`;
+
+    const result = fixture.run(['--adopt-v2', mapPath]);
+    expect(result.status, result.stderr).toBe(0);
+    const mirrorCall = fixture
+      .calls()
+      .find((call) => call.cmd === 'tickets.py' && call.args[0] === 'mirror');
+    expect(mirrorCall.items).toEqual([
+      expect.objectContaining({
+        ref: '1.1',
+        tracker_id: '11',
+        remote: 'https://github.com/acme/shop/issues/11',
+        origin: 'legacy_backfill',
+        admitted_from_hash: expectedHash,
+        admitted_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
+      }),
+    ]);
+    expect(fixture.readConfig().tickets[fixture.container][0]).toMatchObject({
+      tracker_id: '11',
+      remote: 'https://github.com/acme/shop/issues/11',
+      origin: 'legacy_backfill',
+      admitted_from_hash: expectedHash,
+    });
+    const leaf = readFileSync(fixture.ticketPath('initiative-shop', '1.1'), 'utf-8');
+    expect(leaf).toContain('origin: "legacy_backfill"');
+    expect(leaf).toContain(`admitted_from_hash: ${JSON.stringify(expectedHash)}`);
+    expect(leaf).toContain('admitted_at:');
   });
 
   it('--adopt-v2 rolls back adopted ticket bytes when the label edit fails', () => {

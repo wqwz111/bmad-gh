@@ -48,9 +48,13 @@ if (ticketsAt >= 0) {
   const tail = commandAt >= 0 ? rest.slice(commandAt + 1) : rest;
   if (command === 'find') {
     const ref = tail.at(-1);
+    if (raw.failFind) {
+      process.stderr.write(JSON.stringify({ error: 'simulated tickets.py find failure' }) + '\n');
+      process.exit(1);
+    }
     const row = raw.tickets?.[ref];
     if (!row) {
-      process.stderr.write('no ticket ref ' + ref + '\n');
+      process.stderr.write(JSON.stringify({ error: 'no ticket matches ' + ref, code: 'no_match' }) + '\n');
       process.exit(1);
     }
     out(row);
@@ -1551,5 +1555,147 @@ describe('github-ops atomic CLI', () => {
     const blocked = run([]);
     expect(blocked.status).toBe(2);
     expect(blocked.json.error.code).toBe('story_branch_required');
+  });
+
+  it('fails closed on PR checks when a formal branch ticket lacks live issue identity', () => {
+    const missingTracker = fixture();
+    writeFileSync(missingTracker.storyFile, '---\ntracker_id: ""\n---\n');
+    const missingCfg = JSON.parse(readFileSync(missingTracker.uvConfigPath, 'utf8'));
+    missingCfg.tickets['6.1'].tracker_id = '';
+    writeFileSync(missingTracker.uvConfigPath, JSON.stringify(missingCfg, null, 2));
+    const refused = runCli(missingTracker, [
+      'pr-checks',
+      '--branch',
+      'story/6.1-demo',
+      '--expected-head',
+      missingTracker.actualHead,
+    ]);
+    expect(refused.status).toBe(2);
+    expect(refused.json.error.code).toBe('ticket_not_published');
+
+    const missingRemote = fixture({
+      storeRepo: 'acme/demo',
+      issueRemote: 'https://github.com/acme/demo/issues/38',
+    });
+    writeFileSync(missingRemote.storyFile, '---\ntracker_id: "38"\n---\n');
+    const remoteRefused = runCli(missingRemote, [
+      'pr-checks',
+      '--branch',
+      'story/6.1-demo',
+      '--expected-head',
+      missingRemote.actualHead,
+    ]);
+    expect(remoteRefused.status).toBe(2);
+    expect(remoteRefused.json.error.code).toBe('remote_missing');
+
+    const scratch = fixture({
+      storeRepo: 'acme/demo',
+      issueRemote: 'https://github.com/acme/demo/issues/38',
+    });
+    writeFileSync(
+      scratch.storyFile,
+      '---\ntracker_id: ""\nscratch: true\norigin: local_scratch\n---\n',
+    );
+    const scratchCfg = JSON.parse(readFileSync(scratch.uvConfigPath, 'utf8'));
+    scratchCfg.tickets['6.1'].tracker_id = '';
+    scratchCfg.tickets['6.1'].scratch = true;
+    scratchCfg.tickets['6.1'].origin = 'local_scratch';
+    writeFileSync(scratch.uvConfigPath, JSON.stringify(scratchCfg, null, 2));
+    const allowed = runCli(scratch, [
+      'pr-checks',
+      '--branch',
+      'story/6.1-demo',
+      '--expected-head',
+      scratch.actualHead,
+    ]);
+    expect(allowed.status, allowed.stderr).toBe(0);
+    expect(allowed.json.issue_ref).toBeUndefined();
+  });
+
+  it('validates ticket remotes strictly and rejects number, URL, and tracker id drift', () => {
+    const wrongNumber = fixture({ issueRemote: 'https://github.com/acme/planning/issues/39' });
+    const numberResult = runCli(wrongNumber, ['find-issue', '--ticket', '6.1']);
+    expect(numberResult.status).toBe(2);
+    expect(numberResult.json.error.code).toBe('tracker_remote_mismatch');
+
+    const invalid = fixture({
+      issueRemote: 'https://github.com/acme/planning/issues/38?view=1',
+    });
+    const invalidResult = runCli(invalid, ['find-issue', '--ticket', '6.1']);
+    expect(invalidResult.status).toBe(2);
+    expect(invalidResult.json.error.code).toBe('invalid_remote');
+
+    const leadingZero = fixture();
+    writeFileSync(
+      leadingZero.storyFile,
+      '---\ntracker_id: "038"\nremote: "https://github.com/acme/planning/issues/38"\n---\n',
+    );
+    const leadingCfg = JSON.parse(readFileSync(leadingZero.uvConfigPath, 'utf8'));
+    leadingCfg.tickets['6.1'].tracker_id = '038';
+    writeFileSync(leadingZero.uvConfigPath, JSON.stringify(leadingCfg, null, 2));
+    const leadingResult = runCli(leadingZero, ['find-issue', '--ticket', '6.1']);
+    expect(leadingResult.status).toBe(2);
+    expect(leadingResult.json.error.code).toBe('invalid_number');
+  });
+
+  it('keeps repo-store PR checks issue-first-free and ignores fuzzy find candidates', () => {
+    const repoStore = fixture();
+    writeFileSync(repoStore.storyFile, '---\ntracker_id: ""\n---\n');
+    const repoCfg = JSON.parse(readFileSync(repoStore.uvConfigPath, 'utf8'));
+    repoCfg.store = { store: 'repo' };
+    repoCfg.tickets['6.1'].tracker_id = '';
+    writeFileSync(repoStore.uvConfigPath, JSON.stringify(repoCfg, null, 2));
+    const ok = runCli(repoStore, [
+      'pr-checks',
+      '--branch',
+      'story/6.1-demo',
+      '--expected-head',
+      repoStore.actualHead,
+    ]);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.json.issue_ref).toBeUndefined();
+
+    const fuzzy = fixture();
+    writeFileSync(fuzzy.storyFile, '---\ntracker_id: ""\n---\n');
+    const fuzzyCfg = JSON.parse(readFileSync(fuzzy.uvConfigPath, 'utf8'));
+    fuzzyCfg.tickets['6'] = {
+      ref: '6.1',
+      file: 'story-6-1.md',
+      tracker_id: '',
+      story_file: fuzzy.storyFile,
+      title: 'Fuzzy candidate',
+    };
+    delete fuzzyCfg.tickets['6.1'];
+    writeFileSync(fuzzy.uvConfigPath, JSON.stringify(fuzzyCfg, null, 2));
+    const ghCfg = JSON.parse(readFileSync(fuzzy.ghConfigPath, 'utf8'));
+    ghCfg.prs['38'].headRefName = 'story/6-demo';
+    ghCfg.prByBranch = { 'story/6-demo': '38' };
+    writeFileSync(fuzzy.ghConfigPath, JSON.stringify(ghCfg, null, 2));
+    const result = runCli(fuzzy, [
+      'pr-checks',
+      '--branch',
+      'story/6-demo',
+      '--expected-head',
+      fuzzy.actualHead,
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.json.issue_ref).toBeUndefined();
+  });
+
+  it('propagates real tickets.py find failures during PR checks', () => {
+    const fx = fixture();
+    const cfg = JSON.parse(readFileSync(fx.uvConfigPath, 'utf8'));
+    cfg.failFind = true;
+    writeFileSync(fx.uvConfigPath, JSON.stringify(cfg, null, 2));
+    const result = runCli(fx, [
+      'pr-checks',
+      '--branch',
+      'story/6.1-demo',
+      '--expected-head',
+      fx.actualHead,
+    ]);
+    expect(result.status).toBe(1);
+    expect(result.json.error.code).toBe('command_failed');
+    expect(result.json.error.message).toContain('simulated tickets.py find failure');
   });
 });

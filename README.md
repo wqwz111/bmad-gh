@@ -47,7 +47,7 @@ BMAD v7 的 Sofia（`bmad-agent-po`）负责拆分和发布工单，`bmad-build`
 - 面向 OpenCode v2 的 npm/git 插件，通过 `setup(ctx)` 的 `ctx.skill.transform` 注册全部 skill。
 - 可安装到 BMAD v7 项目中的模块记录（`bmod-bmad-gh`）和 13 个成员 skill，其中 Autopilot 与外部反馈入口是可选扩展。
 
-每个 skill 目录都自带 `SKILL.md` 与 `bmod.toml`；除共享 `bmad-gh-github-ops/scripts/` 模块（`github-core.mjs` 与 `github-ops.mjs`）及 `bmad-gh-feedback-intake/scripts/` 模块（`feedback-core.mjs`、`feedback-proposal.mjs`、`feedback-analysis.mjs`、`feedback-pipeline.mjs` 与 `feedback-acceptance.mjs`）外，不依赖跨 skill 的文件引用。Story Build 的只读反馈守卫在默认策略文件不存在时直接放行，仅在存在策略时动态加载共享反馈与策略解析模块。
+每个 skill 目录都自带 `SKILL.md` 与 `bmod.toml`；除共享 `bmad-gh-github-ops/scripts/` 模块（`github-core.mjs` 与 `github-ops.mjs`）、共享 Intake 领域模块 `bmad-gh-autopilot/scripts/intake-core.mjs` 及 `bmad-gh-feedback-intake/scripts/` 模块（`feedback-core.mjs`、`feedback-proposal.mjs`、`feedback-analysis.mjs`、`feedback-pipeline.mjs` 与 `feedback-acceptance.mjs`）外，不依赖跨 skill 的文件引用。Story Build 的只读反馈守卫在默认策略文件不存在时直接放行，仅在存在策略时动态加载共享反馈与策略解析模块。
 
 ## 调用方式
 

@@ -70,14 +70,31 @@ async function loadSharedGithubCore() {
   throw new Error('github-core.mjs was not found beside the sync script or in the shared skill.');
 }
 
+async function loadIntakeCore() {
+  for (const specifier of [
+    './intake-core.mjs',
+    '../../bmad-gh-autopilot/scripts/intake-core.mjs',
+  ]) {
+    try {
+      return await import(specifier);
+    } catch (error) {
+      if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+    }
+  }
+  throw new Error(
+    'intake-core.mjs was not found beside the sync script or in the shared autopilot skill.',
+  );
+}
+
 // Shared parsing accepts `[HOST/]OWNER/REPO` consistently with Sofia's GitHub store.
 const sharedGithub = await loadSharedGithubCore();
+const { computeIssueSourceHash, isScratchDraft, normalizeRepoIdentity, parseIssueUrlIdentity } =
+  await loadIntakeCore();
 const {
   DEFAULT_STORY_TYPE_LABEL,
   DEFAULT_STATUS_LABELS,
   frontmatterStringField,
   parseRepo,
-  remoteMatchesRepo,
   sameRepo,
   statusLabelsOn,
   storeConfigFrom,
@@ -92,6 +109,47 @@ function syncError(code, message) {
   const error = new Error(message);
   error.code = code;
   return error;
+}
+
+function canonicalIssueUrl(issueRepo, number) {
+  const repo = normalizeRepoIdentity(issueRepo);
+  if (!repo) {
+    throw syncError('invalid_repo', `Configured issue repo ${issueRepo} is invalid.`);
+  }
+  return `https://${repo.host}/${repo.owner}/${repo.name}/issues/${number}`;
+}
+
+function validateTicketRemote({ remote, issueRepo, number, label }) {
+  if (!remote) {
+    throw syncError(
+      'remote_missing',
+      `Ticket ${label} has no local remote field; cannot verify the issue repo ${issueRepo}.`,
+    );
+  }
+  const parsed = parseIssueUrlIdentity(remote);
+  if (!parsed) {
+    throw syncError(
+      'invalid_remote',
+      `Ticket ${label} remote ${remote} is not a canonical GitHub issue URL.`,
+    );
+  }
+  const expected = normalizeRepoIdentity(issueRepo);
+  if (!expected) {
+    throw syncError('invalid_repo', `Configured issue repo ${issueRepo} is invalid.`);
+  }
+  if (parsed.key !== expected.key) {
+    throw syncError(
+      'remote_repo_mismatch',
+      `Ticket ${label} remote ${remote} does not match the configured issue repo ${issueRepo}.`,
+    );
+  }
+  if (parsed.number !== number) {
+    throw syncError(
+      'tracker_remote_mismatch',
+      `Ticket ${label} remote issue #${parsed.number} does not match tracker_id ${number}.`,
+    );
+  }
+  return parsed;
 }
 
 const SECRET_ENV_NAMES = Object.freeze([
@@ -990,7 +1048,7 @@ function createGitHub({ issueRepo, codeRepo, defaultBranch = 'main' }) {
   const ghIssue = (args, opts) =>
     run('gh', args, { ...opts, env: issueGitHubEnv(same, issueHost) });
   const ghCode = (args, opts) => run('gh', args, { ...opts, env: codeGitHubEnv(codeHost) });
-  const fields = 'number,state,stateReason,labels,assignees,url';
+  const fields = 'number,title,body,state,stateReason,labels,assignees,url';
   const prFields =
     'number,url,state,isCrossRepository,headRepository,headRepositoryOwner,headRefName,headRefOid,baseRefName,mergedAt,body,closingIssuesReferences';
   let listed = null;
@@ -1217,27 +1275,26 @@ function adopt(bmad, github, config, mapPath, containers, report, tx, setPhase, 
   setPhase('github');
   github.issues();
   for (const item of items) {
-    const issue = github.issue(Number(item.tracker_id));
+    const number = Number(item.tracker_id);
+    const issue = github.issue(number);
     if (!issue) {
       throw syncError(
         'issue_not_found',
         `Issue #${item.tracker_id} was not found in ${boundary.issueRepo}.`,
       );
     }
-    const remote = item.remote || issue.url || '';
-    if (!remote && !boundary.sameRepo) {
-      throw syncError(
-        'remote_missing',
-        `Issue #${item.tracker_id} has no URL or map remote; cannot verify ${boundary.issueRepo}.`,
-      );
-    }
-    if (remote && !remoteMatchesRepo(remote, boundary.issueRepo, Number(item.tracker_id))) {
-      throw syncError(
-        'remote_repo_mismatch',
-        `Issue #${item.tracker_id} remote ${remote} does not match the configured issue repo ${boundary.issueRepo}.`,
-      );
-    }
-    item.remote = remote;
+    const candidate = item.remote || issue.url || '';
+    item.remote = candidate
+      ? validateTicketRemote({
+          remote: candidate,
+          issueRepo: boundary.issueRepo,
+          number,
+          label: `#${item.tracker_id}`,
+        }).url
+      : canonicalIssueUrl(boundary.issueRepo, number);
+    item.origin = 'legacy_backfill';
+    item.admitted_at = new Date().toISOString();
+    item.admitted_from_hash = `sha256:${computeIssueSourceHash(issue)}`;
     const edit = planV2Labels(issue, config);
     if (edit) adoption.edits.push(edit);
   }
@@ -1511,6 +1568,10 @@ function main() {
         const text = readFileSync(leaf, 'utf-8');
         const remote = frontmatterStringField(text, 'remote');
         if (remote) ticket.remote = remote;
+        for (const key of ['origin', 'scratch', 'draft', 'planning', 'formal']) {
+          const value = frontmatterStringField(text, key);
+          if (value) ticket[key] = value;
+        }
         if (
           /^feedback_accepted:\s*true\s*$/m.test(text) ||
           text.includes('bmad-gh-feedback:accept ')
@@ -1533,22 +1594,25 @@ function main() {
       }
     }
 
+    const targetId = single === null || single === undefined ? null : Number(single);
     for (const ticket of tickets) {
+      if (isScratchDraft(ticket)) continue;
       const id = String(ticket.tracker_id ?? '').trim();
-      if (!/^\d+$/.test(id)) continue;
-      const number = Number(id);
-      if (ticket.remote && !remoteMatchesRepo(ticket.remote, boundary.issueRepo, number)) {
+      const number = /^[1-9]\d*$/.test(id) ? Number(id) : null;
+      if (targetId !== null && number !== targetId) continue;
+      if (number === null) {
+        if (mapPath) continue;
         throw syncError(
-          'remote_repo_mismatch',
-          `Ticket ${ticket.ref} remote ${ticket.remote} does not match the configured issue repo ${boundary.issueRepo}.`,
+          'issue_first_required',
+          `Ticket ${ticket.ref} is a formal ticket without a live GitHub Issue tracker_id; admit the issue before syncing.`,
         );
       }
-      if (!ticket.remote && !boundary.sameRepo) {
-        throw syncError(
-          'remote_missing',
-          `Ticket ${ticket.ref} has no local remote field; cannot verify the issue repo ${boundary.issueRepo}.`,
-        );
-      }
+      validateTicketRemote({
+        remote: ticket.remote ?? '',
+        issueRepo: boundary.issueRepo,
+        number,
+        label: ticket.ref,
+      });
     }
 
     if (dispatchMode && !tickets.some((ticket) => Number(ticket.tracker_id) === single)) {

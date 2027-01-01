@@ -141,6 +141,7 @@ bmad-gh/
 ├── .github/scripts/bmad-story-sync.mjs          # Story Sync 同步脚本安装副本
 ├── .github/scripts/bmad-gh-autopilot.mjs         # Autopilot 引擎安装副本
 ├── .github/scripts/github-core.mjs              # 共享 GitHub/CI 模块安装副本
+├── .github/scripts/intake-core.mjs              # 共享 Intake 领域模块安装副本
 ├── .github/scripts/feedback-core.mjs            # 外部反馈非语义边界安装副本
 ├── .opencode/plugins/bmad-gh.js                 # OpenCode v2 插件：id + setup(ctx) skill transform
 ├── host-adapter-contract.mjs                    # 宿主无关技能发现、解析、注册转换与失败隔离契约
@@ -180,6 +181,7 @@ bmad-gh/
 │   │   ├── assets/bmad-gh-autopilot.yml         # Actions 模板
 │   │   ├── assets/gh-autopilot.toml             # 默认一仓一策（observe）
 │   │   ├── references/autonomy-model.md         # 自主执行前提与人工闸门
+│   │   ├── scripts/intake-core.mjs              # issue-first Intake 领域模型共享源
 │   │   └── scripts/autopilot.mjs                # 策略/调度/计划/生命周期/consume 引擎
 │   ├── bmad-gh-feedback-intake/
 │   │   ├── assets/issue-templates/               # bug/feature/spike/other Issue Forms
@@ -222,9 +224,9 @@ bmad-gh/
 └── LICENSE
 ```
 
-除共享 `bmad-gh-github-ops/scripts/` 模块外，skill 目录不得在彼此之间复制文件；共享步骤放在
+除共享 `bmad-gh-github-ops/scripts/` 模块与 `bmad-gh-autopilot/scripts/intake-core.mjs` 外，skill 目录不得在彼此之间复制文件；共享步骤放在
 `bmad-gh-story-context`，由其他 skill 按名称调用。所有 GitHub 仓库解析、PR 检查评估与失败摘要清洗都通过
-`bmad-gh-github-ops` 的单一模块实现；安装到 `.github/scripts/` 的副本必须与来源逐字节一致。Autopilot 的策略与
+`bmad-gh-github-ops` 的单一模块实现；Intake 领域模型以 `intake-core.mjs` 为 JS 共享源，`_bmad/method/scripts/tickets.py` 提供 Python 语义镜像并由跨语言 parity 测试约束一致；安装到 `.github/scripts/` 的副本必须与来源逐字节一致。Autopilot 的策略与
 可执行资产留在 `bmad-gh-autopilot` 内。
 
 ## Extending to another host（扩展新宿主）

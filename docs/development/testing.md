@@ -25,6 +25,7 @@ npm test
 | `tests/bmad-gh/skills.test.mjs` | skill 目录与 `bmod.toml`、布局与去重、共享 reference 与 SKILL 指针、两套仓库边界与限定关闭引用契约、固定 TEA 在 Story Build/Open PR/Review/Autopilot 中的命令与产物契约、自主执行/人工闸门语义、模块记录和路由、workflow action 固定 SHA、Release workflow 的 `v*` tag 触发/`contents: write`/无 npm publish 与额外 secret/复用 release-check 后创建自动 notes、Autopilot 固定安装 `bmad-tea@bmad` 4.10.3、`pull_request.opened`/显式 `workflow_run`/无 `check_suite`/触发器真值表、plan job 仓库级 concurrency 与 consume 按 issue concurrency、`ci.yml` push/pull_request 的 `branches: ['**']` 斜杠分支过滤、可选 `TICKET_SYNC_DEPLOY_KEY` 的 SSH/HTTPS 认证选择、Story Sync 同仓 completed 守卫/手动/定时/dispatch 入口与按步骤 token 隔离、最小事件桥模板的权限/payload/fake `gh api` 行为、模板逐字节一致与密钥隔离、Autopilot consume 依赖安装与 preflight 恢复步骤顺序、npm/pnpm/Yarn/Corepack 路径、无锁文件跳过与失败路径、Story Sync 已安装文件字节一致、权限与 completed 守卫、setup-uv pin 一致、版本一致性。 |
 | `tests/bmad-gh/sync-github-status.test.mjs` | `sync-github-status.mjs` 的 store 配置解析、状态映射、标签清理、分支匹配、同步计划、旧 issue map 接管、workflow event plan 与 CLI 模式；CLI 测试通过隔离 PATH 上的 fake `uv`/`gh` 驱动真实 `.github/scripts/bmad-story-sync.mjs`，覆盖 issueRepo 状态读取与 codeRepo PR 合并证明、跨仓/GHE 关闭引用、默认分支/同仓 head/错误仓库/手工关闭拒绝、remote 与 `--event-repo` 失配零写入、`--workflow-plan` 同仓/跨仓/定时/事件校验、`--dispatch` 严格四字段 payload 与真实 issue 复核、issue/code token 分流与外部 issue 不使用 `GITHUB_TOKEN`、哨兵不泄漏、跨容器写回失败回滚、标签清理失败回滚、幂等重跑、dry-run 与写回计划等价及 JSON 报告契约，不访问网络。 |
 | `tests/bmad-gh/github-ops.test.mjs` | 共享 `github-core.mjs` 的仓库边界、workspace 配置覆盖、remote/URL 解析、关闭引用、合并证明、五态 CI 分类、失败摘要截断/转义、BOM frontmatter 与安全链接；5 个原子 CLI 的 JSON、dry-run 与写回计划一致、跨仓 issueRepo/codeRepo 路由、`--repo` 断言、GHE、严格 PR head/URL/head 仓库校验、真实 missing-PR 文案、GraphQL CheckRun 摘要补全、`no-checks` 非绿灯、短等待超时、手动 `story-pr-check` 入口与 `issue_ref` 源仓库前缀。 |
+| `tests/bmad-gh/intake-domain.test.mjs` | issue-first 领域模型与不变量：仓库限定 Issue 身份规范化与 URL 解析、live Issue 校验与标签类型冲突、接纳来源/时间/哈希元数据、`Ticket => live GitHub Issue` 失败码、重复 `tracker_id`、scratch/planning 草稿与正式工单边界、入口盘点、源与安装副本逐字节一致，以及 `tickets.py next --synced` 在 GitHub store 下隐藏身份缺口并报告 `missing_issues`。 |
 | `tests/bmad-gh/sync-issue-content.test.mjs` | C1 内容同步的计划状态机与 CLI：使用 `tickets.py body`、记录哈希基线、dry-run/check、外部 issue repo、跨仓 `remote_missing`/`remote_repo_mismatch`、GHE 主机、远端编辑/双改/缺失基线冲突和源码边界；不修改状态标签或正文格式。 |
 | `tests/bmad-gh/story-handoff.test.mjs` | C2 Story Build 显式 `ownership`/`stop_after`、默认行为不变、结构化已执行/未执行副作用、真实临时 Git branch/head 校验，以及不创建持久 marker 文件。 |
 | `tests/bmad-gh/feedback-intake.test.mjs` | 四类 Issue Forms 资产、`[external_feedback]` 单一状态族与默认关闭、作者关联/collaborator 权限/表单结构来源矩阵、可信 feedback marker 与防伪、不可信内容清洗/脱敏/截断信封、正文字符数/评论数/单轮/单作者限额、元数据与查询失败 fail-closed，以及 `shouldIntake`/`selectConsumable` 隔离与真实临时工单树无 Story Build 候选。 |
@@ -45,6 +46,7 @@ npx vitest run tests/packaging.test.mjs
 npx vitest run tests/bmad-gh/skills.test.mjs
 npx vitest run tests/bmad-gh/sync-github-status.test.mjs
 npx vitest run tests/bmad-gh/github-ops.test.mjs
+npx vitest run tests/bmad-gh/intake-domain.test.mjs
 npx vitest run tests/bmad-gh/sync-issue-content.test.mjs
 npx vitest run tests/bmad-gh/story-handoff.test.mjs
 npx vitest run tests/bmad-gh/feedback-intake.test.mjs
