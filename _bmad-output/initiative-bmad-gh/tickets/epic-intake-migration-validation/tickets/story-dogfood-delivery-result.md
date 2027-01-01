@@ -107,7 +107,7 @@ invariants: ["INV-1", "INV-2", "INV-3", "INV-4", "INV-5", "INV-6", "INV-7", "INV
 - 分支：`story/13.3-dogfood-delivery`
 - 基线：`0e23821017e14e7680aa22b039a2cba285592b83`
 - 实现提交：`30f144e76ce63c78957e5834a1aad4718e317594`、`38cdb602d8086cbbcd69db9b83ec4f4e8201af0b`、`a46f7a24fae8b96b264f1cdc1f894e88b27bc911`
-- 本地状态/结果/TEA 记录随本分支交付提交；PR 创建后回填链接。
+- 本地状态/结果/TEA 记录随本分支交付提交；PR 为 [wqwz111/bmad-gh#94](https://github.com/wqwz111/bmad-gh/pull/94)，面向 `main`，保持 OPEN，不自动合并。
 - 交付边界：不自动合并，不发布 0.3.0，不创建 tag/release，不修改其它 issue、标签定义或仓库配置。
 
 ## Rulings
