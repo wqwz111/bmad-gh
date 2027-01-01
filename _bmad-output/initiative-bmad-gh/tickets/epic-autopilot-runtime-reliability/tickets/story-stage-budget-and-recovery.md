@@ -7,7 +7,7 @@ parent: epic-autopilot-runtime-reliability
 covers: ["E05-REQ-01", "E05-REQ-02", "E05-REQ-03", "E05-REQ-04", "E05-REQ-05", "E05-REQ-06"]
 okrs: ["OKR-5"]
 invariants: ["INV-5", "INV-6"]
-context: ["skills/bmad-gh-autopilot/scripts/autopilot.mjs", "skills/bmad-gh-autopilot/assets/gh-autopilot.toml", "_bmad/custom/gh-autopilot.toml", "skills/bmad-gh-autopilot/SKILL.md", "skills/bmad-gh-autopilot/references/autonomy-model.md", "docs/reference/autopilot.md", "docs/development/review.md", "docs/development/testing.md", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/skills.test.mjs", "tests/bmad-gh/opencode-v2-host.test.mjs"]
+context: ["skills/bmad-gh-autopilot/scripts/autopilot.mjs", "skills/bmad-gh-autopilot/assets/gh-intake.toml", "_bmad/custom/gh-intake.toml", "skills/bmad-gh-autopilot/SKILL.md", "skills/bmad-gh-autopilot/references/autonomy-model.md", "docs/reference/autopilot.md", "docs/development/review.md", "docs/development/testing.md", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/skills.test.mjs", "tests/bmad-gh/opencode-v2-host.test.mjs"]
 after: []
 assignee: ""
 refined: true

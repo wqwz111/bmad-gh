@@ -442,13 +442,16 @@ describe('planSync', () => {
     expect(merged.labelRemovals).toEqual([{ number: 11, labels: ['review'] }]);
   });
 
-  it('skips unpublished tickets and reports issues that no longer exist', () => {
+  it('reports local-only tickets and issues that no longer exist', () => {
     const plan = planSync(
       [ticket({ tracker_id: '' }), ticket({ ref: '1.2', tracker_id: '99' })],
       issuesOf(),
       options(),
     );
-    expect(plan.missing).toEqual([{ ref: '1.2', title: 'Add to cart', tracker_id: '99' }]);
+    expect(plan.missing).toEqual([
+      { ref: '1.1', title: 'Add to cart', tracker_id: '', reason: 'tracker_id_missing' },
+      { ref: '1.2', title: 'Add to cart', tracker_id: '99' },
+    ]);
     expect(plan.mirror.size).toBe(0);
   });
 

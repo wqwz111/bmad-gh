@@ -14,12 +14,12 @@
 | Story | 可独立交付的工单单元，对应 story 类型标签；通常由 `bmad-gh-story-build` 在独立 worktree 中实现。 |
 | Spike | 用于降低技术不确定性的调研工单，对应 `spike` 标签。 |
 | Bug | 已记录缺陷的工单，对应 `bug` 标签；修复前应尽量复现。 |
-| ticket tree | `_bmad-output/initiative-*` 下由目录、Markdown 工单、容器文档与 `tickets.toml` 组成的本地树状工单存储，是工作副本与事实源。 |
+| ticket tree | `_bmad-output/initiative-*` 下由目录、Markdown 工单、容器文档与 `tickets.toml` 组成的本地规划工作副本与事实源；所有正式工单必须先有 live GitHub Issue，再经统一 `admit/materialize` 建立或关联。 |
 | tickets.toml | 容器内的 BMAD v7 索引，保存 initiative、epic 或 entry 的结构、顺序、依赖与工单元数据。 |
 | tracker_id | 工单在外部 tracker 中的标识；GitHub Issues store 使用 issue 编号。 |
 | remote | 工单在外部 tracker 中的远程地址；GitHub Issues store 下通常是 issue 的网页 URL。 |
 | worktree_root | `modules.bmad-gh.worktree_root`，Story Build 创建独立 git worktree 的根目录；本仓库默认 `{project-root}/../bmad-gh-worktrees`。 |
-| GitHub Issues store | Sofia 的 GitHub 协作镜像模式，以 GitHub Issues、标签、sub-issues、blocked-by 与 milestone 表示本地工单树；配置位于 `_bmad/custom/ticketing-store-config.toml`，本地工单树仍是事实源。 |
+| GitHub Issues store | Sofia 的 GitHub 协作与生命周期入口，以 GitHub Issues、公开标签、sub-issues、blocked-by 与 milestone 表示工单身份；配置位于 `_bmad/custom/ticketing-store-config.toml`，接纳后本地工单树承担规划内容。 |
 | 归档 | 已完成 initiative 的全部工单与 GitHub 状态同步完成后，把 `_bmad-output/initiative-*` 移动到 `_bmad-output/.archive/` 的本地保留实践；GitHub Issues 保持关闭记录。 |
 | `backlog` | 状态标签，表示工单已发布但尚未领取。 |
 | `in-progress` | 状态标签，表示工单已被 agent 领取并开始构建；同时使用 GitHub assignee 协调占用。 |
@@ -28,7 +28,7 @@
 | `story` | 类型标签，表示 story 类型工单。 |
 | `spike` | 类型标签，表示调研工单。 |
 | `bug` | 类型标签，表示缺陷工单。 |
-| `feedback:new`、`feedback:proposed`、`feedback:needs-clarification` | 外部反馈的可配置单一状态族，只表达未接纳提案生命周期；每 issue 至多一个，不能作为来源或授权依据，也不替代 `story`/`spike`/`bug`/`epic`/`triage` 类型标签。 |
+| `feedback:new`、`feedback:proposed`、`feedback:needs-clarification` | 外部反馈的可配置单一用户可见状态族，只表达未接纳提案生命周期；每 issue 至多一个，不能作为来源或授权依据，也不替代 `story`/`spike`/`bug`/`epic` 类型标签。 |
 | 未接纳外部反馈 | 通过外部 Issue Forms 提交、尚无维护者显式接纳映射的 GitHub issue；内容按不可信数据封装，不创建、不选中、不消费工单，Story Build 看不到候选。 |
 | Story Sync | `bmad-gh-story-sync` 及其脚本/CI，把 GitHub issue 状态与 assignee 镜像回工单树，并同步/清理 GitHub 状态标签；在本地运行时还会清理已合并 PR 的 worktree，CI 只回写工单并推送提交。 |
 | Story Build | `bmad-gh-story-build`，选择就绪工单、领取 issue、创建 worktree、调用 `bmad-build`，并在最后自动调用 Story Open PR 创建关闭 issue 的 PR。 |
@@ -44,7 +44,7 @@
 | Story Context | `bmad-gh-story-context`，内部解析项目根、worktree、工单树、store 配置和分支所属工单的共享 skill。 |
 | BMAD Autopilot | bmad-gh 的可选 issue 自动消费扩展，由策略引擎、GitHub Actions workflow、租约、命令授权和受控 Codex consume 组成。 |
 | Story Setup Autopilot | `bmad-gh-story-setup-autopilot`，安装入口：检查已有文件、确认覆盖、说明权限/密钥，并安装 workflow、脚本与默认 observe 策略。 |
-| 一仓一策 | 每个仓库固定在 `_bmad/custom/gh-autopilot.toml` 维护一份团队共享策略，并在计划中输出其 `policy_hash`。 |
+| 一仓一策 | 每个仓库固定在 v2 `_bmad/custom/gh-intake.toml` 维护一份团队共享策略，并在计划中输出其 `policy_hash`；旧 `gh-autopilot.toml` 仅兼容加载。 |
 | `observe` / `assist` / `auto` | Autopilot 三种模式：`observe` 不自动改 issue/不消费；`assist` 仅在授权 `/bmad run` 后消费；`auto` 在时间窗、并发与 guardrails 内自动消费。 |
 | lease（租约） | 领取 issue 时写入的审计评论；可见正文以自然中文说明尝试次数、预计完成时间与模型，顶部 HTML marker 保存 `run_id`、时间戳、TTL、策略 hash 与模型 profile。活跃租约防止重复消费，consume 失败或超时会写入终态 marker 释放当前租约，过期租约自动回收。 |
 | `implement_timeout_minutes`、`review_timeout_minutes`、`execution_timeout_minutes` | implement 与 review 各自独立的 Codex 阶段预算；二者都必须为正整数且严格小于 `lease_ttl_minutes`，实际可用时间为 `min(阶段预算, max(0, 当前租约剩余时间 - 清理余量))`；清理余量按本次租约预算的 10% 计算并限制在 2 秒至 2 分钟之间，用于超时后的恢复与释租。本仓与安装模板使用 `lease_ttl_minutes = 180`、implement `90`、review `60`；旧 `execution_timeout_minutes`（默认 `45`）仅作为未显式配置阶段预算时的回退。超时、崩溃或父进程收到停止信号时终止整个 Codex 进程组、清理临时 `CODEX_HOME`；有允许路径内的现场时先保存到独立 `autopilot-recovery/` 分支，再按失败恢复路径释放租约。 |

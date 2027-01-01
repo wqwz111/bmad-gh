@@ -2016,6 +2016,38 @@ def parent_status_view(folder: Path, project_root: Path | None = None, seen: set
     return {**view, "counts": agg_counts, **meta}
 
 
+NEXT_GROUPS = ("ready_to_refine", "ready_to_start", "in_progress", "blocked")
+
+
+def filter_issue_first_next(view: dict) -> list[dict]:
+    """Hide local-only rows from every next group and return what was hidden."""
+    missing = []
+    for group in NEXT_GROUPS:
+        rows = view.get(group)
+        if not isinstance(rows, list):
+            continue
+        kept = []
+        for row in rows:
+            if not isinstance(row, dict):
+                kept.append(row)
+                continue
+            if str(row.get("tracker_id", "")).strip():
+                kept.append(row)
+                continue
+            missing.append(
+                {
+                    "ref": row.get("ref"),
+                    "title": row.get("title"),
+                    "reason": "issue_first_required",
+                }
+            )
+        view[group] = kept
+    if missing:
+        existing = view.get("missing_issues")
+        view["missing_issues"] = [*(existing if isinstance(existing, list) else []), *missing]
+    return missing
+
+
 def cmd_next(args) -> dict:
     folder = _folder(args)
     store = store_name(project_root_for(args, folder), include_workspace=not getattr(args, "no_workspace", False))
@@ -2026,8 +2058,21 @@ def cmd_next(args) -> dict:
         out["ready"] = [
             r["slug"] for r in out["initiatives"] if not r["waiting_on"] and r.get("status") not in ("done", "dropped")
         ]
-        return with_backlog(args, {"store": store, **out}, next_view)
-    return with_backlog(args, {"store": store, **next_view(folder)}, next_view)
+        result = with_backlog(args, {"store": store, **out}, next_view)
+        if store != "repo" and isinstance(result.get("backlog"), dict):
+            missing = filter_issue_first_next(result["backlog"])
+            if missing:
+                result["missing_issues"] = missing
+        return result
+    out = next_view(folder)
+    result = with_backlog(args, {"store": store, **out}, next_view)
+    if store != "repo":
+        missing = filter_issue_first_next(result)
+        if isinstance(result.get("backlog"), dict):
+            backlog_missing = filter_issue_first_next(result["backlog"])
+            if backlog_missing:
+                result["missing_issues"] = [*result.get("missing_issues", []), *backlog_missing]
+    return result
 
 
 def next_id(tree: dict, folder: str) -> int:
@@ -3613,6 +3658,34 @@ def cmd_add(args) -> dict:
     tree = load_tree(folder)
     if tree["scope"] is None:
         raise TicketError(f"{folder.name} holds epics, not entries")
+    root = project_root_for(args, folder)
+    store = store_name(root, include_workspace=not getattr(args, "no_workspace", False))
+    if store != "repo":
+        admitted_raw = os.environ.get("BMAD_GH_ADMITTED_ISSUE", "").strip()
+        if not admitted_raw:
+            raise StoreRefusal(
+                "store is github: formal tickets must first have a live GitHub Issue; "
+                "use bmad-gh intake admit/materialize instead of local-first add"
+            )
+        try:
+            admitted = json.loads(admitted_raw)
+            number = str(admitted.get("tracker_id", "")).strip()
+            remote = str(admitted.get("remote", "")).strip()
+            origin = str(admitted.get("origin", "")).strip()
+        except (json.JSONDecodeError, AttributeError) as e:
+            raise StoreRefusal(f"BMAD_GH_ADMITTED_ISSUE is invalid: {e}") from e
+        if (
+            not re.fullmatch(r"[1-9]\d*", number)
+            or not re.fullmatch(
+                r"https?://[^/]+/[^/]+/[^/]+/issues/" + re.escape(number) + r"/?",
+                remote,
+            )
+            or origin not in {"planned_issue", "external_feedback", "legacy_backfill"}
+        ):
+            raise StoreRefusal(
+                "store is github: BMAD_GH_ADMITTED_ISSUE must bind a valid live "
+                "issue number, repository-qualified remote and admission origin"
+            )
     where = f"{shown(folder)}/{BREAKDOWN}"
     item = args.input_data
     n = next_id(tree, folder.name)

@@ -62,7 +62,7 @@ risk: high
 - Non-goal: 不通过关闭子代理、多代理或降低评审等级来缩短时间。
 - Non-goal: 不把未验证恢复内容作为 PR 分支或 `main` 推送，也不绕过现有路径、分支所有权或自动合并 guardrails。
 - Touch point: skills/bmad-gh-autopilot/scripts/autopilot.mjs、.github/scripts/bmad-gh-autopilot.mjs — 执行预算、时间、恢复与 prompt；owner: epic-autopilot-runtime-reliability。
-- Touch point: skills/bmad-gh-autopilot/assets/gh-autopilot.toml、_bmad/custom/gh-autopilot.toml — 阶段预算与保守默认；owner: epic-autopilot-runtime-reliability。
+- Touch point: skills/bmad-gh-autopilot/assets/gh-intake.toml、_bmad/custom/gh-intake.toml — 阶段预算与保守默认；owner: epic-autopilot-runtime-reliability。
 - Touch point: skills/bmad-gh-autopilot/SKILL.md、references/autonomy-model.md、docs/reference/autopilot.md、docs/development/review.md、docs/development/testing.md — 分发边界与验证说明；owner: epic-autopilot-runtime-reliability。
 
 ## References

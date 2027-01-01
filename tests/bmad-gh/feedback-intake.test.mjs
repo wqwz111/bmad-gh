@@ -764,10 +764,10 @@ describe('Autopilot isolation and real ticket tree compatibility', () => {
       '[tickets]\nstore = "github"\nrepo = ""\n',
     );
     writeFileSync(
-      join(project, '_bmad/custom/gh-autopilot.toml'),
-      readFileSync(join(REPO_ROOT, '_bmad/custom/gh-autopilot.toml'), 'utf-8').replace(
-        /\[external_feedback\]\n(?:#[^\n]*\n)*enabled = false/,
-        '[external_feedback]\nenabled = true',
+      join(project, '_bmad/custom/gh-intake.toml'),
+      readFileSync(join(REPO_ROOT, '_bmad/custom/gh-intake.toml'), 'utf-8').replace(
+        /\[intake\.external_feedback\]\n(?:#[^\n]*\n)*enabled = false/,
+        '[intake.external_feedback]\nenabled = true',
       ),
     );
     writeFileSync(
@@ -869,7 +869,7 @@ describe('Autopilot isolation and real ticket tree compatibility', () => {
     };
     const report = await executePlan({
       projectRoot: project,
-      policyPath: '_bmad/custom/gh-autopilot.toml',
+      policyPath: '_bmad/custom/gh-intake.toml',
       now: '2026-12-28T04:30:00Z',
       dryRun: false,
       command: 'plan',

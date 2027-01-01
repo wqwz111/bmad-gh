@@ -42,8 +42,27 @@ import {
   validateProposalReferences,
 } from './feedback-proposal.mjs';
 
+async function loadIntakeCore() {
+  for (const specifier of [
+    './intake-core.mjs',
+    '../../bmad-gh-autopilot/scripts/intake-core.mjs',
+  ]) {
+    try {
+      return await import(specifier);
+    } catch (error) {
+      if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+    }
+  }
+  throw new Error(
+    'intake-core.mjs was not found beside feedback-acceptance.mjs or in the Autopilot skill.',
+  );
+}
+
+const intakeCore = await loadIntakeCore();
+
 export const FEEDBACK_ACCEPTANCE_RESULT_SCHEMA = 'bmad-gh-feedback-acceptance-result/v1';
-export const FEEDBACK_ACCEPT_MARKER_PREFIX = '<!-- bmad-gh-feedback:accept ';
+export const FEEDBACK_ACCEPT_MARKER_PREFIX = '<!-- bmad-gh-intake:accept ';
+export const LEGACY_FEEDBACK_ACCEPT_MARKER_PREFIX = '<!-- bmad-gh-feedback:accept ';
 export const FEEDBACK_DUPLICATE_RESOLUTION_MARKER_PREFIX =
   '<!-- bmad-gh-feedback:duplicate-resolution ';
 export const FEEDBACK_ACCEPTANCE_FRONTMATTER_KEY = 'feedback_accepted';
@@ -218,7 +237,9 @@ export function parseFeedbackAcceptanceMarkers(comments = [], options = {}) {
   const accepted = [];
   const ignored = [];
   for (const comment of Array.isArray(comments) ? comments : []) {
-    const extracted = extractJsonMarker(comment?.body, FEEDBACK_ACCEPT_MARKER_PREFIX);
+    const extracted =
+      extractJsonMarker(comment?.body, FEEDBACK_ACCEPT_MARKER_PREFIX) ??
+      extractJsonMarker(comment?.body, LEGACY_FEEDBACK_ACCEPT_MARKER_PREFIX);
     if (!extracted) continue;
     if (!trustedAcceptanceComment(comment, options)) {
       ignored.push({
@@ -336,8 +357,17 @@ function feedbackMarkers(comments, options) {
   const markers = [];
   for (const comment of comments ?? []) {
     if (!trustedAcceptanceComment(comment, options)) continue;
-    const extracted = extractJsonMarker(comment.body, '<!-- bmad-gh-autopilot:feedback ');
-    if (extracted?.data && isObject(extracted.data)) markers.push(extracted.data);
+    for (const prefix of [
+      '<!-- bmad-gh-intake:feedback ',
+      '<!-- bmad-gh-autopilot:feedback ',
+      '<!-- bmad-gh-feedback:feedback ',
+    ]) {
+      const extracted = extractJsonMarker(comment.body, prefix);
+      if (extracted?.data && isObject(extracted.data)) {
+        markers.push(extracted.data);
+        break;
+      }
+    }
   }
   return markers;
 }
@@ -719,12 +749,15 @@ function feedbackAuditMarkers(comments, options = {}) {
   const result = [];
   for (const comment of comments ?? []) {
     if (!trustedAcceptanceComment(comment, options)) continue;
-    const extracted = extractJsonMarker(comment.body, '<!-- bmad-gh-autopilot:audit ');
-    if (extracted?.data && isObject(extracted.data)) {
-      result.push({
-        ...extracted.data,
-        comment_created_at: comment?.createdAt ?? comment?.created_at ?? null,
-      });
+    for (const prefix of ['<!-- bmad-gh-intake:audit ', '<!-- bmad-gh-autopilot:audit ']) {
+      const extracted = extractJsonMarker(comment.body, prefix);
+      if (extracted?.data && isObject(extracted.data)) {
+        result.push({
+          ...extracted.data,
+          comment_created_at: comment?.createdAt ?? comment?.created_at ?? null,
+        });
+        break;
+      }
     }
   }
   return result;
@@ -995,9 +1028,9 @@ function serializeMarkerJson(value) {
 function renderAuditComment({ commandMarker, acceptedMarker, audit }) {
   const markers = [];
   if (commandMarker) {
-    markers.push(`<!-- bmad-gh-autopilot:command ${serializeMarkerJson(commandMarker)} -->`);
+    markers.push(`<!-- bmad-gh-intake:command ${serializeMarkerJson(commandMarker)} -->`);
   }
-  markers.push(`<!-- bmad-gh-autopilot:feedback ${serializeMarkerJson(acceptedMarker)} -->`);
+  markers.push(`<!-- bmad-gh-intake:feedback ${serializeMarkerJson(acceptedMarker)} -->`);
   markers.push(`${FEEDBACK_ACCEPT_MARKER_PREFIX}${serializeMarkerJson(audit)} -->`);
   return [
     ...markers,
@@ -1090,6 +1123,12 @@ function finalizeLeaf(filePath, audit) {
     `feedback_accepted: true`,
     `feedback_source_issue: "${String(audit.source_issue)}"`,
     ...(audit.source_repo ? [`feedback_source_repo: "${String(audit.source_repo)}"`] : []),
+    ...(audit.origin ? [`origin: ${JSON.stringify(String(audit.origin))}`] : []),
+    ...(audit.admitted_at ? [`admitted_at: ${JSON.stringify(String(audit.admitted_at))}`] : []),
+    ...(audit.admitted_from_hash
+      ? [`admitted_from_hash: ${JSON.stringify(String(audit.admitted_from_hash))}`]
+      : []),
+    ...(audit.issue_repo ? [`issue_repo: ${JSON.stringify(String(audit.issue_repo))}`] : []),
   ];
   for (const line of markerLines) {
     const key = line.slice(0, line.indexOf(':'));
@@ -1626,6 +1665,28 @@ export function acceptFeedbackProposal(options = {}) {
     options.issue?.assignees?.[0]?.login ?? options.issue?.assignees?.[0] ?? '',
   ).trim();
   const now = options.now ?? new Date().toISOString();
+  const liveCheck = intakeCore.validateLiveIssue(options.issue, {
+    issueRepo: effectiveSourceRepo ?? sourceRepo ?? '',
+    issueNumber: source.issue,
+    allowRetiredLabels: true,
+  });
+  if (!liveCheck.ok) {
+    return reject(
+      base,
+      'live_issue_unavailable',
+      `live GitHub issue validation failed: ${liveCheck.message ?? liveCheck.code}`,
+    );
+  }
+  const admission = intakeCore.admissionMetadata({
+    liveIssue: options.issue,
+    issueRepo: effectiveSourceRepo ?? sourceRepo ?? liveCheck.identity.repo,
+    source: 'external_feedback',
+    admittedAt: now,
+    proposalHash: proposal.proposal_hash,
+  });
+  if (!admission.ok) {
+    return reject(base, admission.code, admission.message);
+  }
   const dryRun = options.dryRun === true || options.mode === 'observe';
   if (dryRun) {
     return {
@@ -1752,7 +1813,9 @@ export function acceptFeedbackProposal(options = {}) {
         const ticketsToml = join(targetTicketsDir, 'tickets.toml');
         if (!existing) {
           try {
-            const added = options.bmad.add(targetPath, ticketValue);
+            const added = options.bmad.add(targetPath, ticketValue, {
+              admittedIssue: admission,
+            });
             const ticketRef = String(added?.ref ?? added?.id ?? '');
             if (!ticketRef) {
               return reject(
@@ -1810,6 +1873,10 @@ export function acceptFeedbackProposal(options = {}) {
           source: 'github',
           source_issue: source.issue,
           source_repo: effectiveSourceRepo ?? null,
+          issue_repo: admission.issue_repo,
+          origin: 'external_feedback',
+          admitted_at: admission.admitted_at,
+          admitted_from_hash: admission.admitted_from_hash,
           source_ref: sourceRefFor(effectiveSourceRepo, source.issue),
           remote: String(options.issue?.url ?? '') || null,
           accepted_at: now,

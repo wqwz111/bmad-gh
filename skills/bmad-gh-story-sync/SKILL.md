@@ -10,6 +10,8 @@ while it is open, and closed once it is done or dropped. The ticket tree only le
 This skill mirrors it with `tickets.py mirror`, the same writes Sofia's Tracker sync makes, so `tickets.py next --synced`
 and Sofia's board see what GitHub shows.
 
+Issue-first 约束：正式工单必须先有 live GitHub Issue，接纳后本地 BMAD 工单树继续作为规划内容工作副本。Story Sync 只同步已接纳映射，绝不从本地工单补建或发布 Issue；缺失 live Issue、`remote` 不匹配、重复 `tracker_id` 或未接纳外部反馈均作为错误/阻断项报告，并保持零写入。统一 Intake 的状态归约以 live Issue、可信评论控制事件、公开标签、assignee 与 PR 证明为准，Story Sync 继续负责把完成/放弃与状态镜像到本地树。
+
 It writes only `tracker_status` and `assignee` in ticket files (and `tracker_id` and `remote` when adopting a legacy v2
 issue map). It never writes a plan's `status`, which belongs to `bmad-build`.
 

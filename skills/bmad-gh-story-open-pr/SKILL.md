@@ -41,7 +41,8 @@ tell the context skill the ticket is already known; otherwise it resolves the ti
    Story Open PR runs from a story worktree (branch story/<ref>-<slug>). Current branch: <branch>.
    ```
    Otherwise use the context skill's `{ticket_key}`, `{ref}`, `{type}`, `{title}`, `{issue_number}` and `{plan_file}`.
-2. If `{issue_number}` is empty, HALT: the ticket is not on GitHub; ask Sofia (`bmad-agent-po`) to publish it.
+2. If `{issue_number}` is empty, HALT: the ticket has no live GitHub Issue. Formal tickets must be admitted issue-first; do not create or publish a local-first ticket through Story Init. Run the unified intake admit/materialize path (or the explicit one-time legacy backfill for historical tickets) before opening a PR.
+   Also run `node "{skill-root}/../bmad-gh-story-build/scripts/admission-guard.mjs" --ticket {ref} --project-root "{project-root}"` (or the installed equivalent) and HALT on any non-zero result so the live Issue, `issueRepo`, `tracker_id` and `remote` match before the PR claims a closing reference.
 3. If the working tree is not clean (`git status --porcelain`), show the changes and ask the user whether to commit them
    first. HALT and wait for the answer.
 4. **固定 TEA gate：** 读取 `{plan_file}`（story result/plan）的 `## TEA Gate` 段落。它必须显示 `PASS` 及 test-design、`bmad-tea-test-review` 和 `bmad-tea-trace` 证据，或人工流程中维护者显式批准的 `WAIVED` 记录（含原因、批准人、日期与范围）。如果该段缺失、仍为 `Blocked`/`Request Changes`/`CONCERNS`/`FAIL`，或声称 `PASS` 却缺少 trace `gate-decision-*.json`，不得 push，必须 HALT：

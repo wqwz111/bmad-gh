@@ -324,15 +324,15 @@ export async function runContentSync(argv, { cwd = process.cwd() } = {}) {
     if (!row.tracker_id) {
       if (ticket) {
         throw new CliError(
-          'ticket_not_published',
-          `Ticket ${ticket} has no tracker_id yet; publish it with Sofia before syncing content.`,
+          'ticket_not_admitted',
+          `Ticket ${ticket} has no live Issue mapping; formal tickets must be admitted issue-first before syncing content.`,
         );
       }
       const item = {
         ref,
         tracker_id: '',
         action: 'skipped',
-        reason: 'unpublished',
+        reason: 'unadmitted',
         executed: false,
         changes: { title: false, body: false },
         conflict: null,
@@ -382,10 +382,10 @@ export async function runContentSync(argv, { cwd = process.cwd() } = {}) {
         { details: { ref, remote: remoteField, repo: issueRepo } },
       );
     }
-    if (!remoteField && !boundary.sameRepo) {
+    if (!remoteField) {
       throw new CliError(
         'remote_missing',
-        `Ticket ${ref} has no local remote field; cannot verify the external issue repo ${issueRepo}.`,
+        `Ticket ${ref} has no local remote field; cannot verify the live GitHub Issue in ${issueRepo}.`,
         { details: { ref, repo: issueRepo } },
       );
     }

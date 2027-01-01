@@ -169,9 +169,9 @@ function makeCrossRepoProject({
     join(root, '_bmad/custom/ticketing-store-config.toml'),
     `[tickets]\nstore = "github"\nrepo = "${storeRepo}"\n`,
   );
-  const policySource = readFileSync(join(REPO_ROOT, '_bmad/custom/gh-autopilot.toml'), 'utf8');
+  const policySource = readFileSync(join(REPO_ROOT, '_bmad/custom/gh-intake.toml'), 'utf8');
   writeFileSync(
-    join(root, '_bmad/custom/gh-autopilot.toml'),
+    join(root, '_bmad/custom/gh-intake.toml'),
     policySource.replace('enabled = false', 'enabled = true'),
   );
   const cfgPath = join(root, 'fixture.json');
@@ -247,7 +247,7 @@ function writeProposalFor({ issue, sourceRepo, remote = issue.url, policy = reso
 }
 
 function projectPolicy(project) {
-  return loadPolicy(join(project.root, '_bmad/custom/gh-autopilot.toml'), {
+  return loadPolicy(join(project.root, '_bmad/custom/gh-intake.toml'), {
     projectRoot: project.root,
   }).policy;
 }
@@ -642,7 +642,7 @@ describe('cross-repository CLI token and repository routing', () => {
         PIPELINE_PATH,
         'collect',
         '--policy',
-        '_bmad/custom/gh-autopilot.toml',
+        '_bmad/custom/gh-intake.toml',
         '--project-root',
         project.root,
         '--issues',
@@ -736,7 +736,7 @@ describe('cross-repository CLI token and repository routing', () => {
   it('rejects a stale plan report whose repository identity no longer matches the current config', async () => {
     const issue = crossRepoIssue(76);
     const project = makeCrossRepoProject({ issue });
-    const loaded = loadPolicy(join(project.root, '_bmad/custom/gh-autopilot.toml'), {
+    const loaded = loadPolicy(join(project.root, '_bmad/custom/gh-intake.toml'), {
       projectRoot: project.root,
     });
     const planPath = join(project.root, 'plan-report.json');
@@ -767,7 +767,7 @@ describe('cross-repository CLI token and repository routing', () => {
             PIPELINE_PATH,
             'collect',
             '--policy',
-            '_bmad/custom/gh-autopilot.toml',
+            '_bmad/custom/gh-intake.toml',
             '--project-root',
             project.root,
             '--plan-report',
@@ -879,7 +879,7 @@ describe('cross-repository CLI token and repository routing', () => {
         PIPELINE_PATH,
         'collect',
         '--policy',
-        '_bmad/custom/gh-autopilot.toml',
+        '_bmad/custom/gh-intake.toml',
         '--project-root',
         project.root,
         '--issues',
@@ -919,7 +919,7 @@ describe('cross-repository CLI token and repository routing', () => {
         PIPELINE_PATH,
         'collect',
         '--policy',
-        '_bmad/custom/gh-autopilot.toml',
+        '_bmad/custom/gh-intake.toml',
         '--project-root',
         project.root,
         '--issues',
@@ -1065,7 +1065,7 @@ describe('cross-repository CLI token and repository routing', () => {
         PIPELINE_PATH,
         'writeback',
         '--policy',
-        '_bmad/custom/gh-autopilot.toml',
+        '_bmad/custom/gh-intake.toml',
         '--project-root',
         project.root,
         '--proposal',
@@ -1229,19 +1229,26 @@ describe('cross-repository explicit acceptance and Story Init dedupe', () => {
         createdAt: '2026-12-28T00:00:02Z',
       },
     ];
-    const runTickets = (args, input) =>
+    const runTickets = (args, input, envOverrides = {}) =>
       JSON.parse(
         execFileSync('uv', ['run', TICKETS_PY, '--project-root', root, ...args], {
           input,
           encoding: 'utf8',
-          env: { ...process.env, UV_CACHE_DIR: '/tmp/uv-cache' },
+          env: { ...process.env, UV_CACHE_DIR: '/tmp/uv-cache', ...envOverrides },
         }),
       );
     const bmad = {
       outputFolder: () => outputFolder,
       status: (container) => runTickets(['status', container]),
       next: () => runTickets(['next', '--synced', epic]),
-      add: (container, item) => runTickets(['add', container], JSON.stringify(item)),
+      add: (container, item, options = {}) =>
+        runTickets(
+          ['add', container],
+          JSON.stringify(item),
+          options.admittedIssue
+            ? { BMAD_GH_ADMITTED_ISSUE: JSON.stringify(options.admittedIssue) }
+            : {},
+        ),
       mirror: (container, items) => runTickets(['mirror', container], JSON.stringify(items)),
     };
     const githubCalls = [];
@@ -1393,7 +1400,7 @@ describe('cross-repository feedback fail-closed regressions', () => {
         PIPELINE_PATH,
         'collect',
         '--policy',
-        '_bmad/custom/gh-autopilot.toml',
+        '_bmad/custom/gh-intake.toml',
         '--project-root',
         project.root,
         '--issues',
@@ -1435,7 +1442,7 @@ describe('cross-repository feedback fail-closed regressions', () => {
         PIPELINE_PATH,
         'collect',
         '--policy',
-        '_bmad/custom/gh-autopilot.toml',
+        '_bmad/custom/gh-intake.toml',
         '--project-root',
         project.root,
         '--issues',
@@ -1475,7 +1482,7 @@ describe('cross-repository feedback fail-closed regressions', () => {
         PIPELINE_PATH,
         'collect',
         '--policy',
-        '_bmad/custom/gh-autopilot.toml',
+        '_bmad/custom/gh-intake.toml',
         '--project-root',
         project.root,
         '--issues',
@@ -1568,7 +1575,7 @@ describe('cross-repository feedback fail-closed regressions', () => {
         PIPELINE_PATH,
         'collect',
         '--policy',
-        '_bmad/custom/gh-autopilot.toml',
+        '_bmad/custom/gh-intake.toml',
         '--project-root',
         project.root,
         '--issues',
@@ -1628,7 +1635,7 @@ describe('cross-repository feedback fail-closed regressions', () => {
         PIPELINE_PATH,
         'writeback',
         '--policy',
-        '_bmad/custom/gh-autopilot.toml',
+        '_bmad/custom/gh-intake.toml',
         '--project-root',
         project.root,
         '--proposal',
@@ -1701,7 +1708,7 @@ describe('cross-repository feedback fail-closed regressions', () => {
         PIPELINE_PATH,
         'writeback',
         '--policy',
-        '_bmad/custom/gh-autopilot.toml',
+        '_bmad/custom/gh-intake.toml',
         '--project-root',
         missingProject.root,
         '--proposal',

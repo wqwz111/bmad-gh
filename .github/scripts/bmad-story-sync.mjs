@@ -439,7 +439,16 @@ function planSync(tickets, issues, { statusLabels, mergedPrFor, accepted = new S
   for (const t of tickets) {
     finalState.set(t, t.state);
     const id = String(t.tracker_id ?? '').trim();
-    if (!/^\d+$/.test(id) || (only && !only.has(Number(id)))) continue;
+    if (!/^\d+$/.test(id)) {
+      missing.push({
+        ref: t.ref,
+        title: t.title,
+        tracker_id: '',
+        reason: 'tracker_id_missing',
+      });
+      continue;
+    }
+    if (only && !only.has(Number(id))) continue;
     const issue = issues.get(Number(id));
     if (!issue) {
       missing.push({ ref: t.ref, title: t.title, tracker_id: id });

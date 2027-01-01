@@ -587,7 +587,11 @@ describe('OpenCode package packaging', () => {
     expect(packaged.has('skills/bmad-gh-story-build/scripts/story-handoff.mjs')).toBe(true);
     expect(packaged.has('skills/bmad-gh-autopilot/scripts/autopilot.mjs')).toBe(true);
     expect(packaged.has('skills/bmad-gh-autopilot/assets/bmad-gh-autopilot.yml')).toBe(true);
-    expect(packaged.has('skills/bmad-gh-autopilot/assets/gh-autopilot.toml')).toBe(true);
+    expect(packaged.has('skills/bmad-gh-autopilot/assets/gh-intake.toml')).toBe(true);
+    expect(packaged.has('skills/bmad-gh-autopilot/scripts/intake-core.mjs')).toBe(true);
+    expect(packaged.has('skills/bmad-gh-autopilot/scripts/intake-reducer.mjs')).toBe(true);
+    expect(packaged.has('skills/bmad-gh-autopilot/scripts/intake-migrate.mjs')).toBe(true);
+    expect(packaged.has('skills/bmad-gh-autopilot/scripts/triage-pipeline.mjs')).toBe(true);
     expect(packaged.has('skills/bmad-gh-autopilot/references/autonomy-model.md')).toBe(true);
     expect(packaged.has('skills/bmad-gh-story-context/references/bmad-scenarios.md')).toBe(true);
     expect(packaged.has('skills/bmad-gh-story-context/references/rules-template.toml')).toBe(true);
@@ -769,7 +773,7 @@ describe('repository hygiene and host boundaries', () => {
       'OpenCode 仅支持 v2',
       'BMAD 仅支持 v7',
       'Story Sync CI 需要 `contents: write`、`issues: write` 与 `pull-requests: read`',
-      'Autopilot workflow 需要 `contents: write`、`issues: write` 与 `pull-requests: write`',
+      'Intake/Autopilot workflow 顶层权限为 `{}`',
     ]) {
       expect(gettingStarted, token).toContain(token);
     }
@@ -807,7 +811,7 @@ describe('repository hygiene and host boundaries', () => {
       '/bmad status',
       '/bmad accept',
       '/bmad accept-feedback',
-      'gh-autopilot.toml',
+      'gh-intake.toml',
       'bmad-gh-autopilot.yml',
       'DEEPSEEK_API_KEY',
       'execution_timeout_minutes',
@@ -847,7 +851,7 @@ describe('repository hygiene and host boundaries', () => {
       'max_comments',
       'max_per_run',
       'max_per_author_open',
-      '[external_feedback.acceptance]',
+      '[intake.external_feedback.acceptance]',
       '.github/ISSUE_TEMPLATE/',
     ]) {
       expect(configuration, token).toContain(token);
@@ -1062,7 +1066,7 @@ describe('repository-native documentation', () => {
       'node skills/bmad-gh-story-sync/scripts/sync-github-status.mjs --dry-run',
       'core.active_initiative',
       '全部子工单均已完成',
-      'intake.issue_edit',
+      'intake.content_drift',
       '标签同步/清理发生在 GitHub 侧',
       '## GitHub 布局',
       '### 标签',
@@ -1145,7 +1149,7 @@ describe('repository-native documentation', () => {
       'bmad-loop',
       '`[stories] source = "tickets"`',
       'worktree isolation',
-      'gh-autopilot.toml',
+      'gh-intake.toml',
       'guardrails',
       'hitl',
       'refined',
@@ -1419,7 +1423,7 @@ describe('repository-native documentation', () => {
       join(REPO_ROOT, 'README.md'),
       join(REPO_ROOT, 'CONTRIBUTING.md'),
       join(REPO_ROOT, '_bmad/custom/rules.toml'),
-      join(REPO_ROOT, '_bmad/custom/gh-autopilot.toml'),
+      join(REPO_ROOT, '_bmad/custom/gh-intake.toml'),
       join(REPO_ROOT, '.github/scripts/bmad-gh-autopilot.mjs'),
       ...filesUnder(join(REPO_ROOT, 'docs')).filter((file) => file.endsWith('.md')),
       ...filesUnder(SKILLS_ROOT).filter((file) => /\.(?:md|toml|mjs)$/.test(file)),
@@ -1430,8 +1434,8 @@ describe('repository-native documentation', () => {
       );
     }
     for (const policyFile of [
-      join(REPO_ROOT, '_bmad/custom/gh-autopilot.toml'),
-      join(SKILLS_ROOT, 'bmad-gh-autopilot/assets/gh-autopilot.toml'),
+      join(REPO_ROOT, '_bmad/custom/gh-intake.toml'),
+      join(SKILLS_ROOT, 'bmad-gh-autopilot/assets/gh-intake.toml'),
     ]) {
       const policy = readText(policyFile);
       expect(policy, relative(REPO_ROOT, policyFile)).toContain('model = "deepseek-flash"');
@@ -1470,7 +1474,7 @@ describe('repository-native documentation', () => {
         'Sofia',
         'bmad-story-sync.yml',
         'bmad-gh-autopilot',
-        'gh-autopilot.toml',
+        'gh-intake.toml',
       ],
       'CONTRIBUTING.md': [
         'npm ci',
@@ -1488,7 +1492,7 @@ describe('repository-native documentation', () => {
         'package.json',
         'package-lock.json',
         'skills/bmod-bmad-gh/bmod.toml',
-        'gh-autopilot.toml',
+        'gh-intake.toml',
         'bmad-gh-story-setup-autopilot',
         'autopilot.mjs',
         'docs/guides/getting-started.md',
@@ -1595,7 +1599,7 @@ describe('repository-native documentation', () => {
         'feedback-acceptance.mjs',
         'story-handoff.mjs',
         'bmad-gh-autopilot.yml',
-        '_bmad/custom/gh-autopilot.toml',
+        '_bmad/custom/gh-intake.toml',
         'skills/bmad-gh-story-context/references/bmad-scenarios.md',
         'skills/bmad-gh-autopilot/references/autonomy-model.md',
         '受控无人值守',
@@ -1623,8 +1627,6 @@ describe('repository-native documentation', () => {
     expect(gettingStarted).toContain(
       'Story Sync CI 需要 `contents: write`、`issues: write` 与 `pull-requests: read`',
     );
-    expect(gettingStarted).toContain(
-      'Autopilot workflow 需要 `contents: write`、`issues: write` 与 `pull-requests: write`',
-    );
+    expect(gettingStarted).toContain('Intake/Autopilot workflow 顶层权限为 `{}`');
   });
 });

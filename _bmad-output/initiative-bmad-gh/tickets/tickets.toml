@@ -70,3 +70,34 @@ title = "独立仓库 Issue 源支持"
 description = "以统一配置解析、代码/issue 仓库边界、跨仓 PR 关闭与合并证明、Story Sync workflow/事件桥、Autopilot 生命周期与外部反馈复用，让 issue 可托管在独立 GitHub 仓库而代码、worktree、PR 与 CI 留在当前项目仓库。"
 covers = ["CAP-9"]
 okrs = ["OKR-9"]
+[[epic]]
+id = 10
+slug = "epic-issue-first-admission"
+title = "Epic 10: Issue-first 工单准入与本地物化契约"
+description = "建立 issue-first 领域模型、统一 admit/materialize、Story 流程改造与历史 local-only 迁移工具。"
+covers = ["CAP-10"]
+okrs = ["OKR-10"]
+[[epic]]
+id = 11
+slug = "epic-unified-triage-control"
+title = "Epic 11: 统一 triage、状态归约与无内部标签控制面"
+description = "统一模型 triage proposal、纯函数状态 reducer 与评论控制事件，彻底停止内部标签并完成迁移校验。"
+covers = ["CAP-11"]
+okrs = ["OKR-11"]
+after = [{ epic = 10, needs = "Story 10.1 Intake 领域模型与不变量" }]
+[[epic]]
+id = 12
+slug = "epic-intake-lifecycle-permissions"
+title = "Epic 12: 统一 Intake 生命周期、workflow 与最小权限"
+description = "合并统一 Intake 生命周期与 workflow，按 observe/analyze/apply/consume/relay 拆分权限和密钥，并保持跨仓边界。"
+covers = ["CAP-12"]
+okrs = ["OKR-12"]
+after = [{ epic = 10, needs = "Story 10.2 admit/materialize 核心" }, { epic = 11, needs = "Story 11.2 状态 reducer 与评论控制事件" }]
+[[epic]]
+id = 13
+slug = "epic-intake-migration-validation"
+title = "Epic 13: 迁移、真实边界验证与 dogfood 切换"
+description = "交付 v2 配置兼容迁移、真实边界测试矩阵、dogfood 迁移、文档同步与正式交付。"
+covers = ["CAP-13"]
+okrs = ["OKR-13"]
+after = [{ epic = 10, needs = "Story 10.3/10.4 Story 流程与历史回填" }, { epic = 11, needs = "Story 11.1/11.3 proposal 与标签迁移" }, { epic = 12, needs = "Story 12.2/12.3 权限分层与跨仓边界" }]

@@ -82,7 +82,7 @@ risk: high
 - Non-goal: 不自动 bump 版本、创建 tag/release 或推送；仓库专属启用与 Issue Forms/标签安装由维护者在隔离版本部署后显式决定。
 - Touch point: _bmad/method/scripts/tickets.py — 复用既有 `add`/`pull`/`mirror`/`status` 契约与物理 store 锁；owner: epic-external-feedback-acceptance。
 - Touch point: skills/bmad-gh-feedback-intake/（规划新增）— 模型提案契约校验、非语义接纳核心、审计/幂等/原子写回、Issue Forms/策略分发与人工 BMAD 入口；owner: epic-external-feedback-acceptance。
-- Touch point: skills/bmad-gh-autopilot/scripts/autopilot.mjs、.github/scripts/bmad-gh-autopilot.mjs、独立只读分析 job/CLI 与写回/工作流模板、_bmad/custom/gh-autopilot.toml — 接纳/写回集成、模型 profile/角色、密钥隔离与迁移；owner: epic-external-feedback-acceptance。
+- Touch point: skills/bmad-gh-autopilot/scripts/autopilot.mjs、.github/scripts/bmad-gh-autopilot.mjs、独立只读分析 job/CLI 与写回/工作流模板、_bmad/custom/gh-intake.toml — 接纳/写回集成、模型 profile/角色、密钥隔离与迁移；owner: epic-external-feedback-acceptance。
 - Touch point: skills/bmad-gh-story-init/SKILL.md、skills/bmad-gh-story-sync/、skills/bmad-gh-story-sync-content/ 与 skills/bmad-gh-story-build/SKILL.md — 接纳映射防重复、标签切换、协作镜像与外部变更隔离；owner: epic-external-feedback-acceptance。
 - Touch point: skills/bmod-bmad-gh/、README.md、docs/、tests/ — 技能分发、迁移说明、契约兼容与全量验证；owner: epic-external-feedback-acceptance。
 

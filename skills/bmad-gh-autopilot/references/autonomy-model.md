@@ -1,6 +1,6 @@
 # 自主执行与人工闸门
 
-本参考说明 BMAD Autopilot 何时可以自主执行、何时进入自动重试或人工闸门，以及策略字段、工单属性与当前引擎行为如何共同决定交付路径。它描述现有实现，不新增执行器行为。
+本参考说明统一 Issue-first Intake 控制器何时可以自动接纳/执行、何时进入自动重试或人工闸门，以及策略字段、公开控制面与当前引擎行为如何共同决定交付路径。
 
 ## 自动执行前提
 
@@ -8,19 +8,19 @@
 
 - 工单已细化（`refined` 满足），验收条件可验证，且没有阻塞性的开放问题或 `Unknown:` 项。
 - `after`/blocked-by 等前置依赖已满足；`tickets.py next --synced` 能把工单识别为 `ready_to_start`，而不是 `ready_to_refine`、`blocked` 或 `in_progress`。
-- 新 intake issue 满足 `intake.mode` 与 `require_labels`，并通过 `intake.type_labels` 映射为 `story`/`spike`/`bug` 叶子类型；缺少类型标签的 issue 只有在 `intake.triage.mode = "opt_in"`、带显式 opt-in 标签、作者关联在 `OWNER`/`MEMBER` 等白名单内且确定性规则唯一命中时才会补标签进入 intake。`epic` 是容器类型，不自动进入叶子队列。已映射工单带有效 `tracker_id`，无需额外 intake 标签，但仍必须满足消费状态、`scope_labels`/`exclude_labels`、人工 assignee 与 `hitl` 约束。
-- 不存在租约冲突、未获批准的人工 assignee，以及 `autopilot:paused`、`autopilot:failed` 或命中 `consume.exclude_labels` 的排除标签。安装模板的 `consume.exclude_labels` 包含 `needs-human`；只有列入 `consume.exclude_labels` 的标签（包括 `needs-human`）才会作为可配置排除标签阻断消费。
+- 新 intake Issue 先有 live GitHub Issue，并满足 `intake.mode`、`admission = "issue_first"` 与 `intake.type_labels`；显式类型标签是快速路径，`epic` 是容器类型，不自动创建叶子工单。缺少类型标签时只接受隔离模型生成并经 schema/allowlist/哈希/来源校验的 proposal，等待 `/bmad admit` 或策略明确自动决策；模型失败时保持未接纳/待人工，不回退关键词规则。已映射工单/已接纳工单带有效 `tracker_id`/`remote`，无需额外 intake 标签，但仍必须满足状态、`scope_labels`/`exclude_labels`、人工 assignee 与 `hitl` 约束。
+- 不存在租约冲突、未获批准的人工 assignee，以及事件 reducer 派生的 `paused`/`Failed`/`content_drift_hold`（由 `content-drift` 评论事件派生）、命中 `consume.exclude_labels` 的公开 gate，或 `intake.control.human_gate_labels`（默认 `needs-human`）。只有列入 `consume.exclude_labels` 或 `intake.control.human_gate_labels` 的公开标签会阻断消费；引擎不会自动写任何状态或 gate 标签，`needs-human` 只由策略/维护者作为公开 gate 显式使用。
 - 命中策略允许的调度时间窗，并且未超过 `consume.max_parallel`、`consume.max_daily_runs` 与 `consume.max_attempts`。
 - 路径与规模 guardrails 已明确：`allowed_paths`、`forbid_paths`、`max_changed_files` 允许本次改动；默认禁止修改 Autopilot 控制面、CI、个人配置密钥等受保护路径。
 - 执行边界已配置：`lease_ttl_minutes`、`implement_timeout_minutes`、`review_timeout_minutes`（或旧策略回退 `execution_timeout_minutes`）、`max_parallel`、`max_daily_runs`、`retry_backoff_minutes` 与 `models.roles`/`models.profiles` 完整有效，且每个阶段预算严格小于租约 TTL；阶段实际可用时间受当前租约剩余时间约束，并为恢复与释租预留 2 秒至 2 分钟清理余量（租约预算的 10%）。
 - 仓库必须安装并配置固定 TEA 门禁：`_bmad/config.toml` 含有效的 `[modules.tea].test_artifacts`（解析到工作树内），runner 的 `CODEX_HOME` 或仓库 skills 目录具备 `bmad-tea-test-design`、`bmad-tea-automate`、`bmad-tea-test-review` 与 `bmad-tea-trace`。消费仓库未安装/未配置 TEA 时，Autopilot 以 `tea_unavailable` fail-closed，不静默跳过。
-- 若启用 `[external_feedback]`，`[external_feedback.analysis]` 必须显式解析到有效 `model_profile`（优先）或 `models.roles.feedback_analysis`，且其 `api_key_env` 与 `triage`/`plan`/`implement`/`review` 使用的密钥分离；外部反馈分析固定走无工具、无 GitHub 写权限、无仓库写 token 的隔离 job，不向 plan、写回或 consume 注入该模型密钥。
-- 跨仓配置下，`issueRepo` 来自 `[tickets] repo`，`codeRepo` 来自当前代码检出，策略不重复配置仓库；跨仓 Actions 必须具备 `TICKET_ISSUE_TOKEN`，高影响 `/bmad` 命令与自动合并在 `codeRepo` 还必须具备 `write`/`maintain`/`admin`。事件、`remote` 或 token 身份不匹配时 fail-closed；权限无法查询时不租约、不运行 Codex、不改 issue。
+- `[intake.external_feedback]` 默认 `enabled = false`、`require_human_acceptance = true`；启用时模型分析必须解析到专用 `model_profile`（优先）或 `models.roles.feedback_analysis`，其 `api_key_env` 与 `triage`/`plan`/`implement`/`review` 分离，并只在 `permissions: { }`、无 checkout 的 `feedback-analyze` job 注入；外部反馈默认人工 `/bmad accept-feedback`，只有显式配置才允许低风险自动接纳。
+- 跨仓配置下，`issueRepo` 来自 `[tickets] repo`，`codeRepo` 来自当前代码检出，策略不重复配置仓库；跨仓 Actions 必须具备 `TICKET_ISSUE_TOKEN`，高影响 `/bmad` 命令与自动合并在 `codeRepo` 还必须具备 `write`/`maintain`/`admin`。维护者命令默认允许仓库 `OWNER`/`MEMBER`；事件、`remote` 或 token 身份不匹配时 fail-closed；权限无法查询时不租约、不运行 Codex、不改 issue。
 - 工单风险为低或中。高风险、安全、迁移、共享契约等变更不得默认视为可自主执行；维护者必须用 `hitl=true`、排除标签、暂停策略或明确的人工批准把它编码为人工闸门。当前策略 schema 没有独立 `risk` 放行字段，引擎本身不读取工单 `risk` 字段，因此仅写风险说明不会自动阻断消费。
 
 ## 受控无人值守交付路径
 
-在 `mode = "auto"`、工单 `hitl=false`、风险为低或中、依赖与 guardrails 全部满足、`auto_merge = true` 且 `require_ci_green = true` 时，受控无人值守的正常路径为：
+在 `intake.mode = "auto"`、`consume.mode = "auto"`、工单 `hitl=false`、风险为低或中、依赖与 guardrails 全部满足、`auto_merge = true` 且 `require_ci_green = true` 时，受控无人值守的正常路径为：
 
 `issue → consume → TEA test-design → implement (TEA automate/TDD) → code review → TEA test-review + trace → PR → CI 绿灯 → auto_merge → 关闭关联 issue 并回写 done`
 
@@ -65,9 +65,9 @@ TEA 4.10.3 在 Autopilot 中是固定门禁，不是可跳过的建议：
 - 工单未细化、仍有阻塞开放问题，或 `after`/blocked-by 未满足。
 - guardrail 违反或 CI 失败/超时在无法自动恢复、超过重试次数或达到 `max_attempts` 后；PR 冲突未解除、合并前 head 变化后仍无法通过校验，或 lease 恢复出现 `recovery_skipped` 时。
 - `tea_unavailable`（TEA 未安装、版本不符、未配置或测试产物目录无效）不可自动重试，立即标记人工处理；`tea_gate_failed`（测试设计/评审/追踪 gate 未通过）按退避重试，达到 `max_attempts` 后转人工。不得静默跳过或伪造 gate。
-- 策略处于 `mode = "assist"`，只能消费已获授权 `/bmad run` 的 issue。
-- issue 带内部 `autopilot:paused`，或带 `consume.exclude_labels` 中的标签（安装模板包含 `needs-human`）；此外存在未获批准的人工 assignee 也会阻断。
-- 达到重试上限后引擎添加 `autopilot:failed` 并暂停；需要人工检查后使用 `/bmad retry` 恢复。
+- 策略处于 `consume.mode = "assist"`，只能消费已获授权 `/bmad run` 的 Issue。
+- Issue 带 `consume.exclude_labels` 中的公开 gate（安装模板包含 `needs-human`）、事件 reducer 派生暂停/失败/内容漂移 hold；此外存在未获批准的人工 assignee 也会阻断。
+- 达到重试上限后引擎记录终态失败事件并保持 `Failed`/待人工，不写任何内部标签；需要人工检查后使用 `/bmad retry` 追加控制事件恢复。
 
 ## HITL 语义
 
@@ -75,7 +75,7 @@ TEA 4.10.3 在 Autopilot 中是固定门禁，不是可跳过的建议：
 
 ## Review 与人工参与解耦
 
-代码评审由代理独立执行，不依赖人工参与才能完成。BMAD v7.3+ 的 `bmad-agent-dev`/`bmad-code-review` 统一使用 `review=medium`，高风险、安全、迁移、共享契约或治理变更也不升级到 `high`；BMAD v7.2.1 与当前 Story Build/Autopilot 的 `bmad-build` 路径接受 `none|quick|thorough|auto`，不直接传 `medium`/`high`，需要等价完整评审时使用 `thorough` 兼容映射。`gh-autopilot.toml` 不设置 review depth。Autopilot 的 implement 阶段只执行计划、实现、验证和本地提交，明确不运行完整评审；专门的 review 阶段使用 `bmad-code-review` 的 `medium`（v7.3+）或 `thorough`（v7.2.1 兼容）多代理独立评审并修复确认问题。两阶段都不得关闭 subagent 或 collaboration 能力，只有宿主确实不提供 subagent 工具时才按 BMAD 规则记录 fallback；不要为了缩短时间而重复执行两轮完整评审或降低评审独立性。
+代码评审由代理独立执行，不依赖人工参与才能完成。BMAD v7.3+ 的 `bmad-agent-dev`/`bmad-code-review` 统一使用 `review=medium`，高风险、安全、迁移、共享契约或治理变更也不升级到 `high`；BMAD v7.2.1 与当前 Story Build/Autopilot 的 `bmad-build` 路径接受 `none|quick|thorough|auto`，不直接传 `medium`/`high`，需要等价完整评审时使用 `thorough` 兼容映射。`gh-intake.toml` 不设置 review depth；本仓与模板默认 implement/review 均使用 `deepseek-flash`，review 可通过 `review_model` 覆盖。Autopilot 的 implement 阶段只执行计划、实现、验证和本地提交，明确不运行完整评审；专门的 review 阶段使用 `bmad-code-review` 的 `medium`（v7.3+）或 `thorough`（v7.2.1 兼容）多代理独立评审并修复确认问题。两阶段都不得关闭 subagent 或 collaboration 能力，只有宿主确实不提供 subagent 工具时才按 BMAD 规则记录 fallback；不要为了缩短时间而重复执行两轮完整评审或降低评审独立性。
 
 TEA 门禁独立于 review depth：即使代码评审使用 `medium`（v7.3+）或 `thorough`（v7.2.1 兼容），也必须在实现前执行 `bmad-tea-test-design`、按测试设计使用 `bmad-tea-automate` red/expand 或等价 TDD RED→GREEN，并在 PR 前完成 `bmad-tea-test-review` 与 `bmad-tea-trace`。review 阶段修改代码或测试后必须重新运行两个 TEA gate，不能沿用过期报告。
 
@@ -87,17 +87,17 @@ TEA 门禁独立于 review depth：即使代码评审使用 `medium`（v7.3+）�
 
 | 字段或属性 | 对自主执行与人工闸门的作用 |
 |---|---|
-| `mode` | `observe` 只计划与同步，不修改 issue、不消费；`assist` 仅消费授权 `/bmad run` 的 issue；`auto` 才在策略窗口与 guardrails 内自动消费。 |
-| `intake.mode`、`require_labels`、`intake.type_labels`、`intake.triage` | `require_labels` 保持既有 AND 门禁；显式 `type_labels` 白名单映射 `story`/`spike`/`bug` 叶子类型与 `epic` 容器类型。`triage.mode = "opt_in"` 仅在 `intake.mode = "labeled"` 且显式配置 `type_labels` 时有效，只对带显式 opt-in 标签、作者关联允许且恰好命中一条规则的无类型 issue 补标签；未授权、无规则、类型冲突或 `epic` 均 fail-closed，`observe` 不修改 issue。 |
+| `intake.mode` / `consume.mode` | Intake 与 consume 分权：`off` 关闭；`observe` 只读计划/同步；`assist` 仅处理显式授权或 `/bmad admit`；`auto` 才在策略窗口与 guardrails 内自动消费。 |
+| `intake.type_labels`、`intake.triage` | 显式类型标签快速路径；无类型 Issue 只走 `triage.mode = "off|proposal|auto"` 的隔离模型 proposal 与 schema/allowlist/哈希/来源校验，删除关键词规则；模型失败保持未接纳/待人工，不回退规则。 |
 | `consume.auto_merge` | 默认 `false`，交付停在 PR 等待人工合并；显式设为 `true` 后，仅在 CI 绿灯、目标默认分支、同仓库且分支匹配、可信所有权（已知 Autopilot 登录/可信 bot，或关联该 issue 的可信 succeeded run marker；策略 hash 变化不否定历史 PR）、非 draft、无冲突、路径 guardrails 与 head 重验均通过时自动合并；合入默认分支后在同一 plan 显式关闭关联 issue 并回写 `done`，历史合并 PR 不会重新关闭重开/活动租约或非 review 工单。 |
 | `consume.require_ci_green` | 保守默认 `true`；受控无人值守要求 CI 绿灯，自动合并前仍会重新读取 CI 与合并状态。 |
 | `consume.allowed_paths`、`forbid_paths`、`max_changed_files` | 限制可自动修改的范围与规模；违反时本次交付失败并进入失败恢复，无法自动重试时转人工。 |
 | `consume.max_parallel`、`max_daily_runs`、`max_attempts`、`lease_ttl_minutes`、`implement_timeout_minutes`、`review_timeout_minutes`、`execution_timeout_minutes` | 限制并发、每日真实 consume 尝试（lease/run 按 `run_id` 去重，排除 `pr-*` 合成失败 marker）、重试、租约与独立阶段预算。各阶段有效预算取配置与“当前租约剩余时间减清理余量”的较小值（清理余量为租约预算 10%，限制在 2 秒至 2 分钟）；旧 `execution_timeout_minutes` 仅作为未显式配置阶段字段时的回退。恢复现场只进入独立 `autopilot-recovery/` 分支，不进入 PR/main。 |
-| `consume.exclude_labels` | 命中列表中的标签时阻断自动消费；安装模板包含 `needs-human`，但该阻断依赖于它仍在策略列表中。 |
-| `models.roles`、`models.profiles` | 指定 triage/plan/implement/review 与可选 `feedback_analysis` 使用的 profile；确定性分诊不调用 `models.roles.triage`，consume 模型密钥只注入 consume，review 阶段使用对应 `review_model`（本仓与模板 `deepseek` profile 的 `model`/`review_model` 均为 `deepseek-flash`）；外部反馈专用 profile 的 `api_key_env` 必须与非 feedback 角色分离，且只注入 analyze job；`gh`、`uv` 与普通本地 `git` 子进程使用清理后的环境，不继承模型或 GitHub 密钥。 |
-| `external_feedback`、`external_feedback.analysis` | 默认 `enabled = false`；启用时配置状态族、来源/限额、Issue Form 结构与模型分析 `model_profile`（优先）或 `models.roles.feedback_analysis`、`max_attempts`/`timeout_seconds`/`max_output_chars`。非法或密钥重叠配置在 `--check`/运行前 fail-closed；模型失败只重试模型，不提供规则回退，observe/dry-run 零写入。 |
+| `consume.exclude_labels`、`intake.control.human_gate_labels` | 仅允许公开可见 gate 标签（模板包含 `needs-human`）；失败/暂停/内容漂移由评论事件派生，不使用内部标签。 |
+| `models.roles`、`models.profiles` | 指定 `triage/plan/implement/review` 与可选 `feedback_analysis` profile；triage 模型只在隔离分析 job 使用，密钥必须与 consume 角色分离；反馈模型使用独立 `EXTERNAL_FEEDBACK_API_KEY`；consume 模型密钥只注入 consume；子进程使用清理后的环境。 |
+| `intake.external_feedback` | 默认 `enabled = false`、`require_human_acceptance = true`；仅显式关闭人工闸门时允许低风险自动接纳；`feedback:*` 保留为用户可见状态族，模型失败/校验失败保持未接纳且不回退规则。 |
 | `schedule` | 限制自动执行的时间窗、周期与窗口外动作；高峰或窗口外按策略暂停。 |
-| `hitl`（工单属性，不在 `gh-autopilot.toml`） | 为 `true` 时该 issue 需要授权 `/bmad run` 才能消费；不是全局模式开关。 |
-| `risk`（工单属性，不在 `gh-autopilot.toml`） | 引擎本身不读取工单 `risk` 字段；高风险人工闸门必须通过 `hitl=true`、排除标签、暂停策略或人工批准执行。 |
+| `hitl`（工单属性，不在 `gh-intake.toml`） | 为 `true` 时该 issue 需要授权 `/bmad run` 才能消费；不是全局模式开关。 |
+| `risk`（工单属性，不在 `gh-intake.toml`） | 引擎本身不读取工单 `risk` 字段；高风险人工闸门必须通过 `hitl=true`、排除标签、暂停策略或人工批准执行。 |
 
-安装模板保持保守默认：`mode = "observe"`、`auto_merge = false`、`require_ci_green = true`、`external_feedback.enabled = false`，分诊采用显式 `opt_in` 标签与 `OWNER`/`MEMBER` 作者白名单，且不调用模型。维护者必须先审阅 `--check` 与 `plan --dry-run`、配置模型密钥和 guardrails，再显式调整 `mode` 与 `auto_merge`，才会进入受控无人值守交付。
+安装模板保持保守默认：`intake.mode = "observe"`、`consume.mode = "observe"`、`auto_merge = false`、`require_ci_green = true`、外部反馈关闭；`observe` 下不会运行 triage 收集、分析或写回。维护者必须先审阅 `--check` 与 `plan --dry-run`、配置模型密钥和 guardrails，再显式调整 intake/consume mode 与 `auto_merge`；本仓 dogfood 的高权限由维护者显式保留，不复制到模板。

@@ -1,0 +1,44 @@
+next_id = 4
+
+[[entry]]
+id = 1
+type = "story"
+title = "Story 13.1: v1→v2 策略兼容与迁移 CLI"
+description = "实现 gh-intake.toml v2 规范解析、旧 gh-autopilot.toml 兼容加载与迁移 CLI/strict 校验。"
+verify = "验证 v1→v2 映射、旧 triage 不静默自动建单、模板保守默认与 strict 拒绝旧标签。"
+covers = ["E13-REQ-01"]
+okrs = ["OKR-13"]
+invariants = ["INV-1", "INV-2", "INV-3", "INV-4", "INV-5", "INV-6", "INV-7", "INV-8", "INV-9", "INV-10", "INV-11", "INV-12"]
+context = ["_bmad-output/autopilot-triage-unification-plan-result.md", "_bmad-output/spec-autopilot-triage-unification.md", "skills/bmad-gh-autopilot/scripts/autopilot.mjs", "skills/bmad-gh-github-ops/scripts/github-core.mjs", "skills/bmad-gh-story-init/SKILL.md", "skills/bmad-gh-story-build/SKILL.md", "skills/bmad-gh-story-sync/SKILL.md", "skills/bmad-gh-feedback-intake/SKILL.md", "docs/reference/autopilot.md", "docs/reference/configuration.md", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/skills.test.mjs"]
+after = ["11.3", "11.1"]
+hitl = true
+risk = "high"
+refine = true
+[[entry]]
+id = 2
+type = "story"
+title = "Story 13.2: 真实边界测试与失败矩阵"
+description = "补齐真实临时 Git/工单树、fake GitHub/model 与 token 哨兵的完整失败矩阵和回归验证。"
+verify = "覆盖 issue-first 反向拒绝、旧标签迁移、模型失败、跨仓 token、并发 claim、事件乱序与编辑评论。"
+covers = ["E13-REQ-02"]
+okrs = ["OKR-13"]
+invariants = ["INV-1", "INV-2", "INV-3", "INV-4", "INV-5", "INV-6", "INV-7", "INV-8", "INV-9", "INV-10", "INV-11", "INV-12"]
+context = ["_bmad-output/autopilot-triage-unification-plan-result.md", "_bmad-output/spec-autopilot-triage-unification.md", "skills/bmad-gh-autopilot/scripts/autopilot.mjs", "skills/bmad-gh-github-ops/scripts/github-core.mjs", "skills/bmad-gh-story-init/SKILL.md", "skills/bmad-gh-story-build/SKILL.md", "skills/bmad-gh-story-sync/SKILL.md", "skills/bmad-gh-feedback-intake/SKILL.md", "docs/reference/autopilot.md", "docs/reference/configuration.md", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/skills.test.mjs"]
+after = ["12.3", "12.2", "10.4", "10.3"]
+hitl = true
+risk = "high"
+refine = true
+[[entry]]
+id = 3
+type = "story"
+title = "Story 13.3: Dogfood 迁移、文档同步与交付"
+description = "完成本仓 dogfood 迁移、标签引用清零清理、skills/模板/docs/rules 同步、TEA gate、独立评审与 PR 交付。"
+verify = "验证本仓 auto 策略保留、模板保守、历史评论未改写、标签定义引用清零、全套检查与 TEA gate。"
+covers = ["E13-REQ-03"]
+okrs = ["OKR-13"]
+invariants = ["INV-1", "INV-2", "INV-3", "INV-4", "INV-5", "INV-6", "INV-7", "INV-8", "INV-9", "INV-10", "INV-11", "INV-12"]
+context = ["_bmad-output/autopilot-triage-unification-plan-result.md", "_bmad-output/spec-autopilot-triage-unification.md", "skills/bmad-gh-autopilot/scripts/autopilot.mjs", "skills/bmad-gh-github-ops/scripts/github-core.mjs", "skills/bmad-gh-story-init/SKILL.md", "skills/bmad-gh-story-build/SKILL.md", "skills/bmad-gh-story-sync/SKILL.md", "skills/bmad-gh-feedback-intake/SKILL.md", "docs/reference/autopilot.md", "docs/reference/configuration.md", "tests/bmad-gh/autopilot-engine.test.mjs", "tests/bmad-gh/autopilot-policy.test.mjs", "tests/bmad-gh/skills.test.mjs"]
+after = [1, 2]
+hitl = true
+risk = "high"
+refine = true

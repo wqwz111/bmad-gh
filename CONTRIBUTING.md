@@ -32,14 +32,14 @@ npm test
 
 本仓库把 `_bmad-output/initiative-*/` 作为可提交的工单树，并通过 Sofia 的 GitHub Issues store 交付：
 
-1. **规划与拆分**：Sofia（`bmad-agent-po`）在 `_bmad-output/initiative-*/` 创建 initiative、epic、story、spike 或 bug，并维护容器内的 `tickets.toml`、前置依赖和验收内容。
-2. **连接与发布**：`bmad-gh-story-init` 连接工单树与 GitHub Issues，必要时发布 initiative milestone、epic 父 issue、子 issue、标签和 blocked-by 关系；已有 `tracker_id` 的工单不得重复创建。
+1. **规划与拆分**：Sofia（`bmad-agent-po`）先创建 live GitHub Issue（epic 容器与 story/spike/bug），再通过统一 `admit/materialize` 在 `_bmad-output/initiative-*/` 建立本地规划工作副本并维护 `tickets.toml`、父子、blocked-by、前置依赖和验收内容。纯本地 scratch/planning 草稿不属于正式工单。
+2. **校验与连接**：`bmad-gh-story-init` 校验每个正式工单都已有属于 `issueRepo` 的 live Issue 与完整 `tracker_id`/`remote`/准入来源；它只初始化 store、采纳旧 v2 issue map 并拒绝 local-only 或跨仓映射，不再从本地工单补建 Issue。
 3. **领取与构建**：`bmad-gh-story-build` 先同步再选择指定或下一个就绪工单，领取 issue，创建或复用 `story/<ticket_key>` worktree，并调用 `bmad-build` 完成计划、实现、验证和本地提交。
 4. **PR 与评审**：Story Build 在 Phase 8 自动调用 `bmad-gh-story-open-pr` 推送分支、创建或更新 PR、写入 `Closes #N` 并同步标签；该 skill 也可手工执行。需要 PR CI 状态与失败摘要时运行 `bmad-gh-story-pr-check`；需要额外代码评审时运行 `bmad-gh-story-review`；底层 issue/PR 原子动作统一通过 `bmad-gh-github-ops` 的 JSON CLI 执行。`bmad-gh-story-context` 是内部解析 skill，不直接面向用户。外部编排器可以在 Story Build 传入显式 `ownership`/`stop_after`，停止后读取结构化副作用、分支与 head。
 5. **合并与同步**：人工审查并合并 PR 后，手工运行 `bmad-gh-story-sync`，或由 issue completed 关闭触发 Story Sync CI。状态同步永不改 Issue title/body；本地工单 refine 后用 `bmad-gh-story-sync-content` 做带 dry-run、check 与冲突检测的单向正文同步。Autopilot 自动合并受信任 PR 时，会在同一 `plan` 使用现有 `GITHUB_TOKEN` 显式关闭关联 issue 并把工单写为 `done`，不依赖仓库自动关闭 issue 设置或二次 workflow。手工 Story Sync 会把 GitHub 状态映射回工单并清理已合并 PR 的本地 worktree；CI 运行在 GitHub runner 中，只回写工单文件并推送提交，不清理开发机 worktree。没有已合并 PR 的人工关闭必须明确使用 `--accept-closed`。
-6. **可选自动消费**：需要自动处理 issue 队列时，使用 `bmad-gh-story-setup-autopilot` 安装 `.github/workflows/bmad-gh-autopilot.yml`、`.github/scripts/bmad-gh-autopilot.mjs`、共享 `.github/scripts/github-core.mjs`、`.github/scripts/feedback-core.mjs` 与 `_bmad/custom/gh-autopilot.toml`。安装模板默认 `observe`、`auto_merge = false`、`external_feedback.enabled = false`，通过 `[intake.type_labels]` 显式映射 `story`/`spike`/`bug` 叶子类型与 `epic` 容器类型且不需要自定义 `bmad` 标签；外部反馈启用前须审阅作者关联、限额与模板结构，把 `bmad-gh-feedback-intake/assets/issue-templates/*.yml` 复制到 `.github/ISSUE_TEMPLATE/` 并创建单一 `feedback:*` 状态族。本仓库 dogfood 策略当前为 `mode = "auto"` 且 `auto_merge = true`，真实消费前须配置 `DEEPSEEK_API_KEY`，并确认 dry-run 计划、阶段预算、路径 guardrails、失败现场恢复与自动合并安全条件。
+6. **可选自动消费**：需要自动处理 issue 队列时，使用 `bmad-gh-story-setup-autopilot` 安装 `.github/workflows/bmad-gh-autopilot.yml`、`.github/scripts/bmad-gh-autopilot.mjs`、`intake-core.mjs`、`intake-reducer.mjs`、`intake-migrate.mjs`、`triage-pipeline.mjs`、共享 `github-core.mjs`、`feedback-*.mjs` 与 `_bmad/custom/gh-intake.toml`。安装模板默认 `intake.mode = "observe"`、`consume.mode = "observe"`、`auto_merge = false`、`[intake.external_feedback].enabled = false`，通过 `[intake.type_labels]` 显式映射 `story`/`spike`/`bug` 叶子与 `epic` 容器；缺类型 Issue 只走统一模型 proposal，模型失败保持未接纳且不回退关键词规则。外部反馈启用前须审阅作者关联、限额与模板结构，把 `bmad-gh-feedback-intake/assets/issue-templates/*.yml` 复制到 `.github/ISSUE_TEMPLATE/` 并创建单一 `feedback:*` 状态族。本仓库 dogfood 策略由维护者显式保留 `intake.mode = "auto"`、`consume.mode = "auto"` 与 `auto_merge = true`，真实消费前须配置 `DEEPSEEK_API_KEY`，并确认 dry-run 计划、阶段预算、路径 guardrails、失败现场恢复与自动合并安全条件。
 
-本地 `_bmad-output/initiative-*/` 是工单树的工作副本与事实源，GitHub Issues 是其协作镜像；完整关系、同步方向与完成后归档到 `_bmad-output/.archive/` 的步骤见 [本地工单树与 GitHub Issues](docs/guides/ticket-tree.md)。
+接纳前以 live GitHub Issue 与经校验提案为准；接纳后本地 `_bmad-output/initiative-*/` 作为已接纳 BMAD 规划内容的工作副本，GitHub Issue 继续承担身份、公开控制面与生命周期入口。完整关系、同步方向与完成后归档到 `_bmad-output/.archive/` 的步骤见 [本地工单树与 GitHub Issues](docs/guides/ticket-tree.md)。
 
 团队共享的 GitHub Issues store 位于 `_bmad/custom/ticketing-store-config.toml`：
 
@@ -51,20 +51,29 @@ repo = ""
 
 `repo = ""` 时同步脚本不传 `-R`，由 `gh` 解析当前/默认仓库（通常为 `origin`）；若设置了 `GH_REPO` 或使用非 `origin` 默认仓库，请显式配置 `repo`。个人 `_bmad/custom/config.user.toml` 用于保存 `core.active_initiative = "initiative-bmad-gh"`，该文件不提交。Story Sync CI 的安装与刷新由 `bmad-gh-story-setup-ci` 负责，workflow、`bmad-story-sync.mjs` 与共享 `github-core.mjs` 安装文件必须与 `skills/` 中的来源逐字节一致。
 
-Autopilot 的一仓一策为 `_bmad/custom/gh-autopilot.toml`，属于团队共享文件。`.github/workflows/bmad-gh-autopilot.yml`、`.github/scripts/bmad-gh-autopilot.mjs`、`.github/scripts/github-core.mjs` 与 `.github/scripts/feedback-core.mjs` 必须与 `skills/` 内来源逐字节一致；本仓策略与 `skills/bmad-gh-autopilot/assets/gh-autopilot.toml` 必须保持相同非注释结构，只允许 `mode`、`consume.auto_merge` 与说明注释不同（本仓 `mode = "auto"`、`auto_merge = true`，模板 `mode = "observe"`、`auto_merge = false`）。自动合并仍须满足 CI 绿灯、同仓库/可信作者（Autopilot、可信 bot，或匹配 Autopilot success run；策略 hash 变化不否定历史受信任 PR）、非 draft、无冲突、路径 guardrails，并在合并前重新确认 head commit 未变化且使用 `--match-head-commit`。两者通过 `[intake.type_labels]` 显式映射 `story`/`spike`/`bug` 与 `epic` 容器类型，并将 `intake.require_labels` 设为 `[]`、`consume.scope_labels = []` 以消费已映射工单，不依赖自定义 `bmad` 标签；阶段预算通过 `implement_timeout_minutes` 与 `review_timeout_minutes` 分别配置，每个值都必须为严格小于 `lease_ttl_minutes` 的正整数（本仓与模板当前为租约 `180`、implement `90`、review `60`，旧策略仍可用 `execution_timeout_minutes` 作为每阶段回退）。策略窗口遵循 2026-12-25 核实的 DeepSeek 北京时间峰谷规则：工作日高峰 `09:00–12:00`、`14:00–18:00` 不消费，其余工作日时段、周末全天与国务院办公厅 2026/2027 年放假日全天空闲；后续年份由维护者按年度通知更新。
+统一 Intake 的一仓一策为 v2 `_bmad/custom/gh-intake.toml`，属于团队共享文件；旧 `_bmad/custom/gh-autopilot.toml` 仅保留兼容加载和迁移提示。`.github/workflows/bmad-gh-autopilot.yml`、`.github/scripts/bmad-gh-autopilot.mjs`、`.github/scripts/intake-{core,reducer,migrate}.mjs`、`.github/scripts/triage-pipeline.mjs`、`.github/scripts/github-core.mjs` 与 `.github/scripts/feedback-*.mjs` 必须与 `skills/` 内来源逐字节一致；本仓策略与 `skills/bmad-gh-autopilot/assets/gh-intake.toml` 保持相同非注释结构，只允许 `intake.mode`、`consume.mode`、`consume.auto_merge` 与说明注释不同（本仓由维护者显式保留 `auto`/`auto`/`true`，模板保守为 `observe`/`observe`/`false`）。自动合并仍须满足 CI 绿灯、同仓库/可信作者、非 draft、无冲突、目标默认分支、路径 guardrails，并在合并前重新确认 head commit 未变化且使用 `--match-head-commit`。两者通过 `[intake.type_labels]` 映射 `story`/`spike`/`bug` 与 `epic` 容器，`consume.scope_labels = []` 消费已映射工单；旧 `autopilot:*` 标签不再写入，仅由迁移工具双读转换并清理。阶段预算通过 `implement_timeout_minutes` 与 `review_timeout_minutes` 配置，均须严格小于 `lease_ttl_minutes`（本仓与模板为 `180`/`90`/`60`）。策略窗口遵循 2026-12-25 核实的 DeepSeek 北京时间峰谷规则。
 
 - `.github/workflows/bmad-gh-autopilot.yml`
 - `.github/scripts/bmad-gh-autopilot.mjs`
+- `.github/scripts/intake-core.mjs`
+- `.github/scripts/intake-reducer.mjs`
+- `.github/scripts/intake-migrate.mjs`
+- `.github/scripts/triage-pipeline.mjs`
 - `.github/scripts/github-core.mjs`
 - `.github/scripts/feedback-core.mjs`
-- `_bmad/custom/gh-autopilot.toml`
+- `.github/scripts/feedback-proposal.mjs`
+- `.github/scripts/feedback-analysis.mjs`
+- `.github/scripts/feedback-pipeline.mjs`
+- `.github/scripts/feedback-acceptance.mjs`
+- `_bmad/custom/gh-intake.toml`
 
-安装与覆盖确认由 `bmad-gh-story-setup-autopilot` 负责。workflow 需要 `contents: write`、`issues: write`、`pull-requests: write`；模型密钥只配置在 consume job，例如 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`，不得写入策略、README 或测试夹具中的真实值。提交 Autopilot 变更前必须运行：
+安装与覆盖确认由 `bmad-gh-story-setup-autopilot` 负责。workflow 顶层 `permissions: {}`，由各 job 最小授权：plan 读/写 Issue、镜像工单并在自动合并路径写 PR，consume 同样具备 PR 写权限以执行实现交付，triage/feedback 分析 job 无 GitHub token、无 checkout，写回 job 仅写 Issue；模型密钥只注入对应分析/consume job，例如 `DEEPSEEK_API_KEY`、`TRIAGE_API_KEY`、`EXTERNAL_FEEDBACK_API_KEY`，不得写入策略、README 或测试夹具中的真实值。提交 Intake 变更前必须运行：
 
 ```bash
-node .github/scripts/bmad-gh-autopilot.mjs --check
-node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-28T04:30:00Z
-node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --now 2026-12-28T02:00:00Z
+node .github/scripts/bmad-gh-autopilot.mjs --check --strict --policy _bmad/custom/gh-intake.toml
+node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --policy _bmad/custom/gh-intake.toml --now 2026-12-28T04:30:00Z
+node .github/scripts/bmad-gh-autopilot.mjs plan --dry-run --policy _bmad/custom/gh-intake.toml --now 2026-12-28T02:00:00Z
+node .github/scripts/bmad-gh-autopilot.mjs audit --strict
 npx vitest run tests/bmad-gh/autopilot-policy.test.mjs tests/bmad-gh/autopilot-engine.test.mjs
 ```
 

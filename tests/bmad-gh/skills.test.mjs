@@ -1181,8 +1181,9 @@ describe('C1–C4 controlled GitHub sync and handoff contracts', () => {
     expect(content).toContain('bmad-gh-feedback:accept');
     expect(content).toContain('must never create a second issue');
     expect(content).toContain(
-      'verify every existing `tracker_id` and `remote` still belongs to `issueRepo`',
+      'Validates that every formal ticket already has a matching live Issue in `issueRepo`',
     );
+    expect(content).toContain('never creates missing Issues');
     expect(content).toContain('points to another repository, HALT');
   });
 
@@ -1268,7 +1269,7 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
   const skillText = readFileSync(join(autopilotRoot, 'SKILL.md'), 'utf-8');
   const setupText = readFileSync(join(setupRoot, 'SKILL.md'), 'utf-8');
   const autonomyPath = join(autopilotRoot, 'references/autonomy-model.md');
-  const templatePolicyPath = join(autopilotRoot, 'assets/gh-autopilot.toml');
+  const templatePolicyPath = join(autopilotRoot, 'assets/gh-intake.toml');
 
   it('keeps both autopilot skills self-contained with complete metadata', () => {
     for (const root of [autopilotRoot, setupRoot]) {
@@ -1279,14 +1280,14 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       'bmod.toml',
       'scripts/autopilot.mjs',
       'assets/bmad-gh-autopilot.yml',
-      'assets/gh-autopilot.toml',
+      'assets/gh-intake.toml',
       'references/autonomy-model.md',
     ]) {
       expect(existsSync(join(autopilotRoot, rel)), rel).toBe(true);
     }
     expect(skillText).toContain('./scripts/autopilot.mjs');
     expect(skillText).toContain('./assets/bmad-gh-autopilot.yml');
-    expect(skillText).toContain('./assets/gh-autopilot.toml');
+    expect(skillText).toContain('./assets/gh-intake.toml');
     expect(skillText).toContain('./references/autonomy-model.md');
     expect(skillText).toContain('自主执行与人工闸门');
     expect(setupText).toContain('bmad-gh-autopilot');
@@ -1345,7 +1346,7 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       'head 变化',
       '超过重试',
       'mode = "assist"',
-      'autopilot:paused',
+      'content-drift',
       'needs-human',
       '只有列入 `consume.exclude_labels`',
       '`recovery_skipped`',
@@ -1412,11 +1413,8 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       ),
     ).toBe(0);
     expect(setupText).toContain('github-core.mjs');
-    const installedPolicy = readFileSync(
-      join(REPO_ROOT, '_bmad/custom/gh-autopilot.toml'),
-      'utf-8',
-    );
-    const templatePolicy = readFileSync(join(autopilotRoot, 'assets/gh-autopilot.toml'), 'utf-8');
+    const installedPolicy = readFileSync(join(REPO_ROOT, '_bmad/custom/gh-intake.toml'), 'utf-8');
+    const templatePolicy = readFileSync(join(autopilotRoot, 'assets/gh-intake.toml'), 'utf-8');
     const withoutCommentLines = (source) =>
       source
         .split(/\r?\n/)
@@ -1424,19 +1422,25 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
         .join('\n');
     const installedConfig = withoutCommentLines(installedPolicy);
     const templateConfig = withoutCommentLines(templatePolicy);
-    expect(installedConfig).toContain('mode = "auto"');
+    expect(installedConfig).toContain('version = 2');
+    expect(installedConfig.match(/mode = "auto"/g)?.length).toBe(2);
     expect(installedConfig).toContain('auto_merge = true');
+    expect(installedConfig).toContain('mode = "proposal"');
     expect(installedConfig).toContain('model = "deepseek-flash"');
     expect(installedConfig).toContain('review_model = "deepseek-flash"');
-    expect(templateConfig).toContain('mode = "observe"');
+    expect(templateConfig).toContain('version = 2');
+    expect(templateConfig.match(/mode = "observe"/g)?.length).toBe(2);
     expect(templateConfig).toContain('auto_merge = false');
+    expect(templateConfig).toContain('enabled = false');
     expect(templateConfig).toContain('model = "deepseek-flash"');
     expect(templateConfig).toContain('review_model = "deepseek-flash"');
-    expect(
-      installedConfig
-        .replace('mode = "auto"', 'mode = "observe"')
-        .replace('auto_merge = true', 'auto_merge = false'),
-    ).toBe(templateConfig);
+    const normalizeAllowedPolicyDiff = (source) =>
+      source
+        .replace(/^mode = "(?:observe|auto)"$/gm, 'mode = "<mode>"')
+        .replace(/^auto_merge = (?:true|false)$/gm, 'auto_merge = <bool>');
+    expect(normalizeAllowedPolicyDiff(installedConfig)).toBe(
+      normalizeAllowedPolicyDiff(templateConfig),
+    );
     expect(installedWorkflow).toBe(template);
   });
 
@@ -1511,7 +1515,7 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     for (const token of ['mktemp', 'umask 077', '仓库外']) {
       expect(reference, `reference: ${token}`).toContain(token);
     }
-    for (const token of ['恰好命中一条规则', '不会默认补 `story`', '没有显式 opt-in']) {
+    for (const token of ['不回退关键词规则', '显式类型标签', 'proposal']) {
       expect(reference, `reference: ${token}`).toContain(token);
     }
     for (const [name, text] of [
@@ -1520,7 +1524,7 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       ['reference', reference],
       ['setup', setup],
     ]) {
-      for (const token of ['intake.type_labels', 'intake.triage', 'epic', 'opt_in']) {
+      for (const token of ['intake.type_labels', 'intake.triage', 'epic', 'proposal']) {
         expect(text, `${name}: ${token}`).toContain(token);
       }
     }
@@ -1580,7 +1584,7 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     }
     expect(template).toMatch(/cron: ['"]\*\/(?:15|20|30) /);
     expect(template).not.toContain('check_suite:');
-    expect(template).not.toMatch(/workflows:\s*\[[^\]]*BMAD Autopilot/);
+    expect(template).not.toMatch(/workflows:\s*\[[^\]]*BMAD Intake/);
     expect(template.match(/^concurrency:/m)).toBeNull();
     const [planJob, consumeJob] = template.split(/^jobs:\s*$/m)[1].split(/^\s{2}consume:\s*$/m);
     const planHeader = planJob;
@@ -1608,7 +1612,7 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     );
     expect(planCondition).toContain("github.event.workflow_run.status == 'completed'");
     expect(planCondition).toContain("github.event.workflow_run.conclusion != 'cancelled'");
-    expect(planCondition).toContain("github.event.workflow_run.name != 'BMAD Autopilot'");
+    expect(planCondition).toContain("github.event.workflow_run.name != 'BMAD Intake'");
     const evaluatePlanCondition = (context) =>
       Function('context', `return (${planCondition.replace(/\bgithub\./g, 'context.')});`)(context);
     const eventContext = (eventName, event = {}) => ({
@@ -1647,7 +1651,7 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       false,
     );
     expect(evaluatePlanCondition(workflowRunContext({ conclusion: 'cancelled' }))).toBe(false);
-    expect(evaluatePlanCondition(workflowRunContext({ name: 'BMAD Autopilot' }))).toBe(false);
+    expect(evaluatePlanCondition(workflowRunContext({ name: 'BMAD Intake' }))).toBe(false);
     expect(evaluatePlanCondition(workflowRunContext({ status: 'in_progress' }))).toBe(false);
     expect(evaluatePlanCondition(workflowRunContext({ event: 'schedule' }))).toBe(false);
     expect(evaluatePlanCondition(eventContext('schedule'))).toBe(true);
@@ -1656,15 +1660,16 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
   });
 
   it('declares the required permissions and skips consume in observe mode', () => {
-    const permissions = template.match(
-      /^permissions:\n((?:[ ]{2}[a-z-]+: (?:read|write|none)\n)+)/m,
-    )?.[1];
-    expect(
-      permissions
-        ?.trim()
-        .split('\n')
-        .map((line) => line.trim()),
-    ).toEqual(['contents: write', 'issues: write', 'pull-requests: write']);
+    expect(template).toContain('permissions: {}');
+    expect(template).not.toMatch(/^permissions:\n\s+contents:\s*write/m);
+    const jobs = template.split(/^jobs:\s*$/m)[1] ?? '';
+    expect(jobs).toMatch(/^ {2}plan:\n(?:.*\n)*? {4}permissions:\n {6}contents: write/m);
+    expect(jobs).toMatch(
+      /^ {2}plan:\n(?:.*\n)*? {4}permissions:\n(?: {6}.*\n)*? {6}pull-requests: write/m,
+    );
+    expect(jobs).toMatch(/^ {2}consume:\n(?:.*\n)*? {4}permissions:\n {6}contents: write/m);
+    expect(jobs).toMatch(/^ {2}triage-analyze:\n(?:.*\n)*? {4}permissions: \{\}/m);
+    expect(jobs).toMatch(/^ {2}feedback-analyze:\n(?:.*\n)*? {4}permissions: \{\}/m);
     expect(template).toContain('[ "$MODE" != "observe" ]');
     expect(template).toContain('has_issues');
     expect(template).toContain("mode != 'observe'");
@@ -1694,7 +1699,6 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       'chore(autopilot): mirror GitHub ticket state',
       'git --literal-pathspecs add --pathspec-from-file="$FILES"',
       'if: failure()',
-      'autopilot:failed',
       'gh issue comment',
       'will_retry',
     ]) {
@@ -1702,7 +1706,7 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     }
   });
 
-  it('ensures autopilot:failed before workflow failure reporting without force or observe writes', () => {
+  it('never creates retired internal labels and reports failures through comments only', () => {
     const planFailureStart = template.indexOf('      - name: Report plan failure');
     const consumeFailureStart = template.indexOf('      - name: Report consume failure');
     expect(planFailureStart).toBeGreaterThan(-1);
@@ -1711,70 +1715,30 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       planFailureStart,
       template.indexOf('\n  consume:', planFailureStart),
     );
-    const nextFeedbackJob = template.indexOf('\n  feedback-collect:', consumeFailureStart);
+    const nextJob = template.indexOf('\n  triage-collect:', consumeFailureStart);
     const consumeFailureStep = template.slice(
       consumeFailureStart,
-      nextFeedbackJob < 0 ? template.length : nextFeedbackJob,
+      nextJob < 0 ? template.length : nextJob,
     );
-
+    for (const step of [planFailureStep, consumeFailureStep]) {
+      expect(step).not.toContain('gh label create');
+      expect(step).not.toContain('gh label list');
+      expect(step).not.toContain('autopilot:failed');
+      expect(step).not.toContain('--add-label');
+      expect(step).toContain('bmad-gh-intake:audit');
+      expect(step).toContain('需要人工检查');
+      expect(step).toContain('/bmad retry');
+    }
     expect(planFailureStep).toContain('Structured plan report exists');
-    expect(planFailureStep).toContain('计划与同步没有完成');
-    expect(planFailureStep).toContain('workflow-plan-failure');
-    expect(planFailureStep).toContain('/bmad retry');
-    expect(planFailureStep).not.toContain('plan failed in run');
-    expect(planFailureStep).not.toContain('github.run_id');
-    expect(consumeFailureStep).toContain('没有拿到可用的运行报告');
-    expect(consumeFailureStep).toContain('workflow-consume-failure');
-    expect(consumeFailureStep).toContain('/bmad retry');
-    expect(consumeFailureStep).not.toContain('consume failed in run');
-    expect(consumeFailureStep).not.toContain('github.run_id');
     expect(planFailureStep.indexOf('Structured plan report exists')).toBeLessThan(
       planFailureStep.indexOf('gh issue comment'),
     );
     expect(consumeFailureStep.indexOf('if [ -f "$REPORT" ]')).toBeGreaterThan(-1);
-    expect(consumeFailureStep.indexOf('gh issue comment')).toBeGreaterThan(
-      consumeFailureStep.indexOf('if [ "$STATUS" = "failed" ]; then'),
-    );
-
-    for (const step of [planFailureStep, consumeFailureStep]) {
-      expect(step).toContain('gh label list');
-      expect(step).toContain('grep -Fxiq');
-      expect(step).toContain('gh label create');
-      expect(step).toContain('autopilot:failed');
-      expect(step).not.toContain('--force');
-    }
-    const observeGuard = planFailureStep.indexOf('if [ "$MODE" = "observe" ]');
-    const labelCheck = planFailureStep.indexOf('gh label list');
-    expect(observeGuard).toBeGreaterThan(-1);
-    expect(labelCheck).toBeGreaterThan(observeGuard);
-    expect(labelCheck).toBeLessThan(planFailureStep.indexOf('gh label create'));
-    expect(planFailureStep.indexOf('gh label create')).toBeLessThan(
-      planFailureStep.indexOf('gh issue edit'),
-    );
-
-    expect(consumeFailureStep.indexOf('ensure_failed_label() {')).toBeGreaterThan(-1);
-    const recoveryRead = consumeFailureStep.indexOf('RECOVERY_SKIPPED=$(jq');
-    const recoverySkipGuard = consumeFailureStep.indexOf('if [ -n "$RECOVERY_SKIPPED" ]');
-    const retryGuard = consumeFailureStep.indexOf(
+    expect(consumeFailureStep).toContain('if [ -n "$RECOVERY_SKIPPED" ]');
+    expect(consumeFailureStep).toContain(
       'if [ "$STATUS" = "failed" ] && [ "$WILL_RETRY" = "true" ]',
     );
-    const terminalBranch = consumeFailureStep.indexOf('if [ "$STATUS" = "failed" ]; then');
-    expect(recoveryRead).toBeGreaterThan(-1);
-    expect(recoverySkipGuard).toBeGreaterThan(recoveryRead);
-    expect(retryGuard).toBeGreaterThan(recoverySkipGuard);
-    expect(terminalBranch).toBeGreaterThan(retryGuard);
-
-    const terminalEnsureCall = consumeFailureStep.indexOf('ensure_failed_label', terminalBranch);
-    const terminalEdit = consumeFailureStep.indexOf('gh issue edit', terminalBranch);
-    expect(terminalEnsureCall).toBeGreaterThan(terminalBranch);
-    expect(terminalEnsureCall).toBeLessThan(terminalEdit);
-
-    const fallbackComment = consumeFailureStep.indexOf('gh issue comment');
-    const fallbackEnsureCall = consumeFailureStep.indexOf('ensure_failed_label', fallbackComment);
-    const fallbackEdit = consumeFailureStep.indexOf('gh issue edit', fallbackComment);
-    expect(fallbackComment).toBeGreaterThan(-1);
-    expect(fallbackEnsureCall).toBeGreaterThan(fallbackComment);
-    expect(fallbackEnsureCall).toBeLessThan(fallbackEdit);
+    expect(consumeFailureStep).toContain('if [ "$STATUS" = "failed" ]; then');
   });
 
   it('falls back safely for missing or corrupt consume reports and deduplicates marked comments', () => {
@@ -1785,7 +1749,7 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
     );
     expect(corruptComment).toBeTruthy();
     const corruptBody = corruptComment[corruptComment.indexOf('--body') + 1];
-    expect(corruptBody.startsWith('<!-- bmad-gh-autopilot:audit ')).toBe(true);
+    expect(corruptBody.startsWith('<!-- bmad-gh-intake:audit ')).toBe(true);
     expect(corruptBody).toContain('需要人工检查');
     expect(corruptBody).toContain('/bmad retry');
     expect(corruptBody).not.toMatch(/Run ID|github\.run_id|BMAD Autopilot consume failed/i);
@@ -1793,7 +1757,7 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       corrupt.calls.some(
         (args) => args[0] === 'issue' && args[1] === 'edit' && args.includes('autopilot:failed'),
       ),
-    ).toBe(true);
+    ).toBe(false);
 
     const duplicate = runConsumeFailureStep(template, null, corruptBody);
     expect(duplicate.result.status, duplicate.result.stderr).toBe(0);
@@ -1804,7 +1768,7 @@ describe('BMAD Autopilot skills and workflow contracts', () => {
       duplicate.calls.some(
         (args) => args[0] === 'issue' && args[1] === 'edit' && args.includes('autopilot:failed'),
       ),
-    ).toBe(true);
+    ).toBe(false);
 
     const retryable = runConsumeFailureStep(
       template,
@@ -2213,7 +2177,7 @@ printf '${tool} %s\\n' "$*" >> "$FAKE_TOOL_LOG"
       fallback.calls.some(
         (args) => args[0] === 'issue' && args[1] === 'edit' && args.includes('autopilot:failed'),
       ),
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it('documents dependency installation, legacy failure recovery, and slash-branch CI triggers', () => {
@@ -2247,18 +2211,42 @@ printf '${tool} %s\\n' "$*" >> "$FAKE_TOOL_LOG"
     }
   });
 
-  it('injects model secrets only into the consume job', () => {
-    const [planPart, consumePart] = template.split(/^\s{2}consume:\s*$/m);
-    expect(consumePart).toBeTruthy();
-    for (const secret of ['DEEPSEEK_API_KEY', 'OPENAI_API_KEY']) {
-      expect(planPart).not.toContain(`secrets.${secret}`);
-      expect(consumePart).toContain(`${secret}: ${ghExpr(`secrets.${secret}`)}`);
+  it('injects model secrets only into the isolated analysis and consume jobs', () => {
+    const section = (name) => {
+      const start = template.search(new RegExp(`^  ${name}:\\s*$`, 'm'));
+      if (start < 0) return '';
+      const rest = template.slice(start + name.length + 3);
+      const next = rest.search(/^ {2}[a-z][a-z0-9-]*:\s*$/m);
+      return next < 0 ? rest : rest.slice(0, next);
+    };
+    const planSection = template.slice(0, template.search(/^ {2}consume:\s*$/m));
+    for (const secret of [
+      'DEEPSEEK_API_KEY',
+      'OPENAI_API_KEY',
+      'TRIAGE_API_KEY',
+      'EXTERNAL_FEEDBACK_API_KEY',
+    ]) {
+      expect(planSection).not.toContain(`secrets.${secret}`);
     }
-    expect(planPart).not.toContain('secrets.AUTOPILOT_GITHUB_TOKEN');
-    expect(consumePart).toContain(
+    const consumeSection = section('consume');
+    for (const secret of ['DEEPSEEK_API_KEY', 'OPENAI_API_KEY']) {
+      expect(consumeSection).toContain(`${secret}: ${ghExpr(`secrets.${secret}`)}`);
+    }
+    expect(consumeSection).toContain(
       `AUTOPILOT_GITHUB_TOKEN: ${ghExpr('secrets.AUTOPILOT_GITHUB_TOKEN')}`,
     );
-    expect(consumePart).toContain(`GH_TOKEN: ${ghExpr('github.token')}`);
+    const triageAnalyze = section('triage-analyze');
+    expect(triageAnalyze).toContain('permissions: {}');
+    expect(triageAnalyze).toContain(`TRIAGE_API_KEY: ${ghExpr('secrets.TRIAGE_API_KEY')}`);
+    expect(triageAnalyze).not.toContain('actions/checkout');
+    expect(triageAnalyze).not.toMatch(/GH_TOKEN|GITHUB_TOKEN|TICKET_ISSUE_TOKEN/);
+    const feedbackAnalyze = section('feedback-analyze');
+    expect(feedbackAnalyze).toContain('permissions: {}');
+    expect(feedbackAnalyze).toContain(
+      `EXTERNAL_FEEDBACK_API_KEY: ${ghExpr('secrets.EXTERNAL_FEEDBACK_API_KEY')}`,
+    );
+    expect(feedbackAnalyze).not.toContain('actions/checkout');
+    expect(feedbackAnalyze).not.toMatch(/GH_TOKEN|GITHUB_TOKEN|TICKET_ISSUE_TOKEN/);
   });
 
   it('routes cross-repo Autopilot issue tokens only to issue operations and keeps the bridge token out of code workflows', () => {

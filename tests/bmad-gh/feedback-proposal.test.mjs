@@ -1158,8 +1158,8 @@ describe('Chinese proposal rendering and trusted marker parsing', () => {
       },
     });
     const body = proposalApi.renderFeedbackProposalComment(proposal);
-    expect(body.startsWith('<!-- bmad-gh-feedback:proposal ')).toBe(true);
-    expect(body.match(/<!-- bmad-gh-feedback:proposal /g)).toHaveLength(1);
+    expect(body.startsWith('<!-- bmad-gh-intake:proposal ')).toBe(true);
+    expect(body.match(/<!-- bmad-gh-intake:proposal /g)).toHaveLength(1);
     for (const token of [
       '外部反馈模型提案',
       '分类',
@@ -2196,7 +2196,7 @@ describe('idempotent writeback, manual edits and label rollback', () => {
     expect(autoResult).toMatchObject({ ok: true, applied: true });
     expect(autoGithub.state.labels).toEqual(['human-note', 'feedback:proposed']);
     expect(autoGithub.state.comments).toHaveLength(1);
-    expect(autoGithub.state.comments[0].body).toContain('<!-- bmad-gh-feedback:proposal ');
+    expect(autoGithub.state.comments[0].body).toContain('<!-- bmad-gh-intake:proposal ');
     expect(autoGithub.state.comments[0].body).toContain('已有 issue 标题一致');
 
     const rerunIssue = issue(73, 'bug', {
